@@ -8,7 +8,7 @@
 
 import { VM } from './types';
 import { toQuantity } from './units';
-import { localMac } from './vmspec';
+import { isoCopyStorage, localMac } from './vmspec';
 
 export const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
 
@@ -215,7 +215,7 @@ export function insertIso(
       metadata: { name: dvName },
       spec: {
         source: { pvc: { namespace: iso.namespace, name: iso.name } },
-        storage: { resources: { requests: { storage: toQuantity(Math.max(iso.sizeBytes, 2 ** 30)) } } },
+        storage: isoCopyStorage(iso.sizeBytes),
       },
     },
   ];

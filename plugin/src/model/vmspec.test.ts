@@ -10,6 +10,7 @@ import {
   cloudInitUserData,
   copiedCloudInit,
   copyVm,
+  isoCopyStorage,
   localMac,
   nameProblem,
   slugify,
@@ -84,6 +85,26 @@ describe('buildVm', () => {
     expect(vm.spec.dataVolumeTemplates.map((d: any) => Object.keys(d.spec.source)[0])).toEqual(['blank', 'pvc']);
     expect(t.domain.devices.disks.find((d: any) => d.cdrom).bootOrder).toBe(1);
     expect(t.volumes.some((v: any) => v.cloudInitNoCloud)).toBe(false);
+  });
+  it('copies the install ISO at its own size, on the boot disk datastore (#43)', () => {
+    // A 2.65 GiB Windows ISO whose library disk has 3 GiB: the old fixed 2Gi never cloned.
+    const vm = buildVm({ ...base, source: { kind: 'iso', namespace: 'lib', name: 'win10', sizeBytes: 3 * 2 ** 30 } });
+    const cd = vm.spec.dataVolumeTemplates.find((d: any) => d.metadata.name === 'web-03-install-media');
+    expect(cd.spec).toEqual({
+      source: { pvc: { namespace: 'lib', name: 'win10' } },
+      storage: { resources: { requests: { storage: '3Gi' } }, storageClassName: 'fast' },
+    });
+  });
+  it('leaves the install ISO size to CDI when the wizard does not know it', () => {
+    const vm = buildVm({ ...base, rootDisk: { ...base.rootDisk, storageClass: undefined }, source: { kind: 'iso', namespace: 'lib', name: 'alpine' } });
+    const cd = vm.spec.dataVolumeTemplates.find((d: any) => d.metadata.name === 'web-03-install-media');
+    expect(cd.spec.storage).toEqual({});
+  });
+  it('sizes an ISO copy at the ISO size, 1 GiB at least', () => {
+    expect(isoCopyStorage(2845415834)).toEqual({ resources: { requests: { storage: '2714Mi' } } });
+    expect(isoCopyStorage(100 * 2 ** 20, 'shared')).toEqual({ resources: { requests: { storage: '1Gi' } }, storageClassName: 'shared' });
+    expect(isoCopyStorage(0)).toEqual({});
+    expect(isoCopyStorage(NaN)).toEqual({});
   });
   it('uses a size profile instead of custom sizing, bridges attachments, sets secure boot', () => {
     const vm = buildVm({ ...base, instancetype: 'u1.small', preference: 'fedora', firmware: 'uefi-secure', tpm: true, nics: [{ name: 'lan', network: 'prod/vlan10', model: 'virtio' }] });
