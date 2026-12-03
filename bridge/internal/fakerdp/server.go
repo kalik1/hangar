@@ -46,6 +46,9 @@ const (
 
 // Config configures a Server.
 type Config struct {
+	// Address is where the server listens; empty is a free port on
+	// 127.0.0.1.
+	Address   string
 	Behaviour Behaviour
 	// MinTLSVersion and MaxTLSVersion bound the TLS versions the server
 	// takes; zero is TLS 1.2 to 1.3, as Windows 11.
@@ -72,7 +75,7 @@ type Conn struct {
 	TLSVersion uint16
 }
 
-// Server is a fake RDP server on 127.0.0.1.
+// Server is a fake RDP server, on 127.0.0.1 unless told otherwise.
 type Server struct {
 	cfg  Config
 	ln   net.Listener
@@ -93,7 +96,11 @@ func Start(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	addr := cfg.Address
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}

@@ -36,6 +36,22 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -ldflags "-s -w -X main.version=${BRIDGE_VERSION}" \
       -o /out/hangar-guest-bridge ./cmd/hangar-guest-bridge
 
+# The fake RDP server of the end-to-end test on kind (cmd/fake-rdp,
+# .github/scripts/bridge-e2e.sh), built only with --target fake-rdp: it is
+# not released.
+FROM build AS fake-rdp-build
+ARG TARGETOS
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w" -o /out/fake-rdp ./cmd/fake-rdp
+
+FROM ${BASE_IMAGE} AS fake-rdp
+COPY --from=fake-rdp-build /out/fake-rdp /fake-rdp
+USER 65532:65532
+ENTRYPOINT ["/fake-rdp"]
+
+# The bridge: the last stage, the image a build without --target makes.
 FROM ${BASE_IMAGE}
 ARG BRIDGE_VERSION=dev
 LABEL org.opencontainers.image.title="Hangar guest bridge" \
