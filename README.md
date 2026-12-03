@@ -308,8 +308,8 @@ The console's options, with Hangar's defaults:
 
 The console's **Settings** (toolbar) shows each option at its value for
 you: your own choice, else the VM's default, else Hangar's. Your changes
-are kept for this VM in your browser; **Reset to the VM's defaults**
-forgets them. An option that is agreed with the guest when the session
+are kept for this VM in your browser, also when the VM's defaults change
+later; **Reset to the VM's defaults** forgets them. An option that is agreed with the guest when the session
 opens (H.264, relative mouse, sound, file transfer, the printer, the shared
 folder) applies from the next connection: the menu says so and offers
 **Reconnect now** (you sign in again). At the bottom of the menu,

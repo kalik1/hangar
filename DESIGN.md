@@ -187,8 +187,10 @@ history keeps growing, the tasks keep being followed.
     says when it is the VM's default or the user's choice), "Reset to the
     VM's defaults", and Diagnostics. The user's choices are kept per
     cluster, namespace and VM (`hangar.console.rdp-settings/<cluster>/<namespace>/<vm>`,
-    next to the user name), only where they differ from the VM's
-    defaults, and followed across windows of the browser. A connection
+    next to the user name), each as the user set it, also a value equal
+    to the VM's default of the moment, so a later change of the VM's
+    defaults never overrides an explicit choice (only "Reset to the VM's
+    defaults" forgets them), and followed across windows of the browser. A connection
     opens with the settings of the moment; an option agreed when the
     session opens (`applies: 'next-connection'`), changed during it, is
     marked "Applies at the next connection" (a dot on the Settings
