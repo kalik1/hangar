@@ -1,0 +1,315 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kalik1 <milleniumbug89@hotmail.com>
+Date: Thu, 3 Dec 2026 08:23:18 +0100
+Subject: [PATCH] hangar: cancel a download or an upload of the file transfer
+ provider
+
+RdpFileTransferProvider has no way to stop a transfer short of dispose(),
+which ends every transfer of the session. A page that shows transfers
+needs a Cancel for one of them.
+
+cancelDownload(transferId) stops a download: no more chunks are
+requested, the write handle is aborted, and the completion rejects with
+an AbortError. A chunk being written when it is cancelled is no longer
+counted, reported or followed by a request (handleDataChunk checks that
+the download is still active after the write, also on a write error).
+
+cancelUpload() withdraws the files of the last upload, pulled or not:
+reads in flight are aborted and their requests answered with errors,
+later requests get errors too (the retained files are dropped, so a
+re-paste fails), monitoring resumes and the completion rejects with an
+AbortError. Neither emits an error event: the caller asked for it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../src/RdpFileTransferProvider.test.ts       | 190 ++++++++++++++++++
+ .../src/RdpFileTransferProvider.ts            |  64 ++++++
+ 2 files changed, 254 insertions(+)
+
+diff --git a/web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.test.ts b/web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.test.ts
+index a3e704574941e5baabe8af2e0b2ba7c37ccce9d6..515534895a791ebeba546198844d85f5386dee3a 100644
+--- a/web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.test.ts
++++ b/web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.test.ts
+@@ -1749,3 +1749,193 @@ describe('download flow edge cases', () => {
+         provider.dispose();
+     });
+ });
++
++// ---------------------------------------------------------------------------
++// Cancelling a transfer
++// ---------------------------------------------------------------------------
++
++describe('cancelling a download', () => {
++    afterEach(() => {
++        vi.clearAllMocks();
++    });
++
++    const tick = () => new Promise((r) => setTimeout(r, 10));
++
++    it('stops it: the completion rejects with an AbortError, nothing more is requested or written', async () => {
++        const { provider, session, callbacks, mockStorage } = setupDownloadTest();
++        const fileInfo: FileInfo = { name: 'big.bin', size: 12, lastModified: 0 };
++        callbacks['files_available_callback']([fileInfo]);
++        const events = vi.fn();
++        provider.on('download-progress', events);
++        provider.on('download-complete', events);
++        provider.on('error', events);
++
++        const { transferId, completion } = provider.downloadFile(fileInfo, 0);
++        callbacks['file_contents_response_callback'](makeSizeResponse(transferId, 12));
++        await tick();
++        callbacks['file_contents_response_callback'](makeDataResponse(transferId, [1, 2, 3, 4]));
++        await tick();
++        const requests = session.invokeExtension.mock.calls.length;
++        events.mockClear();
++
++        expect(provider.cancelDownload(transferId)).toBe(true);
++        await expect(completion).rejects.toMatchObject({ name: 'AbortError' });
++        expect(mockStorage.aborted).toBe(true);
++
++        // The chunk the remote was already sending is dropped.
++        callbacks['file_contents_response_callback'](makeDataResponse(transferId, [5, 6, 7, 8]));
++        await tick();
++        expect(session.invokeExtension.mock.calls.length).toBe(requests);
++        expect(mockStorage.writes).toHaveLength(1);
++        expect(events).not.toHaveBeenCalled();
++
++        provider.dispose();
++    });
++
++    it('while a chunk is being written: the download ends there, without an error event', async () => {
++        let release: () => void = () => {};
++        const writes: Uint8Array[] = [];
++        let aborted = false;
++        const backend: FileStorageBackend = {
++            name: 'slow',
++            async createWriteHandle() {
++                return {
++                    bytesWritten: 0,
++                    write: (chunk: Uint8Array) =>
++                        new Promise<void>((resolve) => {
++                            writes.push(chunk);
++                            release = resolve;
++                        }),
++                    finalize: async () => new Blob(writes),
++                    abort: async () => {
++                        aborted = true;
++                    },
++                };
++            },
++            async dispose() {},
++        };
++        const { provider, session, callbacks } = setupDownloadTest(backend);
++        const fileInfo: FileInfo = { name: 'big.bin', size: 8, lastModified: 0 };
++        callbacks['files_available_callback']([fileInfo]);
++        const events = vi.fn();
++        provider.on('download-progress', events);
++        provider.on('download-complete', events);
++        provider.on('error', events);
++
++        const { transferId, completion } = provider.downloadFile(fileInfo, 0);
++        callbacks['file_contents_response_callback'](makeSizeResponse(transferId, 8));
++        await tick();
++        callbacks['file_contents_response_callback'](makeDataResponse(transferId, [1, 2, 3, 4]));
++        await tick();
++        const requests = session.invokeExtension.mock.calls.length;
++
++        provider.cancelDownload(transferId);
++        release();
++        await expect(completion).rejects.toMatchObject({ name: 'AbortError' });
++        await tick();
++
++        expect(aborted).toBe(true);
++        expect(session.invokeExtension.mock.calls.length).toBe(requests);
++        expect(events).not.toHaveBeenCalled();
++
++        provider.dispose();
++    });
++
++    it('before the size is known: no write handle is kept', async () => {
++        const { provider, callbacks, mockStorage } = setupDownloadTest();
++        const fileInfo: FileInfo = { name: 'a.bin', size: 4, lastModified: 0 };
++        callbacks['files_available_callback']([fileInfo]);
++        const { transferId, completion } = provider.downloadFile(fileInfo, 0);
++
++        provider.cancelDownload(transferId);
++        await expect(completion).rejects.toMatchObject({ name: 'AbortError' });
++        callbacks['file_contents_response_callback'](makeSizeResponse(transferId, 4));
++        await tick();
++        expect(mockStorage.writes).toHaveLength(0);
++        expect(mockStorage.finalized).toBe(false);
++
++        provider.dispose();
++    });
++
++    it('is false for a transfer that is not running', () => {
++        const { provider } = setupDownloadTest();
++        expect(provider.cancelDownload(42)).toBe(false);
++        provider.dispose();
++    });
++});
++
++describe('cancelling an upload', () => {
++    afterEach(() => {
++        vi.clearAllMocks();
++    });
++
++    /** The responses sent to the remote, by stream. */
++    const responses = (session: MockSession) =>
++        session.invokeExtension.mock.calls
++            .map(([ext]) => ext as { ident: string; value: { stream_id: number; is_error: boolean } })
++            .filter((ext) => ext.ident === 'submit_file_contents')
++            .map((ext) => ({ stream: ext.value.stream_id, error: ext.value.is_error }));
++
++    it('withdraws files not pasted yet: the completion rejects with an AbortError and monitoring resumes', async () => {
++        const onUploadFinished = vi.fn();
++        const { provider: p, session } = setupProvider({ onUploadFinished });
++        const errors = vi.fn();
++        p.on('error', errors);
++
++        const { completion } = p.uploadFiles([new File(['data'], 'x.txt')]);
++        expect(p.cancelUpload()).toBe(true);
++        await expect(completion).rejects.toMatchObject({ name: 'AbortError' });
++        expect(onUploadFinished).toHaveBeenCalledTimes(1);
++        expect(p.isUploadInProgress()).toBe(false);
++        expect(errors).not.toHaveBeenCalled();
++
++        // A paste after that gets an error for the files.
++        // @ts-expect-error - exercising the private callback the WASM layer drives
++        p.handleFileContentsRequest({ streamId: 7, index: 0, flags: 1, position: 0, size: 8 });
++        expect(responses(session)).toEqual([{ stream: 7, error: true }]);
++
++        p.dispose();
++    });
++
++    it('stops a paste in progress: a read in flight and later requests are answered with errors', async () => {
++        const { provider: p, session } = setupProvider();
++        const { completion } = p.uploadFiles([new File(['0123456789'], 'x.txt')]);
++        // @ts-expect-error - exercising the private callback the WASM layer drives
++        p.handleFileContentsRequest({ streamId: 3, index: 0, flags: 2, position: 0, size: 4 });
++
++        p.cancelUpload();
++        await expect(completion).rejects.toMatchObject({ name: 'AbortError' });
++        // @ts-expect-error - exercising the private callback the WASM layer drives
++        p.handleFileContentsRequest({ streamId: 4, index: 0, flags: 2, position: 4, size: 4 });
++        await new Promise((r) => setTimeout(r, 20));
++
++        expect(responses(session)).toEqual([
++            { stream: 3, error: true },
++            { stream: 4, error: true },
++        ]);
++
++        p.dispose();
++    });
++
++    it('also withdraws files already pasted, so pasting them again fails', async () => {
++        const { provider: p, session } = setupProvider();
++        const { completion } = p.uploadFiles([new File([], 'empty.txt')]);
++        // A 0-byte file completes on its SIZE request.
++        // @ts-expect-error - exercising the private callback the WASM layer drives
++        p.handleFileContentsRequest({ streamId: 1, index: 0, flags: 1, position: 0, size: 8 });
++        await completion;
++
++        expect(p.cancelUpload()).toBe(true);
++        // @ts-expect-error - exercising the private callback the WASM layer drives
++        p.handleFileContentsRequest({ streamId: 2, index: 0, flags: 1, position: 0, size: 8 });
++        expect(responses(session).at(-1)).toEqual({ stream: 2, error: true });
++
++        p.dispose();
++    });
++
++    it('is false when no files are offered', () => {
++        const { provider: p } = setupProvider();
++        expect(p.cancelUpload()).toBe(false);
++        p.dispose();
++    });
++});
+diff --git a/web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.ts b/web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.ts
+index 6a08162f0d28a3781ac3c0d4f4dedc6a9c3e26c4..ff9af5e904a4e752be460ff74a81953f942305be 100644
+--- a/web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.ts
++++ b/web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.ts
+@@ -811,6 +811,61 @@ export class RdpFileTransferProvider {
+         return this.uploadState !== undefined;
+     }
+ 
++    /**
++     * Stop a download started with {@link downloadFile}. No more chunks are requested, what was
++     * written is discarded, and its completion rejects with an error named `AbortError`; no `error`
++     * event is emitted, since the caller asked for it. A chunk the remote is still sending is
++     * dropped when it arrives.
++     *
++     * @returns false when no such download is running
++     */
++    cancelDownload(transferId: number): boolean {
++        const state = this.activeDownloads.get(transferId);
++        if (state === undefined) {
++            return false;
++        }
++        this.activeDownloads.delete(transferId);
++        void this.abortWriteHandle(state);
++        state.reject(RdpFileTransferProvider.abortError('Download cancelled'));
++        return true;
++    }
++
++    /**
++     * Withdraw the files of the last upload, whether the remote has pulled them yet or not: reads in
++     * flight stop, the remote's pending and later requests for them are answered with errors (a
++     * paste in progress fails there), and the completion rejects with an error named `AbortError`;
++     * no `error` event is emitted. The remote's clipboard still lists the files until something
++     * else is copied: send it a new clipboard to clear it.
++     *
++     * @returns false when no files are offered
++     */
++    cancelUpload(): boolean {
++        const state = this.uploadState;
++        const retained = this.retainedFiles !== undefined;
++        this.retainedFiles = undefined;
++        if (state === undefined) {
++            return retained;
++        }
++
++        this.clearPasteAckWatchdog();
++        this.clearUploadInactivityWatchdog();
++        this.resumeUploadMonitoring();
++        const inFlight = [...state.activeReaders.keys()];
++        this.abortInFlightReads(state);
++        for (const streamId of inFlight) {
++            this.sendSubmitFileContents(streamId, true, new Uint8Array());
++        }
++        this.uploadState = undefined;
++        state.reject(RdpFileTransferProvider.abortError('Upload cancelled'));
++        return true;
++    }
++
++    private static abortError(message: string): Error {
++        const error = new Error(message);
++        error.name = 'AbortError';
++        return error;
++    }
++
+     /** Suppress clipboard monitoring for an upload's paste window. Idempotent: a supersede keeps
+      *  monitoring suppressed across the old->new upload, so this must not re-fire `onUploadStarted`. */
+     private suppressUploadMonitoring(): void {
+@@ -1811,6 +1866,10 @@ export class RdpFileTransferProvider {
+         try {
+             await writeHandle.write(data);
+         } catch (error) {
++            if (!this.activeDownloads.has(state.streamId)) {
++                // Cancelled or disposed while writing: already settled.
++                return;
++            }
+             this.activeDownloads.delete(state.streamId);
+             void this.abortWriteHandle(state);
+             const isQuota = error instanceof DOMException && error.name === 'QuotaExceededError';
+@@ -1830,6 +1889,11 @@ export class RdpFileTransferProvider {
+             return;
+         }
+ 
++        if (!this.activeDownloads.has(state.streamId)) {
++            // Cancelled or disposed while writing: nothing more to request or report.
++            return;
++        }
++
+         state.bytesReceived += data.length;
+ 
+         // Validate that received data doesn't grossly exceed expected size

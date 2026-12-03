@@ -27,7 +27,8 @@ export interface Sink {
   abort(): Promise<void>;
 }
 
-function readBlob(b: Blob): Promise<ArrayBuffer> {
+/** A blob's bytes (FileReader where Blob.arrayBuffer is missing). */
+export function readBlob(b: Blob): Promise<ArrayBuffer> {
   if (typeof (b as any).arrayBuffer === 'function') return b.arrayBuffer();
   return new Promise((resolve, reject) => {
     const r = new FileReader();

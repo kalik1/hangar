@@ -168,6 +168,47 @@ describe("IronRDP's own watch of this computer's clipboard (Chromium, with the p
   });
 });
 
+describe("while files sent from this computer are on the VM's clipboard (File transfer)", () => {
+  const offered = () =>
+    run([{ type: 'session' }, { type: 'channel-open' }, { type: 'host-sent', content: { text: 'before' } }, { type: 'files-offered' }]);
+
+  it('a paste in the console sends nothing, so the VM pastes the files; what it held counts as older than the files', () => {
+    const s = offered();
+    expect(s.files).toBe(true);
+    expect(shouldSend(s, { text: 'copied before the files' })).toBe(false);
+    const after = run([{ type: 'host-seen', content: { text: 'copied before the files' } }, { type: 'files-done' }], s);
+    // Pasting the files again in the VM keeps working...
+    expect(shouldSend(after, { text: 'copied before the files' })).toBe(false);
+    // ...until something new is copied on this computer.
+    expect(shouldSend(after, { text: 'copied after' })).toBe(true);
+  });
+
+  it("IronRDP's watch does not give the VM what is copied meanwhile; the first paste after the files does", () => {
+    const s = offered();
+    const r = watchRead(s, { text: 'copied meanwhile' }, 2000);
+    expect(r.forward).toBe(false);
+    const after = run([...(r.event ? [r.event] : []), { type: 'files-done' }], s);
+    expect(shouldSend(after, { text: 'copied meanwhile' })).toBe(true);
+  });
+
+  it('ends when the files are copied or given up, when the VM copies something else, or with the session', () => {
+    expect(run([{ type: 'files-done' }], offered()).files).toBe(false);
+    expect(run([{ type: 'vm-copied', content: { text: 'x' }, at: 1 }], offered()).files).toBe(false);
+    expect(run([{ type: 'ended' }], offered()).files).toBe(false);
+    expect(run([{ type: 'files-done' }], CLIPBOARD_START)).toEqual(CLIPBOARD_START);
+  });
+
+  it('the VM opening its clipboard again meanwhile gets an empty one', () => {
+    expect(announced(offered())).toBeNull();
+  });
+
+  it('the Clipboard panel says that Ctrl+V pastes the files for now', () => {
+    const access: ClipboardAccess = { secure: true, richWrite: true, read: 'granted' };
+    expect(clipboardStatus('open', access, true).help).toMatch(/^Files from this computer are on the VM's clipboard/);
+    expect(clipboardStatus('open', access).help).not.toMatch(/Files/);
+  });
+});
+
 describe("the clipboard's state in the toolbar and the Clipboard panel", () => {
   const chromium: ClipboardAccess = { secure: true, richWrite: true, read: 'granted' };
 

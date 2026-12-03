@@ -138,8 +138,8 @@ history keeps growing, the tasks keep being followed.
     with the RDP 10 capability sets too, the only ones Windows 10 confirms
     H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
     Windows' AVC 444 policy unset). The toolbar: status (with the desktop's
-    size), Send Ctrl+Alt+Del, Clipboard, Mute, Settings, Disconnect, Capture
-    mouse, Fullscreen, the keyboard indicator; the
+    size), Send Ctrl+Alt+Del, Clipboard, Files, Share folder, Mute, Settings,
+    Disconnect, Capture mouse, Fullscreen, the keyboard indicator; the
     keyboard goes to the guest while the desktop has the focus, the mouse
     with absolute positions. When a session ends or cannot open, an
     overlay says why in plain words ("The VM refused the user name or
@@ -229,6 +229,40 @@ history keeps growing, the tasks keep being followed.
     the toolbar say what the browser allows: without the clipboard
     permission, Ctrl+V in the console still pastes, the VM's own Paste
     menu does not see this computer's clipboard.
+  - Remote desktop file transfer (`console/rdp/useRdpFiles.ts`, the model
+    in `fileTransfer.ts`): IronRDP's RdpFileTransferProvider over RDP's
+    clipboard channel (FileGroupDescriptorW), one per session when the
+    `fileTransfer` setting is on (`client.ts` `enableFiles`, before
+    connect). To the VM: a drop anywhere on the screen (the provider's
+    `handleDrop`: folders with what is in them, up to 1000 entries) or the
+    Files panel's pickers (files; a folder through `webkitdirectory`) is
+    checked first: files over 2 GB and names over 259 characters with their
+    folders are left out (IronRDP would skip them on the wire and shift the
+    other files' indexes). While the files wait for the paste (offered,
+    answered by the VM's format list response, then 60 s, IronRDP's window)
+    and while the VM pulls them, Hangar sends nothing else to the VM's
+    clipboard, since any other format list replaces the files: the clipboard
+    reducer's `files` hold (Ctrl+V gives the VM only the keys, IronRDP's
+    watch is not forwarded, the Clipboard panel's Send waits). No answer
+    within 10 s means the guest does not take files. Cancel (IronRDP patch
+    0006, `cancelUpload`) withdraws them, answers the VM's further requests
+    with errors and empties the VM's clipboard. Sending waits while files
+    are saved from the VM (offering files releases the VM's locks on its
+    own). From the VM: the provider's `files-available` list, grouped into
+    its top-level files and folders (`copiedItems`), each saved on demand
+    and one at a time (patch 0006 `cancelDownload` stops one): in Chromium
+    on https into the file (`showSaveFilePicker`) or folder
+    (`showDirectoryPicker`, under a name not taken there) the user picks,
+    written as it arrives (Hangar's `DownloadStorage` is the provider's
+    storage backend), elsewhere into IronRDP's own storage (the origin's
+    private file system, else memory) and then the browser's downloads;
+    that storage lives with the console, not the session. What the VM
+    copies next replaces what was not saved. IronRDP's error messages are
+    named in the panel (too large, not pasted in time, the VM stopped,
+    refused, something else copied, unreadable, timed out, storage, session
+    ended, cancelled). The Files panel (`FilesPanel.tsx`) lists generic
+    rows (`transferRows.ts`, direction, progress, buttons by id), so other
+    features that bring files from the VM list theirs in it too.
   - Remote desktop sound (`console/rdp/useRdpSound.ts`, the `audio` option,
     on by default): IronRDP's audio callback hands the console the guest's
     uncompressed PCM (stereo 16-bit at 48, 44.1 or 22.05 kHz, about
@@ -247,22 +281,22 @@ history keeps growing, the tasks keep being followed.
     bezel, with Keyboard Lock (Chromium: Esc, the Windows key and system
     shortcuts go to the guest; holding Esc leaves); the toolbar then sits
     above the screen and slides in at the top edge (a 6 px strip), with a
-    keyboard focus inside it, or while its Clipboard or Settings panel is
-    open (the panels open inside the fullscreen element); it shows for 2 s
-    when fullscreen starts. Capture mouse is Pointer Lock on IronRDP's
-    canvas; a note at the top of the screen says "Right Ctrl + Right Alt
-    releases it" for a few seconds. Those keys, by physical key code in
-    either order, release the mouse and never reach the guest: the first
-    one is held back until its partner comes (then neither goes) or
-    anything else happens (another key, a click, the wheel, 300 ms: then
-    the guest gets it first), so AltGr, which Windows reports as Left Ctrl
-    + Right Alt, and Right Ctrl shortcuts type as usual
-    (`console/rdp/releaseKeys.ts`). The `captureFullscreen` option
-    (default on) makes Capture mouse go fullscreen too; releasing leaves
-    the fullscreen the capture entered, not one the user chose with the
+    keyboard focus inside it, or while its Clipboard, Files, Share folder or
+    Settings panel is open (the panels open inside the fullscreen element);
+    it shows for 2 s when fullscreen starts. Capture mouse is Pointer Lock
+    on IronRDP's canvas; a note at the top of the screen says "Right Ctrl +
+    Right Alt releases it" for a few seconds. Those keys, by physical key
+    code in either order, release the mouse and never reach the guest: the
+    first one is held back until its partner comes (then neither goes) or
+    anything else happens (another key, a click, the wheel, 300 ms: then the
+    guest gets it first), so AltGr, which Windows reports as Left Ctrl +
+    Right Alt, and Right Ctrl shortcuts type as usual
+    (`console/rdp/releaseKeys.ts`). The `captureFullscreen` option (default
+    on) makes Capture mouse go fullscreen too; releasing leaves the
+    fullscreen the capture entered, not one the user chose with the
     Fullscreen button. In fullscreen, a capture the browser ended (the
-    window lost the focus) comes back with a click on the desktop, which
-    the guest does not get. The session ending releases the mouse too.
+    window lost the focus) comes back with a click on the desktop, which the
+    guest does not get. The session ending releases the mouse too.
     With the `relativeMouse` option (default on), a guest that announces
     relative mouse input (Windows 11 24H2 and later) gets the captured
     mouse's movement and buttons as RDP relative events while it hides its
@@ -270,6 +304,32 @@ history keeps growing, the tasks keep being followed.
     and 0004); elsewhere the capture stays emulated and the capture's note
     and the settings menu say relative mouse is not supported by this
     guest.
+  - Remote desktop shared folder (`console/rdp/useSharedFolder.ts`,
+    `sharedFolder.ts`): with the Shared folder option on (off by default)
+    and the File System Access API (Chrome, Edge, on https), a session
+    announces the drive "Hangar" through IronRDP's drive redirection
+    (device 100); "Share folder" in the toolbar (a panel: Choose a folder…,
+    Share another folder…, Stop sharing) lets the user pick a folder with
+    `showDirectoryPicker` (read and write), shared until the session ends,
+    never kept. Until one is chosen the drive answers "not ready". IronRDP
+    hands every file request of the VM to the page and the page answers
+    with an NTSTATUS: create (the six dispositions), close, read, write,
+    stat, list (`\dir\pattern`, with `*`, `?` and the DOS wildcards,
+    ignoring case), volume (a fixed 1 TiB), set-basic (accepted, not
+    kept), set-size, set-delete (on the last close; not a folder with
+    entries) and rename (the browser's move(), or copy and remove where
+    move() is missing or refused: headless Chrome 124 refuses it). Every
+    path is confined to the folder before it is touched (`drivePath.ts`):
+    `..` is refused (access denied), and so are drive letters, UNC and
+    device paths, `/`, streams, wildcards and control characters in names
+    (name invalid); the folder itself is never deleted or renamed.
+    Requests run one after the other in their order, as IronRDP requires.
+    Writes go to the file's writable (Chromium's `.crswap` swap file,
+    hidden from the VM) and reach the file when the VM closes it, reads it,
+    renames or deletes it, or the folder stops being shared. Where the
+    browser has no API the button is absent and the setting disabled
+    ("Chrome and Edge only"). In fullscreen its panel opens inside the
+    fullscreen element, like Clipboard, Files and Settings.
   - Clipboard sharing (Configure → Clipboard sharing, or the wizard's last
     step): a KubeVirt hook sidecar (feature gate `Sidecar`, KubeVirt's
     sidecar-shim image, a script in the ConfigMap `hangar-clipboard-hook`
@@ -823,7 +883,8 @@ plugin/
   src/wizard/                New VM wizard and its catalog (OS, size profiles, images)
   src/console/               console kinds (kinds.ts: VNC, serial, RDP), screenshots, console windows;
                              rdp/: the remote desktop (sign-in, IronRDP's element, end reasons, clipboard,
-                             sound, settings, Diagnostics, mouse capture, relative mouse and release keys)
+                             sound, settings, Diagnostics, mouse capture, relative mouse and release keys,
+                             shared folder)
   src/api/                   resources, client, data provider, actions, metrics, guest
                              agent, permissions
   src/model/                 pure logic with unit tests: vm, vmspec, edit, vmoptions
@@ -946,6 +1007,14 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   (`console/rdp/client.ts`). The annotation accepts every option of the
   spec, also those the console does not offer yet. Reconnect now goes
   back to the sign-in rather than keeping the password in the page.
+- The shared folder's drive is announced when the session opens, before
+  a folder is chosen, and answers "not ready" until then: IronRDP's web
+  client announces drives only at connection (its RDPDR channel can add
+  drives later, but the web session does not expose it), so choosing,
+  changing or stopping the folder during a session needs no IronRDP
+  patch. The page confines paths itself (IronRDP passes what the VM
+  sends), refusing every `..` rather than resolving it, since Windows
+  sends canonical paths.
 - Diagnostics reads the picture's codec from outside IronRDP, which does
   not report the codec the VM chose: it watches the browser's WebCodecs
   `VideoDecoder` (a decoder IronRDP configures means the VM sends H.264
@@ -1092,6 +1161,14 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   not load. Diagnostics tells H.264 from RDP's other codecs, not which of
   those; turned on during a session, it does not know the decoder opened
   before; IronRDP's own lines start from the next page load.
+- Remote desktop shared folder: Chrome and Edge on https only. Explorer
+  in the VM does not see changes made on this computer until F5 (IronRDP
+  never completes change notifications). A file the VM writes reaches the
+  folder when the program closes it (a page closed meanwhile loses those
+  writes). The browser tells no times for folders, keeps no times or
+  attributes the VM sets, and tells nothing of the disk: the drive shows
+  a fixed 1 TiB. Names are matched as the computer's file system does
+  (case-sensitive on Linux). One folder at a time, for the session.
 - Clipboard sharing needs spice-vdagent in the guest and an unlocked
   desktop session (a locked screen or the login screen has no agent), the
   KubeVirt `Sidecar` feature gate (cluster-wide: anyone who may edit VMs can

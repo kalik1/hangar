@@ -154,6 +154,29 @@ describe('Ctrl+V in the remote desktop', () => {
     ]);
   });
 
+  it("while files from this computer wait on the VM's clipboard, only the shortcut: the VM pastes the files, again too", async () => {
+    const { log } = connect();
+    act(() => clip.holdFiles(true));
+    expect(clip.status.help).toMatch(/^Files from this computer are on the VM's clipboard/);
+    screen.getByTestId('desktop').focus();
+    key('keydown', 'ControlLeft', { ctrlKey: true });
+    key('keydown', 'KeyV', { ctrlKey: true });
+    paste({ 'text/plain': 'copied before the files' });
+    await waitFor(() => expect(log).toEqual([['keys', V]]));
+    // IronRDP's watch is held back too.
+    expect(clip.hooks.hostRead({ text: 'copied meanwhile' })).toBe(false);
+
+    act(() => clip.holdFiles(false));
+    key('keydown', 'KeyV', { ctrlKey: true });
+    paste({ 'text/plain': 'copied before the files' });
+    await waitFor(() => expect(log).toHaveLength(2));
+    expect(log[1]).toEqual(['keys', V]);
+    key('keydown', 'KeyV', { ctrlKey: true });
+    paste({ 'text/plain': 'copied meanwhile' });
+    await waitFor(() => expect(log).toHaveLength(4));
+    expect(log[2]).toEqual(['send', { text: 'copied meanwhile' }]);
+  });
+
   it("before the VM opens its clipboard, Ctrl+V is the VM's own", () => {
     const fake = fakeChannel();
     render(<Console channel={fake.channel} />);

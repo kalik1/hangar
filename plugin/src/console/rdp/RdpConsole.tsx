@@ -17,10 +17,14 @@
  * this browser (useRdpSettings.ts): a connection opens with the settings of
  * the moment, and a change it cannot take offers to reconnect.
  * The guest's sound plays through Web Audio (useRdpSound.ts), started by
- * the Connect click, with Mute in the toolbar.
+ * the Connect click, with Mute in the toolbar. Files and folders go both
+ * ways through the VM's clipboard (useRdpFiles.ts): dropped on the screen
+ * or sent from the Files panel, and saved from there.
  * Fullscreen fills the display with the desktop (the toolbar slides in at
  * the top edge), and the mouse can be captured (useMouseCapture.tsx), with
  * relative mouse on guests that take it (relativeMouse.ts).
+ * With the Shared folder option on, in Chrome and Edge, a folder of this
+ * computer is shared with the VM for the session (useSharedFolder.ts).
  */
 
 import Box from '@mui/material/Box';
@@ -38,6 +42,7 @@ import {
   ConsoleShell,
   ConsoleToolbar,
   KeyboardIndicator,
+  ScreenBanner,
   ScreenNotice,
   StatusReadout,
   ToolbarDivider,
@@ -51,10 +56,13 @@ import { useFullscreen } from '../useFullscreen';
 import { mountRemoteDesktop, RDP_PROTOCOL, RemoteDesktop } from './client';
 import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { connectError, sessionEnd } from './endReason';
+import { ironStorage } from './fileProvider';
+import { FilesPanel } from './FilesPanel';
 import { pastedPicture } from './hostClipboard';
 import { RdpSettingsMenu } from './RdpSettingsMenu';
 import { RELATIVE_UNSUPPORTED_SETTING } from './relativeMouse';
 import { DIAGNOSTICS_LOG_LEVEL, readDiagnostics, settingsKey, writeDiagnostics } from './settings';
+import { SharedFolderButton } from './SharedFolderButton';
 import {
   coolDownKey,
   DesktopSize,
@@ -68,8 +76,10 @@ import { headlampSocket, SocketWatch, watchSocket } from './socket';
 import { useAutoResolution } from './useAutoResolution';
 import { CapturedPointer, CaptureHint, useMouseCapture } from './useMouseCapture';
 import { useRdpClipboard } from './useRdpClipboard';
+import { useRdpFiles } from './useRdpFiles';
 import { useRdpSettings } from './useRdpSettings';
 import { useRdpSound } from './useRdpSound';
+import { useSharedFolder } from './useSharedFolder';
 
 /** The remote desktop's session options (kinds.ts): cool-down and stall timeout. */
 const SESSION = resolveKind('rdp').session;
@@ -144,6 +154,7 @@ export function RdpConsole(props: RdpConsoleProps) {
 
   const shellRef = React.useRef<HTMLDivElement>(null);
   const screenRef = React.useRef<HTMLDivElement>(null);
+  const dropRef = React.useRef<HTMLDivElement>(null);
   const desktopRef = React.useRef<RemoteDesktop | null>(null);
   const credentials = React.useRef<Credentials | null>(null);
   /** The user pressed Disconnect on this connection. */
@@ -156,9 +167,20 @@ export function RdpConsole(props: RdpConsoleProps) {
   const live = React.useRef({ autoFocus, settings: settings.values });
   live.current = { autoFocus, settings: settings.values };
   const [clipAnchor, setClipAnchor] = React.useState<HTMLElement | null>(null);
+  const [sharePanel, setSharePanel] = React.useState(false);
   const clip = useRdpClipboard({ screenRef, desktop: () => desktopRef.current, vmName: name });
   const sound = useRdpSound();
   const autoResolution = useAutoResolution(screenRef, settings.values.autoResolution);
+  const [filesAnchor, setFilesAnchor] = React.useState<HTMLElement | null>(null);
+  const files = useRdpFiles({
+    dropRef,
+    desktop: () => desktopRef.current,
+    channelOpen: clip.state.channel === 'open',
+    holdFiles: clip.holdFiles,
+    vmCopiedAt: clip.state.vm?.at,
+    ownStorage: () => ironStorage(ironrdp.backend),
+  });
+  const share = useSharedFolder(ironrdp.backend);
 
   const active = session.phase === 'connecting' || session.phase === 'connected';
   const connected = session.phase === 'connected';
@@ -212,6 +234,8 @@ export function RdpConsole(props: RdpConsoleProps) {
     byUser.current = false;
     setDisconnecting(false);
     clip.session();
+    // The shared folder's drive, announced when the session opens with the setting on.
+    const drive = options.sharedFolder ? share.session(r => desktop?.driveReply(r) ?? false) : undefined;
     const fail = (e: unknown) => {
       if (!disposed) dispatch({ type: 'failed', epoch, message: connectError(e), now: Date.now() });
     };
@@ -232,7 +256,11 @@ export function RdpConsole(props: RdpConsoleProps) {
         return;
       }
       try {
-        desktop = await mountRemoteDesktop(host, ironrdp, { clipboard: clip.hooks, onDesktopSize: setResolution });
+        desktop = await mountRemoteDesktop(host, ironrdp, {
+          clipboard: clip.hooks,
+          files: { storage: files.storage },
+          onDesktopSize: setResolution,
+        });
         if (disposed) {
           desktop.dispose();
           return;
@@ -256,6 +284,7 @@ export function RdpConsole(props: RdpConsoleProps) {
             settings: options,
             audio: sound.player.available ? sound.player.play : undefined,
             onPointerPosition: mouse.onPointerPosition,
+            drive,
           })
           .finally(() => {
             if (credentials.current === creds) credentials.current = null;
@@ -268,6 +297,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         }
         opened = true;
         clearTimeout(stall);
+        files.attach(open.files);
         dispatch({ type: 'opened', epoch });
         setResolution(open.desktopSize);
         stopFollowing = autoResolution.follow(desktop, asked);
@@ -287,6 +317,8 @@ export function RdpConsole(props: RdpConsoleProps) {
       disposed = true;
       clearTimeout(stall);
       stopFollowing?.();
+      // Before IronRDP disposes the provider: its transfers end with the session.
+      files.ended();
       desktop?.shutdown();
       // A connection that has not opened (stalled, or left) is closed at
       // once; an open session first says goodbye to the guest.
@@ -300,6 +332,7 @@ export function RdpConsole(props: RdpConsoleProps) {
       setFocused(false);
       clip.ended();
       sound.player.stop();
+      if (drive) share.ended();
     };
     // A new connection per epoch; the rest is read through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -362,7 +395,11 @@ export function RdpConsole(props: RdpConsoleProps) {
 
   const statusExtra = !connected
     ? undefined
-    : clip.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
+    : clip.note ?? files.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
+  // File transfer: as the open connection has it, else as the next one will.
+  const filesOn = (sessionSettings ?? settings.values).fileTransfer;
+  const showFiles = filesOn || files.state.items.length > 0;
+  const saveable = files.rows.filter(r => r.direction === 'from-vm' && r.actions.some(a => a.id === 'save' && a.label === 'Save'));
   const canType = view.interactive;
   const notConnected = 'Available when the remote desktop is connected';
   // The session's sound as it opened; before one, as the next one will.
@@ -372,7 +409,12 @@ export function RdpConsole(props: RdpConsoleProps) {
     <ConsoleShell ref={shellRef} label={`Remote desktop of ${name}`} minHeight={props.minHeight}>
       <ConsoleToolbar
         label="Remote desktop controls"
-        overlay={fullscreen.on && { keepShown: !!clipAnchor || !!settingsAnchor, hidden: mouse.captured }}
+        overlay={
+          fullscreen.on && {
+            keepShown: !!clipAnchor || !!filesAnchor || sharePanel || !!settingsAnchor,
+            hidden: mouse.captured,
+          }
+        }
       >
         <StatusReadout
           tone={view.status.tone}
@@ -401,6 +443,29 @@ export function RdpConsole(props: RdpConsoleProps) {
           aria-haspopup="dialog"
           aria-expanded={!!clipAnchor}
           tooltip={clip.status.tooltip}
+        />
+        {showFiles && (
+          <ToolTextButton
+            icon="mdi:file-arrow-up-down-outline"
+            label="Files"
+            dot={files.state.unseen ? '#2FBF71' : undefined}
+            onClick={e => {
+              setFilesAnchor(e.currentTarget);
+              files.seen();
+            }}
+            aria-haspopup="dialog"
+            aria-expanded={!!filesAnchor}
+            tooltip={files.state.unseen ? 'Files: the VM copied files to save' : 'Files: send files to the VM, save files from it'}
+          />
+        )}
+        <SharedFolderButton
+          share={share}
+          vmName={name}
+          setting={settings.values.sharedFolder}
+          connected={connected}
+          sessionHasDrive={!!sessionSettings?.sharedFolder}
+          container={fullscreen.on ? shellRef.current : null}
+          onOpenChange={setSharePanel}
         />
         <ToolButton
           icon={sound.muted ? 'mdi:volume-off' : 'mdi:volume-high'}
@@ -458,36 +523,68 @@ export function RdpConsole(props: RdpConsoleProps) {
         />
       </ConsoleToolbar>
       <Bezel focused={focused} bare={fullscreen.on}>
-        <Box ref={screenRef} sx={{ position: 'absolute', inset: 0, display: 'flex' }}>
-          <textarea
-            ref={clip.sinkRef}
-            aria-hidden
-            tabIndex={-1}
-            style={{ position: 'absolute', left: -9999, top: 0, width: 1, height: 1, opacity: 0 }}
-          />
-          <CapturedPointer capture={mouse} />
+        {/* The whole screen takes dropped files: the sign-in and notices on it too. */}
+        <Box ref={dropRef} sx={{ position: 'absolute', inset: 0 }}>
+          <Box ref={screenRef} sx={{ position: 'absolute', inset: 0, display: 'flex' }}>
+            <textarea
+              ref={clip.sinkRef}
+              aria-hidden
+              tabIndex={-1}
+              style={{ position: 'absolute', left: -9999, top: 0, width: 1, height: 1, opacity: 0 }}
+            />
+            <CapturedPointer capture={mouse} />
+          </Box>
+          <CaptureHint text={mouse.hint} />
+          {files.dragging && (
+            <Box
+              aria-hidden
+              sx={{
+                position: 'absolute',
+                inset: 0,
+                zIndex: 4,
+                pointerEvents: 'none',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: 'rgba(5,7,6,0.55)',
+                outline: `2px dashed ${files.dragging === 'ok' ? CHASSIS_FOCUS : '#B7791F'}`,
+                outlineOffset: '-8px',
+                color: '#FFFFFF',
+                fontSize: 15,
+                fontWeight: 600,
+                textAlign: 'center',
+                p: 3,
+              }}
+            >
+              {files.dragging === 'ok' ? "Drop to put the files on the VM's clipboard, then paste them in a folder of the VM" : files.whyNot}
+            </Box>
+          )}
+          {files.banner && connected && (
+            <ScreenBanner action={{ label: 'Cancel', onClick: files.cancelOffer }} onClose={files.dismissBanner}>
+              {files.banner.text}
+            </ScreenBanner>
+          )}
+          {session.phase === 'ready' && view.message === null && (
+            <SignInForm
+              vm={name}
+              userKey={userNameKey(cluster, namespace, name)}
+              takeFocus={focusSignIn}
+              wait={session.coolUntil !== undefined}
+              onSignIn={signIn}
+            />
+          )}
+          {view.message && (
+            <ScreenNotice
+              message={view.message}
+              actions={{
+                'power-on': onRequestPowerOn,
+                resume: onRequestResume,
+                reconnect: signInAgain,
+                'take-over': signInAgain,
+              }}
+            />
+          )}
         </Box>
-        <CaptureHint text={mouse.hint} />
-        {session.phase === 'ready' && view.message === null && (
-          <SignInForm
-            vm={name}
-            userKey={userNameKey(cluster, namespace, name)}
-            takeFocus={focusSignIn}
-            wait={session.coolUntil !== undefined}
-            onSignIn={signIn}
-          />
-        )}
-        {view.message && (
-          <ScreenNotice
-            message={view.message}
-            actions={{
-              'power-on': onRequestPowerOn,
-              resume: onRequestResume,
-              reconnect: signInAgain,
-              'take-over': signInAgain,
-            }}
-          />
-        )}
       </Bezel>
       {diagnostics && (
         <DiagnosticsPanel
@@ -509,10 +606,36 @@ export function RdpConsole(props: RdpConsoleProps) {
         vmText={clip.vmText}
         vmTextAt={clip.state.vm?.at ?? null}
         vmPicture={clip.vmPicture}
-        canType={connected && clip.status.shared}
+        canType={connected && clip.status.shared && !clip.state.files}
         onSend={clip.sendFromTray}
         onCopy={clip.copyVmToHost}
         pictureFromPaste={pastedPicture}
+        container={fullscreen.on ? shellRef.current : null}
+      />
+      <FilesPanel
+        anchorEl={filesAnchor}
+        onClose={() => setFilesAnchor(null)}
+        rows={files.rows}
+        onAction={files.action}
+        help={
+          filesOn
+            ? 'Drop files or folders on the remote desktop, or send them from here, then paste them in a folder of the VM (Ctrl+V) within 60 s. Files and folders you copy in the VM show here, to save on this computer. Up to 2 GB per file.'
+            : 'File transfer is off: turn it on in Settings, it applies at the next connection.'
+        }
+        send={
+          filesOn
+            ? {
+                whyNot: files.whyNot,
+                onPicked: picked => {
+                  setFilesAnchor(null);
+                  files.sendPicked(picked);
+                  desktopRef.current?.focus();
+                },
+              }
+            : undefined
+        }
+        onSaveAll={saveable.length > 1 ? files.saveAll : undefined}
+        onClear={files.state.items.some(t => t.phase === 'done' || t.phase === 'failed' || t.phase === 'cancelled') ? files.clear : undefined}
         container={fullscreen.on ? shellRef.current : null}
       />
       <RdpSettingsMenu
@@ -523,7 +646,10 @@ export function RdpConsole(props: RdpConsoleProps) {
         onReconnect={reconnectNow}
         diagnostics={diagnostics}
         onDiagnostics={showDiagnostics}
-        unavailable={mouse.relativeMouse === 'unsupported' ? { relativeMouse: RELATIVE_UNSUPPORTED_SETTING } : undefined}
+        unavailable={{
+          ...(mouse.relativeMouse === 'unsupported' ? { relativeMouse: RELATIVE_UNSUPPORTED_SETTING } : {}),
+          ...(share.unavailable ? { sharedFolder: share.unavailable } : {}),
+        }}
         container={fullscreen.on ? shellRef.current : null}
       />
     </ConsoleShell>

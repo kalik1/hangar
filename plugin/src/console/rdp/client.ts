@@ -6,14 +6,18 @@
  * the focus) and the mouse (absolute positions). A captured mouse is
  * Pointer Lock on that canvas; the console then moves the VM's pointer
  * itself (useMouseCapture.tsx), with absolute positions or, where the
- * guest takes them, relative events (relativeMouse.ts).
+ * guest takes them, relative events (relativeMouse.ts). With the File
+ * transfer setting on, each session gets IronRDP's file transfer provider
+ * (fileProvider.ts).
  */
 
 import type { RdpConsoleSettings } from '../../model/rdpOptions';
 import type { IronRdp, IronRdpBackend } from '../ironrdp';
 import type { DesktopTarget } from './autoResolution';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
+import type { FileTransferProvider, IronStorage } from './fileProvider';
 import type { PointerGeometry } from './pointer';
+import type { DriveReply, DriveRequest } from './sharedFolder';
 import type { DesktopSize } from './signIn';
 
 /** The websocket subprotocol of the guest bridge's rdp subresource. */
@@ -27,6 +31,17 @@ export const isConsoleMove = (e: Event) => consoleMoves.has(e);
 
 /** The proxy credential IronRDP requires; the bridge has the API server's and ignores it. */
 const AUTH_TOKEN = 'kubernetes';
+
+/** The shared folder's RDPDR device (unique among the session's drives and printers). */
+export const SHARED_FOLDER_DEVICE_ID = 100;
+
+/** The shared folder's drive for a session (useSharedFolder.ts). */
+export interface DriveHooks {
+  /** Its name in the VM ("<name> on <this computer's name>"). */
+  name: string;
+  /** Each file request of the VM; the replies go back with RemoteDesktop.driveReply. */
+  request(req: DriveRequest): void;
+}
 
 export interface ConnectOptions {
   /** The rdp websocket, as Headlamp opens it (socket.ts). */
@@ -52,6 +67,8 @@ export interface ConnectOptions {
    * follows it (pointer.ts). Needs Hangar's IronRDP patch 0002.
    */
   onPointerPosition?: (x: number, y: number) => void;
+  /** The shared folder's drive, where this browser can share a folder; announced when the setting is on. */
+  drive?: DriveHooks;
 }
 
 /** The parts of IronRDP's ConfigBuilder the console uses. */
@@ -74,7 +91,11 @@ type Extensions = Partial<
     Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown> &
     Record<'relativeMouseMove', (dx: number, dy: number) => unknown> &
     Record<'relativeMouseButton', (button: number, pressed: boolean) => unknown> &
-    Record<'serverInputFlags', () => unknown>
+    Record<'serverInputFlags', () => unknown> & {
+      drives: (list: { deviceId: number; name: string }[]) => unknown;
+      driveRequestCallback: (cb: (req: DriveRequest) => void) => unknown;
+      driveReply: (reply: DriveReply) => unknown;
+    }
 >;
 
 /**
@@ -88,8 +109,10 @@ type Extensions = Partial<
  * the console's player. Where the build has Hangar's patch 0002, the
  * console hears where the VM moves its pointer; with patch 0003, relative
  * mouse input is announced while the relative mouse setting is on (the
- * guest says in its input flags whether it takes it). The one place where
- * the settings negotiated at connection time reach IronRDP.
+ * guest says in its input flags whether it takes it). With the shared
+ * folder setting on (and a drive to serve it), the drive is announced to
+ * the VM. The one place where the settings negotiated at connection time
+ * reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -115,6 +138,11 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
   if (typeof backend.relativeMouse === 'function') {
     b = b.withExtension(backend.relativeMouse(o.settings.relativeMouse));
   }
+  if (o.settings.sharedFolder && o.drive && typeof backend.drives === 'function' && typeof backend.driveRequestCallback === 'function') {
+    b = b
+      .withExtension(backend.drives([{ deviceId: SHARED_FOLDER_DEVICE_ID, name: o.drive.name }]))
+      .withExtension(backend.driveRequestCallback(o.drive.request));
+  }
   return b.build();
 }
 
@@ -123,6 +151,14 @@ export interface OpenSession {
   desktopSize: DesktopSize;
   /** Runs it; resolves with IronRDP's reason when it ends, rejects on an error. */
   run(): Promise<string>;
+  /** Its file transfer; null with the setting off, without file hooks, or in a build without it. Disposed when it ends. */
+  files: FileTransferProvider | null;
+}
+
+/** What a session's file transfer needs from the console. */
+export interface FileTransferHooks {
+  /** Where downloads are written (fileProvider.ts DownloadStorage). */
+  storage: IronStorage;
 }
 
 /** One <iron-remote-desktop> element. */
@@ -173,11 +209,14 @@ export interface RemoteDesktop {
   moveMouseBy(dx: number, dy: number): boolean;
   /** Presses or releases a button (MouseEvent.button) as a relative event: whether it went out. */
   relativeButton(button: number, pressed: boolean): boolean;
+  /** Answers a request of the shared folder's drive; false when IronRDP did not take it. */
+  driveReply(reply: DriveReply): boolean;
 }
 
 /** IronRDP's UserInteraction, as far as the console uses it. */
 interface UserInteraction {
   configBuilder(): ConfigBuilder;
+  enableFileTransfer?(provider: unknown): unknown;
   connect(config: unknown): Promise<{ initialDesktopSize: DesktopSize; run: () => Promise<{ reason(): string }> }>;
   setVisibility(visible: boolean): void;
   /** ScreenScale: 1 fit, 2 full, 3 real. */
@@ -196,6 +235,8 @@ const FIT = 1;
 export interface MountOptions {
   /** Its sessions share the clipboard through Hangar (clipboardChannel.ts). */
   clipboard?: ClipboardHooks;
+  /** Its sessions copy files when the File transfer setting is on (fileProvider.ts). */
+  files?: FileTransferHooks;
   /** The running session's desktop changed size (the guest took a new resolution). */
   onDesktopSize?: (size: DesktopSize) => void;
   timeoutMs?: number;
@@ -205,7 +246,7 @@ export interface MountOptions {
 export function mountRemoteDesktop(
   host: HTMLElement,
   ironrdp: IronRdp,
-  { clipboard, onDesktopSize, timeoutMs = 15000 }: MountOptions = {}
+  { clipboard, files, onDesktopSize, timeoutMs = 15000 }: MountOptions = {}
 ): Promise<RemoteDesktop> {
   const el = document.createElement('iron-remote-desktop') as HTMLElement & { module?: unknown };
   const wrapped = clipboard ? withClipboard(ironrdp.backend.Backend as IronBackendModule, clipboard) : null;
@@ -226,12 +267,32 @@ export function mountRemoteDesktop(
       e => {
         clearTimeout(timer);
         const ui = (e as CustomEvent<{ irgUserInteraction: UserInteraction }>).detail.irgUserInteraction;
-        resolve(remoteDesktop(el, ui, ironrdp.backend, wrapped?.channel ?? null, onDesktopSize));
+        resolve(remoteDesktop(el, ui, ironrdp.backend, wrapped?.channel ?? null, files, onDesktopSize));
       },
       { once: true }
     );
     host.appendChild(el);
   });
+}
+
+type ProviderClass = new (options: { storageBackend: IronStorage }) => FileTransferProvider;
+
+/**
+ * IronRDP's file transfer for the next session, when the setting is on:
+ * its provider registers its clipboard callbacks at connect (and turns
+ * IronRDP's clipboard on, which Hangar's wrapped module replaces anyway).
+ */
+export function enableFiles(
+  ui: Pick<UserInteraction, 'enableFileTransfer'>,
+  backend: { [name: string]: unknown },
+  on: boolean,
+  hooks: FileTransferHooks | undefined
+): FileTransferProvider | null {
+  const Provider = backend.RdpFileTransferProvider as ProviderClass | undefined;
+  if (!on || !hooks || typeof Provider !== 'function' || typeof ui.enableFileTransfer !== 'function') return null;
+  const provider = new Provider({ storageBackend: hooks.storage });
+  ui.enableFileTransfer(provider);
+  return provider;
 }
 
 /**
@@ -253,6 +314,7 @@ function remoteDesktop(
   ui: UserInteraction,
   backend: IronRdpBackend,
   clipboard: ClipboardChannel | null,
+  fileHooks: FileTransferHooks | undefined,
   onDesktopSize?: (size: DesktopSize) => void
 ): RemoteDesktop {
   let canvasWatch: MutationObserver | null = null;
@@ -282,6 +344,7 @@ function remoteDesktop(
   return {
     clipboard,
     async connect(o) {
+      const files = enableFiles(ui, backend, o.settings.fileTransfer, fileHooks);
       const info = await ui.connect(sessionConfig(ui.configBuilder(), ext, o));
       ui.setVisibility(true);
       canvasWatch?.disconnect();
@@ -292,10 +355,22 @@ function remoteDesktop(
       return {
         desktopSize: { width: info.initialDesktopSize.width, height: info.initialDesktopSize.height },
         run: async () => (await info.run()).reason(),
+        files,
       };
     },
     ctrlAltDel: () => ui.ctrlAltDel(),
     shutdown: () => ui.shutdown(),
+    driveReply(reply) {
+      if (typeof ext.driveReply !== 'function') return false;
+      try {
+        // Without a running session IronRDP drops it (undefined); a reply it cannot read throws.
+        ui.invokeExtension(ext.driveReply(reply));
+        return true;
+      } catch (e) {
+        console.warn('Hangar shared folder: the reply did not reach the remote desktop', e);
+        return false;
+      }
+    },
     focus: () => el.focus({ preventScroll: true }),
     resize: ({ width, height, scale }) => {
       try {
