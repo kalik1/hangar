@@ -6,12 +6,14 @@
  * offers, model/rdpOptions.ts). Read-only for users who cannot change the VM.
  */
 
+import { Icon } from '@iconify/react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Switch from '@mui/material/Switch';
 import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
+import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import React from 'react';
 import { useLocation } from 'react-router-dom';
@@ -48,6 +50,38 @@ function meaning(mode: RdpMode, windows: boolean): string {
   return windows
     ? 'On: the guest runs Windows. Automatic is on for Windows guests, off for others.'
     : 'Off: Hangar turns it on by itself for Windows guests only. Switch it on if this guest runs an RDP server.';
+}
+
+const WINDOWS_TIPS =
+  "A VM with its own graphics card needs the graphics card's driver in Windows: Windows Update usually installs it by itself after a while. " +
+  "Windows limits remote sessions to 30 frames per second: a registry value gives 60. Hangar's README has the steps.";
+
+/** Optional settings of a Windows guest (README, "Remote desktop (RDP)"): a button, so the keyboard and a tap reach them too. */
+function WindowsTips() {
+  const t = useTokens();
+  return (
+    <Tooltip describeChild enterTouchDelay={0} title={WINDOWS_TIPS}>
+      <Box
+        component="button"
+        type="button"
+        sx={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 0.5,
+          mt: 1,
+          p: 0,
+          border: 'none',
+          background: 'none',
+          font: 'inherit',
+          fontSize: 12.5,
+          color: t.muted,
+          cursor: 'help',
+        }}
+      >
+        <Icon icon="mdi:information-outline" width={14} /> Tips for a smoother desktop
+      </Box>
+    </Tooltip>
+  );
 }
 
 export function RdpPanel({ vm, vmi }: { vm: Obj; vmi?: Obj | null }) {
@@ -155,6 +189,7 @@ export function RdpPanel({ vm, vmi }: { vm: Obj; vmi?: Obj | null }) {
           gnome-remote-desktop or xrdp with TLS on Linux.
           {!canPatch && ' Your role does not allow changing them.'}
         </Typography>
+        {settings.windows && <WindowsTips />}
         <Typography sx={{ fontSize: 13, fontWeight: 600, mt: 2, mb: 0.5 }}>Console defaults</Typography>
         <Typography sx={{ fontSize: 12.5, color: t.muted, mb: 0.5 }}>
           What the remote desktop console starts with for everyone. Each user can change them for themselves in the console’s settings.

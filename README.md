@@ -348,6 +348,17 @@ Server; Home has no RDP server):
   decodes H.264 4:2:0 only, and with that policy Windows sends 4:4:4
   pictures the console cannot show.
 
+Optional, for a smoother Windows guest:
+
+- **the graphics card's driver**, in a VM with its own graphics card:
+  Windows Update usually installs it by itself after a while, or use the
+  vendor's installer;
+- **60 frames per second**: Windows limits remote sessions to 30. Set the
+  DWORD `DWMFRAMEINTERVAL` to 15 (decimal) under
+  `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations`, then
+  restart Windows. In an administrator PowerShell:
+  `New-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations' DWMFRAMEINTERVAL -PropertyType DWord -Value 15 -Force`.
+
 Windows desktop editions have one interactive session: signing in over RDP
 locks the VM's own screen (the graphical console shows the lock screen),
 and signing in there ends the RDP session. Linux guests work on a best

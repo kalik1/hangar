@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -56,6 +56,20 @@ describe('Configure → Remote desktop (RDP)', () => {
   it('automatic is on for a Windows guest', () => {
     show(vmWith({ 'hangar.magesgate.com/os': 'windows' }), null);
     expect(screen.getByText(/On: the guest runs Windows/)).toBeTruthy();
+  });
+
+  it('tips for a smoother desktop, for Windows guests: the keyboard reaches them too', async () => {
+    show(vmWith({ 'hangar.magesgate.com/os': 'windows' }), null);
+    const tips = screen.getByRole('button', { name: 'Tips for a smoother desktop' });
+    act(() => tips.focus());
+    const text = (await screen.findByRole('tooltip')).textContent;
+    expect(text).toContain("the graphics card's driver");
+    expect(text).toContain('30 frames per second');
+  });
+
+  it('no Windows tips for other guests', () => {
+    show(vmWith({ 'hangar.magesgate.com/rdp': 'on' }));
+    expect(screen.queryByRole('button', { name: 'Tips for a smoother desktop' })).toBeNull();
   });
 
   it('switches it on at another port, and saves the annotations', async () => {
