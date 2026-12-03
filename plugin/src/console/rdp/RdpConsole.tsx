@@ -14,6 +14,8 @@
  * built-in, then the VM's defaults, then the user's choices for this VM in
  * this browser (useRdpSettings.ts): a connection opens with the settings of
  * the moment, and a change it cannot take offers to reconnect.
+ * Fullscreen fills the display with the desktop (the toolbar slides in at
+ * the top edge), and the mouse can be captured (useMouseCapture.tsx).
  */
 
 import Box from '@mui/material/Box';
@@ -35,10 +37,12 @@ import {
   StatusReadout,
   ToolbarDivider,
   ToolbarSpacer,
+  ToolButton,
   ToolTextButton,
 } from '../parts';
 import { rdpPath } from '../paths';
 import { resolveCluster, useConsoleSession } from '../useConsoleSession';
+import { useFullscreen } from '../useFullscreen';
 import { mountRemoteDesktop, RDP_PROTOCOL, RemoteDesktop } from './client';
 import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { connectError, sessionEnd } from './endReason';
@@ -56,6 +60,7 @@ import {
   writeUserName,
 } from './signIn';
 import { headlampSocket, SocketWatch, watchSocket } from './socket';
+import { CapturedPointer, CaptureHint, useMouseCapture } from './useMouseCapture';
 import { useRdpClipboard } from './useRdpClipboard';
 import { useRdpSettings } from './useRdpSettings';
 
@@ -63,6 +68,7 @@ import { useRdpSettings } from './useRdpSettings';
 const SESSION = resolveKind('rdp').session;
 /** How long the IronRDP session has to say goodbye before its socket is closed. */
 const GOODBYE_MS = 2000;
+const CAPTURE_TOOLTIP = 'Capture the mouse: every movement goes to the VM. Right Ctrl + Right Alt releases it';
 
 /** What a connection needs from the sign-in; dropped once IronRDP has it. */
 export interface Credentials {
@@ -135,6 +141,7 @@ export function RdpConsole(props: RdpConsoleProps) {
   /** The current or last connection's websocket, for Diagnostics. */
   const socketWatch = React.useRef<SocketWatch | null>(null);
 
+  const shellRef = React.useRef<HTMLDivElement>(null);
   const screenRef = React.useRef<HTMLDivElement>(null);
   const desktopRef = React.useRef<RemoteDesktop | null>(null);
   const credentials = React.useRef<Credentials | null>(null);
@@ -155,6 +162,14 @@ export function RdpConsole(props: RdpConsoleProps) {
   const coolKey = coolDownKey(cluster, namespace, name);
   const activeRef = React.useRef(active);
   activeRef.current = active;
+  const fullscreen = useFullscreen(shellRef);
+  const mouse = useMouseCapture({
+    desktop: () => desktopRef.current,
+    screenRef,
+    connected,
+    fullscreen,
+    captureFullscreen: settings.values.captureFullscreen,
+  });
 
   // A session of this VM that ended a moment ago in another page of this
   // browser (before a reload, another tab): the guest may still close it.
@@ -232,6 +247,7 @@ export function RdpConsole(props: RdpConsoleProps) {
             password: creds.password,
             desktopSize: connectionDesktopSize(screenOf(host)),
             settings: options,
+            onPointerPosition: mouse.onPointerPosition,
           })
           .finally(() => {
             if (credentials.current === creds) credentials.current = null;
@@ -338,8 +354,11 @@ export function RdpConsole(props: RdpConsoleProps) {
   const notConnected = 'Available when the remote desktop is connected';
 
   return (
-    <ConsoleShell label={`Remote desktop of ${name}`} minHeight={props.minHeight}>
-      <ConsoleToolbar label="Remote desktop controls">
+    <ConsoleShell ref={shellRef} label={`Remote desktop of ${name}`} minHeight={props.minHeight}>
+      <ConsoleToolbar
+        label="Remote desktop controls"
+        overlay={fullscreen.on && { keepShown: !!clipAnchor || !!settingsAnchor, hidden: mouse.captured }}
+      >
         <StatusReadout
           tone={view.status.tone}
           label={disconnecting && active ? 'Disconnecting' : view.status.label}
@@ -385,6 +404,21 @@ export function RdpConsole(props: RdpConsoleProps) {
           tooltip={active ? 'End the remote desktop session' : notConnected}
         />
         <ToolbarDivider />
+        <ToolButton
+          icon="mdi:mouse"
+          label="Capture mouse"
+          pressed={mouse.captured}
+          onClick={mouse.capture}
+          disabled={!canType}
+          tooltip={canType ? CAPTURE_TOOLTIP : notConnected}
+        />
+        <ToolButton
+          icon={fullscreen.on ? 'mdi:fullscreen-exit' : 'mdi:fullscreen'}
+          label={fullscreen.on ? 'Exit fullscreen' : 'Fullscreen'}
+          tooltip={fullscreen.on ? 'Exit fullscreen (or hold Esc)' : 'Fullscreen: Esc and the Windows key go to the VM'}
+          onClick={fullscreen.toggle}
+        />
+        <ToolbarDivider />
         <KeyboardIndicator
           captured={focused}
           disabled={!canType}
@@ -392,7 +426,7 @@ export function RdpConsole(props: RdpConsoleProps) {
           onRelease={() => (document.activeElement as HTMLElement | null)?.blur()}
         />
       </ConsoleToolbar>
-      <Bezel focused={focused}>
+      <Bezel focused={focused} bare={fullscreen.on}>
         <Box ref={screenRef} sx={{ position: 'absolute', inset: 0, display: 'flex' }}>
           <textarea
             ref={clip.sinkRef}
@@ -400,7 +434,9 @@ export function RdpConsole(props: RdpConsoleProps) {
             tabIndex={-1}
             style={{ position: 'absolute', left: -9999, top: 0, width: 1, height: 1, opacity: 0 }}
           />
+          <CapturedPointer capture={mouse} />
         </Box>
+        <CaptureHint text={mouse.hint} />
         {session.phase === 'ready' && view.message === null && (
           <SignInForm
             vm={name}
@@ -446,6 +482,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         onSend={clip.sendFromTray}
         onCopy={clip.copyVmToHost}
         pictureFromPaste={pastedPicture}
+        container={fullscreen.on ? shellRef.current : null}
       />
       <RdpSettingsMenu
         anchorEl={settingsAnchor}
@@ -455,6 +492,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         onReconnect={reconnectNow}
         diagnostics={diagnostics}
         onDiagnostics={showDiagnostics}
+        container={fullscreen.on ? shellRef.current : null}
       />
     </ConsoleShell>
   );
