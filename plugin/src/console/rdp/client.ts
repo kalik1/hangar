@@ -3,12 +3,15 @@
  * element in a host element of the console, and the sessions it opens
  * through the guest bridge (bridge/internal/rdp). The element draws the
  * desktop on a canvas, scaled to fit, and sends the keyboard (while it has
- * the focus) and the mouse (absolute positions).
+ * the focus) and the mouse (absolute positions). With the File transfer
+ * setting on, each session gets IronRDP's file transfer provider
+ * (fileProvider.ts).
  */
 
 import type { RdpConsoleSettings } from '../../model/rdpOptions';
 import type { IronRdp, IronRdpBackend } from '../ironrdp';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
+import type { FileTransferProvider, IronStorage } from './fileProvider';
 import type { DesktopSize } from './signIn';
 
 /** The websocket subprotocol of the guest bridge's rdp subresource. */
@@ -74,6 +77,14 @@ export interface OpenSession {
   desktopSize: DesktopSize;
   /** Runs it; resolves with IronRDP's reason when it ends, rejects on an error. */
   run(): Promise<string>;
+  /** Its file transfer; null with the setting off, without file hooks, or in a build without it. Disposed when it ends. */
+  files: FileTransferProvider | null;
+}
+
+/** What a session's file transfer needs from the console. */
+export interface FileTransferHooks {
+  /** Where downloads are written (fileProvider.ts DownloadStorage). */
+  storage: IronStorage;
 }
 
 /** One <iron-remote-desktop> element. */
@@ -94,6 +105,7 @@ export interface RemoteDesktop {
 /** IronRDP's UserInteraction, as far as the console uses it. */
 interface UserInteraction {
   configBuilder(): ConfigBuilder;
+  enableFileTransfer?(provider: unknown): unknown;
   connect(config: unknown): Promise<{ initialDesktopSize: DesktopSize; run: () => Promise<{ reason(): string }> }>;
   setVisibility(visible: boolean): void;
   ctrlAltDel(): void;
@@ -103,12 +115,17 @@ interface UserInteraction {
 /**
  * Puts an <iron-remote-desktop> in host and waits until it is ready to
  * connect. With clipboard hooks, its sessions share the clipboard through
- * Hangar (clipboardChannel.ts).
+ * Hangar (clipboardChannel.ts); with file hooks, they copy files when the
+ * File transfer setting is on.
  */
 export function mountRemoteDesktop(
   host: HTMLElement,
   ironrdp: IronRdp,
-  { clipboard, timeoutMs = 15000 }: { clipboard?: ClipboardHooks; timeoutMs?: number } = {}
+  {
+    clipboard,
+    files,
+    timeoutMs = 15000,
+  }: { clipboard?: ClipboardHooks; files?: FileTransferHooks; timeoutMs?: number } = {}
 ): Promise<RemoteDesktop> {
   const el = document.createElement('iron-remote-desktop') as HTMLElement & { module?: unknown };
   const wrapped = clipboard ? withClipboard(ironrdp.backend.Backend as IronBackendModule, clipboard) : null;
@@ -129,7 +146,7 @@ export function mountRemoteDesktop(
       e => {
         clearTimeout(timer);
         const ui = (e as CustomEvent<{ irgUserInteraction: UserInteraction }>).detail.irgUserInteraction;
-        resolve(remoteDesktop(el, ui, ironrdp.backend, wrapped?.channel ?? null));
+        resolve(remoteDesktop(el, ui, ironrdp.backend, wrapped?.channel ?? null, files));
       },
       { once: true }
     );
@@ -137,20 +154,43 @@ export function mountRemoteDesktop(
   });
 }
 
+type ProviderClass = new (options: { storageBackend: IronStorage }) => FileTransferProvider;
+
+/**
+ * IronRDP's file transfer for the next session, when the setting is on:
+ * its provider registers its clipboard callbacks at connect (and turns
+ * IronRDP's clipboard on, which Hangar's wrapped module replaces anyway).
+ */
+export function enableFiles(
+  ui: Pick<UserInteraction, 'enableFileTransfer'>,
+  backend: { [name: string]: unknown },
+  on: boolean,
+  hooks: FileTransferHooks | undefined
+): FileTransferProvider | null {
+  const Provider = backend.RdpFileTransferProvider as ProviderClass | undefined;
+  if (!on || !hooks || typeof Provider !== 'function' || typeof ui.enableFileTransfer !== 'function') return null;
+  const provider = new Provider({ storageBackend: hooks.storage });
+  ui.enableFileTransfer(provider);
+  return provider;
+}
+
 function remoteDesktop(
   el: HTMLElement,
   ui: UserInteraction,
   backend: IronRdpBackend,
-  clipboard: ClipboardChannel | null
+  clipboard: ClipboardChannel | null,
+  fileHooks: FileTransferHooks | undefined
 ): RemoteDesktop {
   return {
     clipboard,
     async connect(o) {
+      const files = enableFiles(ui, backend, o.settings.fileTransfer, fileHooks);
       const info = await ui.connect(sessionConfig(ui.configBuilder(), backend as Extensions, o));
       ui.setVisibility(true);
       return {
         desktopSize: { width: info.initialDesktopSize.width, height: info.initialDesktopSize.height },
         run: async () => (await info.run()).reason(),
+        files,
       };
     },
     ctrlAltDel: () => ui.ctrlAltDel(),
