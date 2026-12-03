@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diskMoveMode, DiskMoveModeInput, diskMoveStep, newDiskFromSpec, newDiskName, newDiskObject, newDiskSpec, revertDiskMove, stuckDiskMove, swapDisks } from './move';
+import { diskMoveHold, diskMoveMode, DiskMoveModeInput, diskMoveStep, newDiskFromSpec, newDiskName, newDiskObject, newDiskSpec, revertDiskMove, stuckDiskMove, swapDisks } from './move';
 import { HostVerdict } from './placement';
 import { checkUntil, UntilWorld } from './tasks';
 
@@ -127,11 +127,54 @@ describe('staged disk move, powered off for it', () => {
     expect(diskMoveStep({ ...base, stage: 'stop' }, world({ vmPower: () => ({ kind: 'off', label: 'Powered off' }) }))).toEqual({ kind: 'create' });
     expect(diskMoveStep({ ...base, stage: 'stop' }, world({ vmPower: () => null })).kind).toBe('failed');
   });
+  it('a copy that CDI retries without end is a failed move', () => {
+    const copy = (status: any) => diskMoveStep({ ...base, stage: 'copy' }, world({ vmPower: () => ({ kind: 'off', label: 'Powered off' }), dataVolume: () => ({ metadata: { name: 'new' }, spec: { storage: { storageClassName: 'topolvm' } }, status }) }));
+    const going = { phase: 'CloneInProgress', progress: '12%', restartCount: 2, conditions: [{ type: 'Running', status: 'False', lastTransitionTime: new Date().toISOString() }] };
+    expect(copy(going)).toEqual({ kind: 'wait', progress: 12, message: 'Copying the disk' });
+    expect(copy({ ...going, restartCount: 3 })).toEqual({ kind: 'failed', message: 'The copy to topolvm failed 3 times: check the free space there' });
+    // Not running for long: no pod restarts, so only the condition tells.
+    const stopped = { type: 'Running', status: 'False', message: 'Importer pod cannot be scheduled', lastTransitionTime: '2026-01-01T10:00:00Z' };
+    expect(copy({ phase: 'CloneScheduled', conditions: [stopped] })).toEqual({ kind: 'failed', message: 'The copy to topolvm does not run: Importer pod cannot be scheduled' });
+    expect(copy({ phase: 'Succeeded', restartCount: 5, conditions: [stopped] })).toEqual({ kind: 'swap' });
+  });
+  it('a VM started during the copy makes it useless: what the guest writes is not in it', () => {
+    const at = (kind: string, claim: string) =>
+      diskMoveStep(
+        { ...base, stage: 'copy' },
+        world({ vmPower: () => ({ kind, label: kind }), vm: () => ({ ...vm, spec: { template: { spec: { volumes: [{ name: 'rootdisk', dataVolume: { name: claim } }] } } } }), dataVolume: () => ({ status: { phase: 'Succeeded' } }) })
+      );
+    for (const kind of ['starting', 'on', 'paused']) expect(at(kind, 'old')).toMatchObject({ kind: 'failed', message: expect.stringMatching(/^The VM was started while its disk was being copied/) });
+    expect(at('off', 'old')).toEqual({ kind: 'swap' });
+    // Another page of this browser changed it over and started it.
+    expect(at('on', 'new')).toEqual({ kind: 'swap' });
+  });
   it('the copy carries the first name of the disk and the VM as owner', () => {
     const o = newDiskFromSpec(vm, 'first', 'new', { source: { pvc: { namespace: 'production', name: 'old' } } });
     expect(o.metadata.annotations?.['hangar.magesgate.com/moved-from']).toBe('first');
     expect(o.metadata.ownerReferences?.[0]).toMatchObject({ kind: 'VirtualMachine', uid: 'u1' });
     expect(o.spec.source.pvc.name).toBe('old');
+  });
+});
+
+describe('an unfinished powered-off move, as the cluster tells it', () => {
+  const spec = { source: { pvc: { namespace: 'production', name: 'web-01-rootdisk' } }, storage: { storageClassName: 'topolvm' } };
+  const copy = (status: any) => ({ ...newDiskFromSpec(vm, 'web-01-rootdisk', 'web-01-rootdisk-topolvm', spec), status });
+  const reason = (dv: any, of: any = vm) => diskMoveHold(of, [dv])?.reason;
+
+  it('holds the VM off, with the progress or what is wrong', () => {
+    expect(reason(copy({ phase: 'CloneInProgress', progress: '41.80%' }))).toBe('Its disk is being copied to topolvm (42%). The VM can be powered on once the move is over or cancelled.');
+    expect(reason(copy({ phase: 'CloneInProgress', progress: 'N/A', restartCount: 4 }))).toBe(
+      'The copy to topolvm failed 4 times: check the free space there. The VM can be powered on once the move is over or cancelled.'
+    );
+    // The page that moves it is closed: the VM is still on the old disk, and would lose what it writes there.
+    expect(reason(copy({ phase: 'Succeeded', progress: '100.0%' }))).toMatch(/^Its disk is copied to topolvm, and the VM does not use the copy yet\./);
+  });
+
+  it('holds no VM that uses the new disk, nor another VM, nor one with a blank disk of a live move', () => {
+    const dv = copy({ phase: 'Succeeded' });
+    expect(reason(dv, swapDisks(vm, [{ move: { volume: 'rootdisk', claim: 'web-01-rootdisk', datastore: 'topolvm', sizeBytes: 1 }, newName: 'web-01-rootdisk-topolvm', spec }], false))).toBeUndefined();
+    expect(reason(dv, { ...vm, metadata: { ...vm.metadata, name: 'web-02', uid: 'u2' } })).toBeUndefined();
+    expect(reason(newDiskFromSpec(vm, 'web-01-rootdisk', 'new', { source: { blank: {} } }))).toBeUndefined();
   });
 });
 

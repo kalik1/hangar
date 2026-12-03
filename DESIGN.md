@@ -923,6 +923,20 @@ pickers say how far disks reach (shared, network, local) and with more than
 one host offer a shared datastore first. Ceph pools (Rook) show cluster
 health and usable space after replication.
 
+A powered-off copy writes the disk in full, and on TopoLVM it must fit what
+the thin pools really have free (the Move disks dialog reads them as the
+storage views do, or says that it cannot). CDI retries a failing copy for
+ever without calling it Failed: three restarts of its pod, or ten minutes
+not running, end the move. Until the VM uses its copies they carry the
+annotation `hangar.magesgate.com/moving`, and the VM must stay off: a clone
+pod and the VM's pod on the same shared filesystem take its SELinux label
+from each other, and what the guest writes after the copy is lost. So every
+start in Hangar, whoever asks, is refused with the progress
+(`diskMoveHold`), and the VM's page offers to cancel the move. A move that
+ends early (failed, cancelled, or the VM was started outside Hangar) deletes
+the copies, then starts the VM again on its old disks if it had shut it
+down. Only copies with the annotation are ever deleted.
+
 ## 5. Code layout
 
 ```

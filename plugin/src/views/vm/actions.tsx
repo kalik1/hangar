@@ -17,6 +17,7 @@ import * as A from '../../api/actions';
 import { HangarData, useHangar } from '../../api/data';
 import { ALL_PERMS, NOT_ALLOWED, useVmPerms, VmPerms } from '../../api/permissions';
 import { CONSOLE_KINDS, ConsoleAccess, ConsoleKind, ConsoleKindId, useConsoleAccess, useServedKinds } from '../../console';
+import { diskMoveHold } from '../../model/move';
 import { isProtected } from '../../model/protection';
 import { Obj } from '../../model/types';
 import { isTemplate, key, powerActions, powerState, runStrategy } from '../../model/vm';
@@ -57,6 +58,7 @@ export function vmActions(
   const p = powerState(vm, vmi);
   const rs = runStrategy(vm);
   const can = powerActions(p, rs);
+  const held = diskMoveHold(vm, d.dvs)?.reason;
   const tpl = isTemplate(vm);
   const name = vm.metadata.name;
   const ns = vm.metadata.namespace as string;
@@ -64,7 +66,7 @@ export function vmActions(
   const out: VmAction[] = [];
   if (!tpl) {
     out.push(
-      { id: 'start', label: 'Power on', icon: 'mdi:play', group: 'power', enabled: can.start, run: () => quiet(A.powerOn(vm)) },
+      { id: 'start', label: 'Power on', icon: 'mdi:play', group: 'power', enabled: can.start && !held, why: held, run: () => quiet(A.powerOn(vm)) },
       {
         id: 'shutdown',
         label: 'Shut down guest',

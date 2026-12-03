@@ -1,6 +1,7 @@
-import { DiskMoveUntil, StuckDiskMove } from '../model/move';
+import { DiskMoveUntil, newDiskFromSpec, StuckDiskMove } from '../model/move';
 import { tasks, UntilWorld } from '../model/tasks';
 import { Obj } from '../model/types';
+import { powerOn, setRunStrategy } from './actions';
 import { advanceDiskMove, moveDisks, putOldDisksBack } from './move';
 
 /** Every API call, in order; GETs answer from `objects`. */
@@ -109,19 +110,124 @@ describe('a disk move of a running VM that cannot move live', () => {
     api.calls = [];
     advanceDiskMove(lastTask(), world({ dataVolume: () => ({ status: { phase: 'Succeeded' } }) }));
     await vi.waitFor(() => expect((lastTask().until as DiskMoveUntil).stage).toBe('cleanup'));
-    expect(api.calls.map(c => `${c.method} ${c.path}`)).toEqual([`GET ${VM_PATH}`, `PUT ${VM_PATH}`, `PUT ${SUB('start')}`]);
-    expect(api.calls[1].body.spec.template.spec.volumes).toEqual([{ name: 'rootdisk', dataVolume: { name: 'web-01-rootdisk-nfs' } }]);
-    expect(api.calls[1].body.spec.updateVolumesStrategy).toBeUndefined();
+    expect(api.calls.map(c => `${c.method} ${c.path}`)).toEqual([`GET ${VM_PATH}`, `PATCH ${DVS}/web-01-rootdisk-nfs`, `PUT ${VM_PATH}`, `PUT ${SUB('start')}`]);
+    expect(api.calls[1].body).toEqual({ metadata: { annotations: { 'hangar.magesgate.com/moving': null } } });
+    expect(api.calls[2].body.spec.template.spec.volumes).toEqual([{ name: 'rootdisk', dataVolume: { name: 'web-01-rootdisk-nfs' } }]);
+    expect(api.calls[2].body.spec.updateVolumesStrategy).toBeUndefined();
   });
 
-  it('a failed copy starts the VM again on its old disk', async () => {
+  const COPY = 'web-01-rootdisk-nfs';
+  const PODS = `/api/v1/namespaces/${NS}/pods`;
+  const copying = async () => {
     await start();
     const t = lastTask();
     tasks.update(t.id, { until: { ...(t.until as DiskMoveUntil), stage: 'copy' } });
+    api.objects.set(`${DVS}/${COPY}`, { metadata: { name: COPY, annotations: { 'hangar.magesgate.com/moving': 'true' } } });
     api.calls = [];
-    advanceDiskMove(lastTask(), world({ dataVolume: () => ({ metadata: { name: 'web-01-rootdisk-nfs' }, status: { phase: 'Failed' } }) }));
-    await vi.waitFor(() => expect(api.calls).toEqual([{ method: 'PUT', path: SUB('start'), body: {} }]));
-    await vi.waitFor(() => expect(tasks.running().some(x => x.id === t.id)).toBe(false));
+    return t.id;
+  };
+  const did = () => api.calls.map(c => `${c.method} ${c.path}`);
+  const task = (id: string) => tasks.getSnapshot().find(t => t.id === id)!;
+  const failing = () => ({ metadata: { name: COPY }, status: { phase: 'CloneInProgress', restartCount: 4 } });
+  const DELETED = [`GET ${DVS}/${COPY}`, `DELETE ${DVS}/${COPY}`, `DELETE /api/v1/namespaces/${NS}/persistentvolumeclaims/${COPY}`];
+
+  it('a copy that keeps failing is deleted, then the VM starts again on its old disk', async () => {
+    const id = await copying();
+    advanceDiskMove(lastTask(), world({ dataVolume: failing }));
+    await vi.waitFor(() => expect(task(id).status).toBe('failed'));
+    expect(did()).toEqual([...DELETED, `GET ${PODS}`, `PUT ${SUB('start')}`]);
+    expect(task(id).message).toBe('The copy failed 4 times: check the free space there. The VM starts again on its old disk.');
+  });
+
+  it('starts it only when the copy has let go of the old disk', async () => {
+    vi.useFakeTimers();
+    try {
+      const id = await copying();
+      const source = { metadata: { name: 'src' }, spec: { volumes: [{ persistentVolumeClaim: { claimName: 'web-01-rootdisk' } }] }, status: { phase: 'Running' } };
+      api.objects.set(PODS, { items: [source] } as any);
+      advanceDiskMove(lastTask(), world({ dataVolume: failing }));
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(did()).not.toContain(`PUT ${SUB('start')}`);
+      api.objects.set(PODS, { items: [{ ...source, status: { phase: 'Succeeded' } }] } as any);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(did()).toContain(`PUT ${SUB('start')}`);
+      expect(task(id).status).toBe('failed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a copy that cannot be deleted leaves the VM off, and says so', async () => {
+    const id = await copying();
+    api.fail.set(`DELETE ${DVS}/${COPY}`, Object.assign(new Error('no'), { status: 403 }));
+    advanceDiskMove(lastTask(), world({ dataVolume: failing }));
+    await vi.waitFor(() => expect(task(id).status).toBe('failed'));
+    expect(did()).not.toContain(`PUT ${SUB('start')}`);
+    expect(task(id).message).toMatch(/Deleting the copy failed: no$/);
+  });
+
+  it('a VM started elsewhere meanwhile keeps running on its old disk, without the copy', async () => {
+    const id = await copying();
+    advanceDiskMove(lastTask(), world({ vmPower: () => ({ kind: 'paused', label: 'Suspended' }), vm, dataVolume: failing }));
+    await vi.waitFor(() => expect(task(id).status).toBe('failed'));
+    expect(did()).toEqual(DELETED);
+    expect(task(id).message).toMatch(/^The VM was started while its disk was being copied.*The VM stays on its old disk\.$/);
+  });
+
+  it('can be cancelled while it copies, also after a reload', async () => {
+    const id = await copying();
+    expect(tasks.canCancel(id)).toBe(false);
+    advanceDiskMove(lastTask(), world({ dataVolume: () => ({ metadata: { name: COPY }, status: { phase: 'CloneInProgress' } }) }));
+    expect(tasks.canCancel(id)).toBe(true);
+    tasks.cancel(id);
+    await vi.waitFor(() => expect(task(id).status).toBe('warning'));
+    expect(did()).toEqual([...DELETED, `GET ${PODS}`, `PUT ${SUB('start')}`]);
+  });
+
+  it('never deletes a copy the VM uses by now', async () => {
+    const id = await copying();
+    advanceDiskMove(lastTask(), world({ dataVolume: () => ({ metadata: { name: COPY }, status: { phase: 'CloneInProgress' } }) }));
+    // The mark goes when the VM changes over.
+    api.objects.set(`${DVS}/${COPY}`, { metadata: { name: COPY } });
+    tasks.cancel(id);
+    await vi.waitFor(() => expect(task(id).status).toBe('failed'));
+    expect(did()).toEqual([`GET ${DVS}/${COPY}`]);
+  });
+
+  it('a copy deleted elsewhere ends the move; one the list does not show yet does not', async () => {
+    const id = await copying();
+    advanceDiskMove(lastTask(), world());
+    await vi.waitFor(() => expect(did()).toEqual([`GET ${DVS}/${COPY}`]));
+    await new Promise(r => setTimeout(r));
+    expect(task(id).status).toBe('running');
+    api.fail.set(`GET ${DVS}/${COPY}`, Object.assign(new Error('gone'), { status: 404 }));
+    advanceDiskMove(lastTask(), world());
+    await vi.waitFor(() => expect(task(id).message).toBe('The copy was cancelled. The VM starts again on its old disk.'));
+    expect(did()).toContain(`PUT ${SUB('start')}`);
+  });
+});
+
+describe('powering on a VM whose disk is being copied', () => {
+  const copy = { ...newDiskFromSpec(vm(), 'web-01-rootdisk', 'web-01-rootdisk-nfs', { source: { pvc: {} }, storage: { storageClassName: 'nfs' } }), status: { phase: 'CloneInProgress', progress: '40%' } };
+  const puts = () => api.calls.filter(c => c.method !== 'GET').map(c => `${c.method} ${c.path}`);
+  const REFUSED = 'Its disk is being copied to nfs (40%). The VM can be powered on once the move is over or cancelled.';
+
+  it('is refused whoever moves it, and from wherever it is asked', async () => {
+    api.objects.set(DVS, { items: [copy] } as any);
+    await expect(powerOn(vm())).rejects.toThrow(REFUSED);
+    // A power policy that starts the VM is the same thing.
+    await expect(setRunStrategy(vm(), 'Always')).rejects.toThrow(REFUSED);
+    expect(puts()).toEqual([]);
+    await setRunStrategy(vm(), 'Manual');
+    expect(puts()).toEqual([`PATCH ${VM_PATH}`]);
+  });
+
+  it('goes ahead without a copy, or when the copies cannot be read', async () => {
+    api.objects.set(DVS, { items: [{ ...copy, metadata: { ...copy.metadata, annotations: {} } }] } as any);
+    await powerOn(vm());
+    api.fail.set(`GET ${DVS}`, Object.assign(new Error('no'), { status: 403 }));
+    await powerOn(vm());
+    expect(puts()).toEqual([`PUT ${SUB('start')}`, `PUT ${SUB('start')}`]);
   });
 });
 

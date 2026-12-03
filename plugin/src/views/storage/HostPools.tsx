@@ -31,7 +31,7 @@ export function isLocalDatastore(provisioner: string | undefined, shared: boolea
 }
 
 /** The per-host pools of one datastore. */
-export function datastoreHostPools(d: HangarData, inv: DiskInventory, pools: PoolReading, name: string): HostPool[] {
+export function datastoreHostPools(d: HangarData, inv: Pick<DiskInventory, 'rows'>, pools: PoolReading, name: string): HostPool[] {
   const sc = d.storageClasses.find(s => s.metadata.name === name);
   const topolvm = TOPOLVM.test(sc?.provisioner ?? '');
   const dc = topolvm && sc ? topolvmDeviceClass(sc, d.nodes) : undefined;

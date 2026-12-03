@@ -5,6 +5,7 @@
  */
 
 import { alignedClipboardSidecars, clipboardOnVm, HOOK_ANNOTATION, sidecarImage } from '../model/clipboard';
+import { diskMoveHold } from '../model/move';
 import { Task, tasks, TaskTarget, Until } from '../model/tasks';
 import { Obj, VM } from '../model/types';
 import { errorText, kdelete, kjsonpatch, kmerge, kpost, kput, kreq } from './client';
@@ -56,6 +57,12 @@ export async function alignClipboardSidecar(vm: VM): Promise<void> {
 
 const KUBEVIRTS = '/apis/kubevirt.io/v1/kubevirts';
 
+/** Every start of a VM goes through here: it must stay off while a powered-off move copies its disks. */
+async function refuseWhileMoving(vm: VM) {
+  const held = diskMoveHold(vm, await listIn(PATHS.dv(ns(vm))).catch(() => []));
+  if (held) throw new Error(held.reason);
+}
+
 export function powerOn(vm: VM, opts: { paused?: boolean } = {}) {
   return runTask(
     {
@@ -64,6 +71,7 @@ export function powerOn(vm: VM, opts: { paused?: boolean } = {}) {
       until: { type: 'vmPower', namespace: ns(vm), name: nm(vm), kinds: opts.paused ? ['paused'] : ['on'] },
     },
     async () => {
+      await refuseWhileMoving(vm);
       await alignClipboardSidecar(vm);
       return kput(PATHS.vmSub(ns(vm), nm(vm), 'start'), opts.paused ? { paused: true } : {});
     }
@@ -145,9 +153,10 @@ export function cancelMigration(namespace: string, name: string, vmName: string)
 }
 
 export function setRunStrategy(vm: VM, runStrategy: string) {
-  return runTask({ title: 'Change power policy', target: vmTarget(vm) }, () =>
-    kmerge(PATHS.vm(ns(vm), nm(vm)), { spec: { runStrategy, running: null } })
-  );
+  return runTask({ title: 'Change power policy', target: vmTarget(vm) }, async () => {
+    if (runStrategy !== 'Halted' && runStrategy !== 'Manual') await refuseWhileMoving(vm);
+    return kmerge(PATHS.vm(ns(vm), nm(vm)), { spec: { runStrategy, running: null } });
+  });
 }
 
 /** Merge-patches the VM (metadata or spec). */

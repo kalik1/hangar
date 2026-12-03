@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HangarData } from '../../api/data';
 import { linuxVm, linuxVmi } from '../../model/guestinfo.fixture';
+import { newDiskFromSpec } from '../../model/move';
 import { Obj } from '../../model/types';
 import { vmActions } from './actions';
 
@@ -17,8 +18,9 @@ vi.mock('../../console', async () => ({ ...(await import('../../console/kinds'))
 const vm = linuxVm() as Obj;
 // RDP: automatic, so off for this Linux guest; on when switched on.
 const rdpOn = { ...vm, metadata: { ...vm.metadata, annotations: { ...vm.metadata.annotations, 'hangar.magesgate.com/rdp': 'on' } } } as Obj;
-const data = (vmi?: Obj) =>
+const data = (vmi?: Obj, dvs: Obj[] = []) =>
   ({
+    dvs,
     idx: { vmi: new Map(vmi ? [[`${vm.metadata.namespace}/${vm.metadata.name}`, vmi]] : []), migrations: new Map() },
     nodes: [],
     has: { snapshots: true },
@@ -65,5 +67,21 @@ describe('VM actions: consoles', () => {
       ['serial', false, 'Your role does not allow this'],
       ['rdp', false, 'Your role does not allow this'],
     ]);
+  });
+});
+
+describe('VM actions: power', () => {
+  const start = (...dvs: Obj[]) => {
+    const a = vmActions({ ...vm, status: { printableStatus: 'Stopped' } } as Obj, data(undefined, dvs), () => undefined).find(x => x.id === 'start');
+    return { enabled: a?.enabled, why: a?.why };
+  };
+
+  it('a VM whose disk is being copied cannot be powered on, with the progress', () => {
+    expect(start()).toEqual({ enabled: true, why: undefined });
+    const copy = newDiskFromSpec(vm, 'root', 'root-nfs', { source: { pvc: { name: 'root' } }, storage: { storageClassName: 'nfs' } });
+    expect(start({ ...copy, status: { phase: 'CloneInProgress', progress: '40.2%' } })).toEqual({
+      enabled: false,
+      why: 'Its disk is being copied to nfs (40%). The VM can be powered on once the move is over or cancelled.',
+    });
   });
 });

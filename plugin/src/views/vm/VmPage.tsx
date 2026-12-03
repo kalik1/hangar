@@ -1,5 +1,5 @@
 /*
- * A VM's page: the faceplate, a stuck-disk-move or pending-restart notice,
+ * A VM's page: the faceplate, a disk-move or pending-restart notice,
  * then the tabs (Summary, Console, Guest, Files, Configure, Snapshots,
  * Monitor, Events, and Kubernetes in Kubernetes mode).
  */
@@ -27,7 +27,7 @@ import { FilesTab } from './FilesTab';
 import { GuestTab } from './GuestTab';
 import { KubernetesTab } from './KubernetesTab';
 import { MonitorTab } from './MonitorTab';
-import { confirmPutOldDisksBack, stuckMoveOf } from './MoveDiskDialog';
+import { confirmPutOldDisksBack, DiskMoveNotice, stuckMoveOf } from './MoveDiskDialog';
 import { SnapshotsTab } from './SnapshotsTab';
 import { SummaryTab } from './SummaryTab';
 
@@ -69,6 +69,7 @@ export function VmPage({ namespace, name, tab }: { namespace: string; name: stri
     // the other tabs grow with their content and the pane scrolls.
     <Box sx={{ display: 'flex', flexDirection: 'column', minHeight: '100%', ...(current === 'console' ? { height: '100%' } : {}) }}>
       <Faceplate vm={vm} p={p} />
+      <DiskMoveNotice vm={vm} />
       {stuck && (
         <Box
           role="alert"

@@ -20,7 +20,7 @@ import { HostVerdict } from './placement';
 import { isProtected, PROTECTED_LABEL } from './protection';
 import { Until, UntilWorld, volumesChanging } from './tasks';
 import { Obj } from './types';
-import { cond } from './vm';
+import { claimNames, cond } from './vm';
 import { slugify } from './vmspec';
 
 export interface DiskMove {
@@ -37,6 +37,8 @@ export interface DiskMove {
 
 /** On a moved disk: the name of the disk it was first. */
 export const A_MOVED_FROM = 'hangar.magesgate.com/moved-from';
+/** On the copy of a powered-off move, until the VM uses it: the VM has to stay off. */
+export const A_MOVING = 'hangar.magesgate.com/moving';
 
 /**
  * A free name for the new disk: "<root>-<datastore>", numbered if taken, at
@@ -78,7 +80,7 @@ export function newDiskFromSpec(vm: Obj, root: string, name: string, spec: any):
       namespace: ns,
       // A protected VM's new disk is protected too.
       ...(isProtected(vm) ? { labels: { [PROTECTED_LABEL]: 'true' } } : {}),
-      annotations: { [A_MOVED_FROM]: root, 'cdi.kubevirt.io/storage.bind.immediate.requested': 'true' },
+      annotations: { [A_MOVED_FROM]: root, ...(spec.source?.pvc ? { [A_MOVING]: 'true' } : {}), 'cdi.kubevirt.io/storage.bind.immediate.requested': 'true' },
       ...(vm.metadata.uid
         ? {
             ownerReferences: [
@@ -257,6 +259,63 @@ export type DiskMoveStep =
   | { kind: 'done'; message?: string }
   | { kind: 'failed'; message: string };
 
+const COPY_TRIES = 3;
+const COPY_IDLE = 10 * 60 * 1000;
+
+/**
+ * Why a copy will not end. CDI tries a failing copy again and again and its
+ * DataVolume never says Failed: what tells is how often its pod restarted,
+ * or that it has not run for long.
+ */
+export function copyFailure(dv: Obj | null | undefined, now = Date.now()): string | undefined {
+  const st = dv?.status ?? {};
+  if (st.phase === 'Succeeded') return undefined;
+  const to = dv?.spec?.storage?.storageClassName;
+  const what = `The copy${to ? ` to ${to}` : ''}`;
+  const running = cond(dv, 'Running');
+  if (st.phase === 'Failed') return running?.message || `${what} failed`;
+  if (st.restartCount >= COPY_TRIES) return `${what} failed ${st.restartCount} times: check the free space there`;
+  if (running?.status === 'False' && now - Date.parse(running.lastTransitionTime ?? '') > COPY_IDLE)
+    return `${what} does not run${running.message ? `: ${running.message}` : ''}`;
+  return undefined;
+}
+
+/** 0..100 over all the copies; undefined before the first one reports. */
+function copyProgress(dvs: (Obj | null)[]): number | undefined {
+  const ps = dvs.map(d => parseFloat(String(d?.status?.progress ?? ''))).filter(x => isFinite(x));
+  return ps.length ? ps.reduce((a, b) => a + b, 0) / dvs.length : undefined;
+}
+
+/**
+ * A powered-off disk move of the VM that is not over, whoever started it:
+ * its copies, and why the VM must stay off meanwhile. On a shared
+ * filesystem the copy's pod and the VM's take the disk from each other
+ * (SELinux labels), and what the guest writes after the copy is lost.
+ */
+export function diskMoveHold(vm: Obj, dvs: Obj[]): { copies: Obj[]; reason: string } | null {
+  const used = claimNames(vm);
+  const copies = dvs.filter(
+    d =>
+      d.metadata.annotations?.[A_MOVING] &&
+      !d.metadata.deletionTimestamp &&
+      (d.metadata.ownerReferences ?? []).some(r => r.uid === vm.metadata.uid) &&
+      !used.includes(d.metadata.name)
+  );
+  if (!copies.length) return null;
+  const its = copies.length === 1 ? 'Its disk is' : 'Its disks are';
+  const to = [...new Set(copies.map(d => d.spec?.storage?.storageClassName))].join(', ');
+  const progress = copyProgress(copies);
+  const state =
+    copies.map(d => copyFailure(d)).find(Boolean) ??
+    (copies.every(d => d.status?.phase === 'Succeeded')
+      ? `${its} copied to ${to}, and the VM does not use the copy yet`
+      : `${its} being copied to ${to}${progress === undefined ? '' : ` (${Math.round(progress)}%)`}`);
+  return { copies, reason: `${state}. The VM can be powered on once the move is over or cancelled.` };
+}
+
+/** Power states of a VM that writes its disks, or is about to. */
+const RUNS = ['starting', 'on', 'paused', 'migrating', 'stopping'];
+
 /** What a disk move needs next, from the live objects. */
 export function diskMoveStep(u: DiskMoveUntil, w: UntilWorld): DiskMoveStep {
   if (u.stage === 'stop') {
@@ -267,15 +326,16 @@ export function diskMoveStep(u: DiskMoveUntil, w: UntilWorld): DiskMoveStep {
   }
   if (u.stage === 'copy') {
     const dvs = u.moves.map(m => w.dataVolume(u.namespace, m.newName));
-    const failed = dvs.find(d => d?.status?.phase === 'Failed');
-    if (failed) {
-      const c = (failed.status?.conditions ?? []).find((x: any) => x.type === 'Running');
-      return { kind: 'failed', message: c?.message || `Copy of ${failed.metadata?.name} failed` };
+    if (!u.live && RUNS.includes(w.vmPower(u.namespace, u.name)?.kind ?? '')) {
+      const used = claimNames(w.vm?.(u.namespace, u.name) ?? { metadata: { name: u.name } });
+      // Unless it runs on the copies already: another page of this browser got there first.
+      if (!u.moves.every(m => used.includes(m.newName)))
+        return { kind: 'failed', message: 'The VM was started while its disk was being copied, so the copy is no use. If a disk error suspended the VM, power it off and on' };
     }
+    const failure = dvs.map(d => copyFailure(d)).find(Boolean);
+    if (failure) return { kind: 'failed', message: failure };
     if (dvs.every(d => d?.status?.phase === 'Succeeded')) return { kind: 'swap' };
-    const ps = dvs.map(d => parseFloat(String(d?.status?.progress ?? '').replace('%', ''))).filter(x => isFinite(x));
-    const progress = ps.length ? ps.reduce((a, b) => a + b, 0) / u.moves.length : undefined;
-    return { kind: 'wait', progress, message: u.live ? 'Preparing the new disk' : 'Copying the disk' };
+    return { kind: 'wait', progress: copyProgress(dvs), message: u.live ? 'Preparing the new disk' : 'Copying the disk' };
   }
   if (u.stage === 'switch') {
     const vm = w.vm?.(u.namespace, u.name);

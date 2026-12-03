@@ -8,6 +8,7 @@ import React from 'react';
 import { setPolicies } from '../model/edit';
 import {
   A_MOVED_FROM,
+  A_MOVING,
   DiskMove,
   diskMoveStep,
   DiskMoveUntil,
@@ -23,7 +24,7 @@ import { pinnedHost, podSum } from '../model/placement';
 import { Task, tasks, UntilWorld } from '../model/tasks';
 import { Obj, VM } from '../model/types';
 import { runTask } from './actions';
-import { errorText, kdelete, kpost, kput, kreq } from './client';
+import { errorText, kdelete, kmerge, kpost, kput, kreq } from './client';
 import { labelDisks } from './protection';
 import { PATHS } from './resources';
 
@@ -138,30 +139,98 @@ const startVm = (ns: string, name: string) =>
     if (e?.status !== 409) throw e;
   });
 
+/** Deletes disks, the DataVolume first (else CDI makes the claim again). Those of a protected VM carry its protection label. */
+async function deleteDisks(ns: string, claims: string[]) {
+  const gone = (e: any) => (e?.status === 404 ? undefined : Promise.reject(e));
+  for (const c of claims) {
+    await labelDisks(ns, [c], false).catch(() => undefined);
+    await kdelete(PATHS.dv(ns, c)).catch(gone);
+    await kdelete(PATHS.pvc(ns, c)).catch(gone);
+  }
+}
+
+/** Deletes the copies of an unfinished powered-off move; never a disk without its A_MOVING mark: the VM uses it, or did. */
+async function deleteCopies(ns: string, copies: string[]) {
+  for (const c of copies) {
+    const dv = await kreq<Obj>(PATHS.dv(ns, c)).catch(e => (e?.status === 404 ? null : Promise.reject(e)));
+    if (!dv) continue;
+    if (!dv.metadata.annotations?.[A_MOVING]) throw new Error(`${c} is not marked as an unfinished copy`);
+    await deleteDisks(ns, [c]);
+  }
+}
+
+/** Cancels a powered-off disk move from its copies (diskMoveHold), whoever started it: the page that did sees them gone. */
+export function cancelDiskMove(vm: VM, copies: Obj[]) {
+  const ns = vm.metadata.namespace as string;
+  return runTask({ title: 'Cancel disk move', target: { kind: 'vm', namespace: ns, name: vm.metadata.name } }, () => deleteCopies(ns, copies.map(c => c.metadata.name)));
+}
+
+/** Waits (a minute at most) until no pod uses the claims: the pod of a deleted copy takes a moment to go. */
+async function released(ns: string, claims: string[]) {
+  for (let i = 0; i < 20; i++) {
+    const pods = await kreq<{ items?: Obj[] }>(`/api/v1/namespaces/${ns}/pods`).catch(() => null);
+    const uses = (p: Obj) =>
+      !['Succeeded', 'Failed'].includes(p.status?.phase) && (p.spec?.volumes ?? []).some((v: any) => claims.includes(v.persistentVolumeClaim?.claimName));
+    if (!pods?.items?.some(uses)) return;
+    await new Promise(r => window.setTimeout(r, 3000));
+  }
+}
+
 const inFlight = new Set<string>();
+
+/**
+ * Ends a powered-off move with the VM on its old disks. The copies go
+ * first: CDI would retry them, and their pod and the VM's take a shared
+ * disk from each other. Then the VM starts again, when the move shut it down.
+ */
+async function endOnOldDisks(t: Task, why: string, startAgain: boolean, status: 'failed' | 'warning' = 'failed') {
+  const u = t.until as DiskMoveUntil;
+  inFlight.add(t.id);
+  let doing = 'Deleting the copy';
+  try {
+    await deleteCopies(u.namespace, u.moves.map(m => m.newName));
+    if (startAgain) {
+      doing = 'Starting the VM again';
+      await released(u.namespace, u.moves.map(m => m.claim));
+      await startVm(u.namespace, u.name);
+    }
+    tasks.update(t.id, { status, message: `${why}. The VM ${startAgain ? 'starts again' : 'stays'} on its old disk${u.moves.length === 1 ? '' : 's'}.` });
+  } catch (e) {
+    tasks.update(t.id, { status: 'failed', message: `${why}. ${doing} failed: ${errorText(e)}` });
+  } finally {
+    inFlight.delete(t.id);
+  }
+}
 
 /** One step of a staged disk move (called by the task resolver every few seconds). */
 export function advanceDiskMove(t: Task, w: UntilWorld) {
   const u = t.until as DiskMoveUntil;
   if (inFlight.has(t.id)) return;
   const step = diskMoveStep(u, w);
+  const copying = !u.live && u.stage === 'copy';
+  // Shut down for the move and still off: it starts again if the move ends here.
+  const startAgain = !!u.restart && w.vmPower(u.namespace, u.name)?.kind === 'off';
   if (step.kind === 'wait') {
     tasks.update(t.id, { progress: step.progress, message: step.message });
+    if (!copying) return;
+    if (!tasks.canCancel(t.id))
+      tasks.setCancel(t.id, () => {
+        if (!inFlight.has(t.id)) void endOnOldDisks(t, 'Cancelled', startAgain, 'warning');
+      });
+    // Deleted (the move was cancelled elsewhere), or the list does not show it yet.
+    const missing = u.moves.find(m => !w.dataVolume(u.namespace, m.newName));
+    if (missing) {
+      inFlight.add(t.id);
+      kreq(PATHS.dv(u.namespace, missing.newName))
+        .catch(e => (e?.status === 404 ? endOnOldDisks(t, 'The copy was cancelled', startAgain) : undefined))
+        .finally(() => inFlight.delete(t.id));
+    }
     return;
   }
+  if (copying) tasks.setCancel(t.id, null);
   if (step.kind === 'failed') {
-    // Shut down for the move and still on its old disks: start it again.
-    if (u.restart && (u.stage === 'stop' || u.stage === 'copy')) {
-      inFlight.add(t.id);
-      startVm(u.namespace, u.name)
-        .then(
-          () => tasks.update(t.id, { status: 'failed', message: `${step.message}. The VM starts again on its old disks.` }),
-          e => tasks.update(t.id, { status: 'failed', message: `${step.message}. Starting the VM again failed: ${errorText(e)}` })
-        )
-        .finally(() => inFlight.delete(t.id));
-      return;
-    }
-    tasks.update(t.id, { status: 'failed', message: step.message });
+    if (copying) void endOnOldDisks(t, step.message, startAgain);
+    else tasks.update(t.id, { status: 'failed', message: step.message });
     return;
   }
   if (step.kind === 'done') {
@@ -185,6 +254,8 @@ export function advanceDiskMove(t: Task, w: UntilWorld) {
       const vols: any[] = latest.spec?.template?.spec?.volumes ?? [];
       const already = u.moves.every(m => vols.find(v => v.name === m.volume)?.dataVolume?.name === m.newName);
       if (!already) {
+        // From here on nothing may delete the copies (deleteCopies); one that is gone ends the move here.
+        if (!u.live) for (const m of u.moves) await kmerge(PATHS.dv(u.namespace, m.newName), { metadata: { annotations: { [A_MOVING]: null } } });
         const next = swapDisks(
           latest,
           u.moves.map(m => ({ move: { volume: m.volume, claim: m.claim, datastore: '', sizeBytes: 0 }, newName: m.newName, spec: m.spec })),
@@ -198,14 +269,8 @@ export function advanceDiskMove(t: Task, w: UntilWorld) {
       else tasks.update(t.id, { status: 'done', message: u.restart ? 'The VM runs on the new disks' : 'The VM uses the new disks' });
       return;
     }
-    // cleanup: the old disks, DataVolume first (else CDI recreates the claim).
-    const gone = (e: any) => (e?.status === 404 ? undefined : Promise.reject(e));
-    for (const m of u.moves) {
-      // The old disk of a protected VM carries the protection label; its data lives on in the new (protected) disk.
-      await labelDisks(u.namespace, [m.claim], false).catch(() => undefined);
-      await kdelete(PATHS.dv(u.namespace, m.claim)).catch(gone);
-      await kdelete(PATHS.pvc(u.namespace, m.claim)).catch(gone);
-    }
+    // cleanup: the old disks; their data lives on in the new ones.
+    await deleteDisks(u.namespace, u.moves.map(m => m.claim));
     tasks.update(t.id, { status: 'done', message: `The VM uses the new disks; old disk${u.moves.length === 1 ? '' : 's'} deleted` });
   };
   run()

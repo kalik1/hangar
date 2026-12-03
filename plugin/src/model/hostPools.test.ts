@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { advertisedFromNode, hostPools, poolLevel, worstLevel } from './hostPools';
+import { advertisedFromNode, copyRoom, hostPools, poolLevel, worstLevel } from './hostPools';
 
 const node = (name: string, annotations: Record<string, string> = {}) => ({ metadata: { name, annotations, labels: { 'kubernetes.io/hostname': name, 'topology.topolvm.io/node': name } } }) as any;
 const GiB = 2 ** 30;
@@ -88,5 +88,23 @@ describe('hostPools', () => {
   it('handles thick volume groups', () => {
     const p = hostPools({ datastore: 'x', samples: [{ node: 'c', deviceClass: 'thick', vgSize: 100, vgFree: 40 }], nodes, rows: [], pvIdx });
     expect(p[0]).toMatchObject({ thin: false, sizeBytes: 100, usedBytes: 60, dataPercent: 60, physFreeBytes: 40, advertisedBytes: 40 });
+  });
+});
+
+describe('copyRoom: whether a full copy of a disk fits a thin datastore', () => {
+  // The pool of the ticket: 11.9 GiB, and TopoLVM accepts 10 times that.
+  const pool = (node: string, size: number, used = 0) => ({ node, deviceClass: 'thin', thinSize: size * GiB, thinDataPercent: used, thinOverprovisionedAvailable: 10 * size * GiB });
+  const room = (samples: any[], need: number) => copyRoom(hostPools({ datastore: 'topolvm', samples, nodes: [], rows: [], pvIdx: new Map() }), need * GiB);
+  it('counts what the pools really have free', () => {
+    expect(room([pool('a', 11.9)], 30)).toEqual({ fits: false, note: 'The copy takes the full 30 GiB, and no host has that much free: a has the most, 11.9 GiB.' });
+    expect(room([pool('a', 40, 50)], 30)?.fits).toBe(false);
+    expect(room([pool('a', 40)], 30)).toEqual({ fits: true });
+  });
+  it('warns when only some hosts have room', () => {
+    expect(room([pool('a', 11.9), pool('b', 100)], 30)).toEqual({ fits: true, note: 'The copy takes the full 30 GiB, and only b has that much free: on another host it fails.' });
+  });
+  it('knows nothing without the pools, and has nothing to say about a thick volume group', () => {
+    expect(room([], 30)).toBeUndefined();
+    expect(room([{ node: 'a', deviceClass: 'thick', vgSize: 100 * GiB, vgFree: 50 * GiB }], 30)).toEqual({ fits: true });
   });
 });
