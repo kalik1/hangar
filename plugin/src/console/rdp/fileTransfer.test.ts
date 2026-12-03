@@ -197,7 +197,8 @@ describe('what the VM copied', () => {
     expect(transferRows(s, 1000).find(r => r.title === 'report.pdf')).toMatchObject({
       tone: 'problem',
       detail: 'The VM stopped sending for too long',
-      actions: [{ id: 'save', label: 'Try again' }, { id: 'remove', label: 'Remove' }],
+      // Try again saves it again, but is not part of Save all.
+      actions: [{ id: 'retry', label: 'Try again' }, { id: 'remove', label: 'Remove' }],
     });
   });
 

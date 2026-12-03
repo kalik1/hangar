@@ -481,7 +481,7 @@ export function useRdpFiles({
       const t = transferOf(stateRef.current, rowId);
       if (!t) return;
       if (actionId === 'remove') dispatch({ type: 'remove', id: t.id });
-      else if (actionId === 'save' && t.kind === 'download') void save(t);
+      else if ((actionId === 'save' || actionId === 'retry') && t.kind === 'download') void save(t);
       else if (actionId === 'cancel') {
         if (t.kind === 'upload') cancelOffer();
         else if (t.phase === 'queued') dispatch({ type: 'finished', id: t.id, outcome: 'cancelled' });

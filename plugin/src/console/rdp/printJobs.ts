@@ -164,7 +164,7 @@ const remove = { id: 'remove', label: 'Remove' };
 const SAVED_TEXT: Record<SavedTo, string> = { file: 'Saved', downloads: "Saved in the browser's downloads" };
 
 function printRow(j: PrintJob): TransferRow {
-  const base = { id: `print-${j.id}`, direction: 'from-vm' as const, title: printFileName(j) };
+  const base = { id: `print-${j.id}`, source: 'printer' as const, direction: 'from-vm' as const, title: printFileName(j) };
   if (j.phase === 'failed') {
     return { ...base, icon: 'mdi:printer-alert', detail: PROBLEM_TEXT[j.problem ?? 'too-large'], tone: 'problem', actions: [remove] };
   }

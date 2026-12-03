@@ -10,12 +10,11 @@ import Button from '@mui/material/Button';
 import Popover from '@mui/material/Popover';
 import Typography from '@mui/material/Typography';
 import React from 'react';
+import { LED } from '../../ui/tokens';
 import { useTokens } from '../../ui/useTokens';
 import { ToolTextButton } from '../parts';
 import type { SharedFolder } from './useSharedFolder';
 import { SHARED_FOLDER_NAME } from './useSharedFolder';
-
-const ON = '#2FBF71';
 
 export function SharedFolderButton({
   share,
@@ -66,7 +65,7 @@ export function SharedFolderButton({
       <ToolTextButton
         icon="mdi:folder-network-outline"
         label="Share folder"
-        dot={share.folder && usable ? ON : undefined}
+        dot={share.folder && usable ? LED.on : undefined}
         onClick={e => setAnchor(e.currentTarget)}
         disabled={!usable}
         tooltip={tooltip}

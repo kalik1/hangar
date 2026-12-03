@@ -440,7 +440,7 @@ const WHERE_TEXT: Record<NonNullable<Download['where']>, string> = {
 };
 
 function uploadRow(t: Upload, now: number, rate?: number): TransferRow {
-  const base = { id: `file-${t.id}`, direction: 'to-vm' as const, icon: 'mdi:file-upload-outline', title: t.title };
+  const base = { id: `file-${t.id}`, source: 'files' as const, direction: 'to-vm' as const, icon: 'mdi:file-upload-outline', title: t.title };
   const cancel = [{ id: 'cancel', label: 'Cancel' }];
   const remove = [{ id: 'remove', label: 'Remove' }];
   const notes = t.left.length ? t.left.map(l => `${l.name}: ${lower(problemText(l.problem))}`) : undefined;
@@ -471,7 +471,7 @@ function uploadRow(t: Upload, now: number, rate?: number): TransferRow {
 
 function downloadRow(t: Download, s: FilesState, rate?: number): TransferRow {
   const it = t.item;
-  const base = { id: `file-${t.id}`, direction: 'from-vm' as const, icon: it.isDirectory ? 'mdi:folder-outline' : 'mdi:file-outline', title: it.name };
+  const base = { id: `file-${t.id}`, source: 'files' as const, direction: 'from-vm' as const, icon: it.isDirectory ? 'mdi:folder-outline' : 'mdi:file-outline', title: it.name };
   const size = it.isDirectory ? filesText(it.files.length, it.bytes) : formatBytes(it.bytes);
   const notes = t.left.length ? t.left.map(l => `${l.name}: ${lower(problemText(l.problem))}`) : undefined;
   const remove = { id: 'remove', label: 'Remove' };
@@ -500,8 +500,8 @@ function downloadRow(t: Download, s: FilesState, rate?: number): TransferRow {
         ...base,
         detail: problemText(t.problem ?? 'failed'),
         tone: 'problem',
-        // Still on the VM's clipboard: it can be saved again.
-        actions: current ? [{ id: 'save', label: 'Try again', primary: true }, remove] : [remove],
+        // Still on the VM's clipboard: it can be saved again (not part of Save all).
+        actions: current ? [{ id: 'retry', label: 'Try again', primary: true }, remove] : [remove],
         notes,
       };
   }

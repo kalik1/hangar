@@ -16,6 +16,8 @@ export interface RowAction {
 export interface TransferRow {
   /** Unique in the panel, with the feature's prefix ("file-3", "print-1"). */
   id: string;
+  /** The feature it belongs to, which handles its actions: the file transfer or the printer. */
+  source: 'files' | 'printer';
   /** Which way it goes: the panel's two lists. */
   direction: 'to-vm' | 'from-vm';
   /** An Iconify icon ("mdi:file-outline"). */
