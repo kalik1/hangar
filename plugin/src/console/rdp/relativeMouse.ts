@@ -1,7 +1,7 @@
 /*
  * Relative mouse for a captured mouse (spec #46, "Mouse capture"): the
  * mouse's movement goes to the VM as RDP relative pointer events (RDP
- * 10.12, Hangar's IronRDP patches 0003 and 0004), so a 3D application
+ * 10.12, Hangar's IronRDP patches relative-mouse and server-input-flags), so a 3D application
  * turns its camera without the pointer stopping at the desktop's edge.
  * Only a guest that announced relative mouse input in its input flags
  * gets them: Windows 10 ends the session on one. Elsewhere the capture

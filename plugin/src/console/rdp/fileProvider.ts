@@ -1,7 +1,7 @@
 /*
  * IronRDP's file transfer, as far as the console uses it: its
  * RdpFileTransferProvider (iron-remote-desktop-rdp, with Hangar's patch
- * 0006 for Cancel), and the storage it writes downloads to.
+ * file-transfer-cancel for Cancel), and the storage it writes downloads to.
  *
  * The provider buffers each download in a storage backend it is given.
  * Hangar's (DownloadStorage) writes it straight into the file the user
@@ -57,9 +57,9 @@ export interface FileTransferProvider {
   uploadFiles(files: DroppedFile[]): { transferIds: Map<number, number>; completion: Promise<void> };
   /** Pulls one file the VM copied, by its place in the VM's list. */
   downloadFile(file: FileEntry, index: number): { transferId: number; completion: Promise<Blob> };
-  /** Patch 0006. */
+  /** Patch file-transfer-cancel. */
   cancelDownload(transferId: number): boolean;
-  /** Patch 0006. */
+  /** Patch file-transfer-cancel. */
   cancelUpload(): boolean;
   /** The files and folders of a drop; calls preventDefault. */
   handleDrop(event: DragEvent): Promise<DroppedFile[]>;

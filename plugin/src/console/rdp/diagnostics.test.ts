@@ -48,7 +48,7 @@ describe('throughput', () => {
 });
 
 describe("the picture's codec", () => {
-  // What Hangar's IronRDP patch 0007 (graphics-codecs) reports: the confirmed set and the updates by codec.
+  // What Hangar's IronRDP patch graphics-codecs reports: the confirmed set and the updates by codec.
   const v107 = (updates: Record<string, number>) => ({ version: '10.7', avc420: true, avc444: true, updates });
 
   it('is H.264 once the VM sends it, with the decoder IronRDP opened, and the other codecs it uses', () => {

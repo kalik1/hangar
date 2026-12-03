@@ -67,7 +67,7 @@ export interface MouseCapture {
   hint: string | null;
   /** The VM hides its pointer (a game's camera, GLFW's blank cursor). */
   pointerHidden: boolean;
-  /** The VM moved its pointer (IronRDP patch 0002, through sessionConfig). */
+  /** The VM moved its pointer (IronRDP patch pointer-position, through sessionConfig). */
   onPointerPosition(x: number, y: number): void;
   /** The image the VM's pointer is drawn with while captured (CapturedPointer). */
   cursorRef: React.RefObject<HTMLImageElement>;

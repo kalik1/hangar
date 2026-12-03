@@ -77,7 +77,7 @@ export interface ConnectOptions {
   audio?: (message: unknown) => void;
   /**
    * The VM moved its pointer to (x, y), desktop pixels: a captured mouse
-   * follows it (pointer.ts). Needs Hangar's IronRDP patch 0002.
+   * follows it (pointer.ts). Needs Hangar's IronRDP patch pointer-position.
    */
   onPointerPosition?: (x: number, y: number) => void;
   /** The shared folder's drive, where this browser can share a folder; announced when the setting is on. */
@@ -129,8 +129,9 @@ export const PRINTER_EXTENSIONS = ['printJobStreamCallbacks', 'printerName', 'pr
  * graphics pipeline's other codecs otherwise. Display Control is always
  * asked for: automatic resolution can be turned on during the session.
  * With the sound setting on, the guest's sound (uncompressed PCM) goes to
- * the console's player. Where the build has Hangar's patch 0002, the
- * console hears where the VM moves its pointer; with patch 0003, relative
+ * the console's player. Where the build has Hangar's patch
+ * pointer-position, the console hears where the VM moves its pointer; with
+ * patch relative-mouse, relative
  * mouse input is announced while the relative mouse setting is on (the
  * guest says in its input flags whether it takes it). With the shared
  * folder setting on (and a drive to serve it), the drive is announced to
@@ -232,12 +233,12 @@ export interface RemoteDesktop {
   watchPointer(cb: (css: string) => void): () => void;
   /**
    * The input flags the guest announced for the running session
-   * ([MS-RDPBCGR] 2.2.7.1.6; Hangar's IronRDP patch 0004); null when unknown.
+   * ([MS-RDPBCGR] 2.2.7.1.6; Hangar's IronRDP patch server-input-flags); null when unknown.
    */
   serverInputFlags(): number | null;
   /**
    * Moves the VM's pointer by (dx, dy) units of mouse movement, a relative
-   * event (patch 0003): whether it went out (the session drops it when the
+   * event (patch relative-mouse): whether it went out (the session drops it when the
    * guest's input flags leave relative mouse out).
    */
   moveMouseBy(dx: number, dy: number): boolean;

@@ -50,9 +50,9 @@ let canvasButtons: string[] = [];
 let fullscreenRequests: Element[] = [];
 /** What Pointer Lock was asked for. */
 let lockOptions: unknown[] = [];
-/** The guest's input flags ([MS-RDPBCGR] 2.2.7.1.6), as Hangar's IronRDP patch 0004 reports them. */
+/** The guest's input flags ([MS-RDPBCGR] 2.2.7.1.6), as Hangar's IronRDP patch server-input-flags reports them. */
 let serverFlags: number | null = 0;
-/** The relative mouse events the session sent (patch 0003). */
+/** The relative mouse events the session sent (patch relative-mouse). */
 let relativeEvents: unknown[] = [];
 
 // Windows 11 25H2's input flags as the prototype's lab logged them, with relative mouse (0x0080); Windows 10 22H2
@@ -89,7 +89,7 @@ function fakeUserInteraction() {
     invokeExtension: (ext: { serverInputFlags?: true; relative?: unknown }) => {
       if (ext.serverInputFlags) return serverFlags;
       if (ext.relative === undefined) return undefined;
-      // The session drops a relative event the guest's flags leave out (patch 0004).
+      // The session drops a relative event the guest's flags leave out (patch server-input-flags).
       if (serverFlags === null || !(serverFlags & 0x0080)) return false;
       relativeEvents.push(ext.relative);
       return true;
@@ -330,7 +330,7 @@ describe('mouse capture', () => {
     await waitFor(() => expect(bar.dataset.fullscreenToolbar).toBe('hidden'));
   });
 
-  it("moves the VM's pointer by the mouse's movement and follows the VM's own pointer moves (patch 0002)", async () => {
+  it("moves the VM's pointer by the mouse's movement and follows the VM's own pointer moves (patch pointer-position)", async () => {
     await connect();
     const vmMoved = (extensions.find(e => (e as { pointerPosition?: unknown }).pointerPosition) as {
       pointerPosition: (x: number, y: number) => void;

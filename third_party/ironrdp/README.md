@@ -14,15 +14,26 @@ behind master (H.264 through WebCodecs, drive redirection).
 
 ## Patches
 
-| Patch | What |
-| --- | --- |
-| `0001` | EGFX: the version 10 capability sets also with an H.264 decoder that does AVC420 only (WebCodecs), since Windows 10 confirms H.264 only for clients advertising them. `GraphicsPipelineClient::with_v10_sets_for_avc420` in `crates/ironrdp-egfx/src/client/v10_with_avc420.rs` (with its tests), turned on in `crates/ironrdp-web/src/session.rs` |
-| `0002` | Web client: the server's pointer position updates (an application moving the pointer, such as a game centring it) reach JavaScript, so the console's captured mouse stays in step. The `pointer_position` builder extension (`pointerPosition(callback)` in `iron-remote-desktop-rdp`), in `crates/ironrdp-web/src/pointer_position.rs` with its session test; hooks in `session.rs` |
-| `0003` | Web client: relative mouse input (RDP 10.12). The `relative_mouse` builder extension announces it (the connector's `relative_mouse_input`), the `relative_mouse_event` session extension sends a fast-path relative pointer event, `{ dx, dy }` or `{ button, pressed }` (`relativeMouse()`, `relativeMouseMove()`, `relativeMouseButton()` in `iron-remote-desktop-rdp`), in `crates/ironrdp-web/src/relative_mouse.rs` with its session tests |
-| `0004` | Web client: the server's input flags (Input Capability Set, again at each reactivation) reach JavaScript through the `server_input_flags` session extension (`serverInputFlags()`, `INPUT_FLAG_MOUSE_RELATIVE`), and a relative event the flags leave out is dropped (`relative_mouse_event` returns `false`): Windows 10 ends the session on one. `crates/ironrdp-web/src/server_input_flags.rs` with its session tests |
-| `0005` | Sound: the web client's audio backend advertises `TSSNDCAPS_VOLUME`, so the server sends its volume (MS-RDPEA 2.2.4.1) and the page gets the `volume` messages it applies (`crates/ironrdp-web/src/audio.rs`, with a test) |
-| `0006` | File transfer: `RdpFileTransferProvider.cancelDownload(transferId)` and `cancelUpload()` in `web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.ts` (with tests in its `.test.ts`), for the console's Cancel; a chunk being written when a download is cancelled is dropped |
-| `0007` | Web client: the graphics pipeline's confirmed capability set (version, whether it allows AVC420 and AVC444) and the updates of each codec reach JavaScript through the `graphics_codecs` session extension (`graphicsCodecs()` in `iron-remote-desktop-rdp`), for the console's Diagnostics. A handler recording them replaces the web client's no-op graphics pipeline handler; `crates/ironrdp-web/src/graphics_codecs.rs` with its tests, hooks in `session.rs` |
+Each patch has a number, its file's prefix (the order `git am` applies them in, kept for
+good: gaps are fine, a removed patch leaves its number unused), and a name. Hangar's code and
+documents cite a patch by its name ("Hangar's IronRDP patch pointer-position"), which stays
+when patches come and go.
+
+| Patch | Name | What |
+| --- | --- | --- |
+| `0001` | `egfx-v10-avc420` | EGFX: the version 10 capability sets also with an H.264 decoder that does AVC420 only (WebCodecs), since Windows 10 confirms H.264 only for clients advertising them. `GraphicsPipelineClient::with_v10_sets_for_avc420` in `crates/ironrdp-egfx/src/client/v10_with_avc420.rs` (with its tests), turned on in `crates/ironrdp-web/src/session.rs` |
+| `0002` | `pointer-position` | Web client: the server's pointer position updates (an application moving the pointer, such as a game centring it) reach JavaScript, so the console's captured mouse stays in step. The `pointer_position` builder extension (`pointerPosition(callback)` in `iron-remote-desktop-rdp`), in `crates/ironrdp-web/src/pointer_position.rs` with its session test; hooks in `session.rs` |
+| `0003` | `relative-mouse` | Web client: relative mouse input (RDP 10.12). The `relative_mouse` builder extension announces it (the connector's `relative_mouse_input`), the `relative_mouse_event` session extension sends a fast-path relative pointer event, `{ dx, dy }` or `{ button, pressed }` (`relativeMouse()`, `relativeMouseMove()`, `relativeMouseButton()` in `iron-remote-desktop-rdp`), in `crates/ironrdp-web/src/relative_mouse.rs` with its session tests |
+| `0004` | `server-input-flags` | Web client: the server's input flags (Input Capability Set, again at each reactivation) reach JavaScript through the `server_input_flags` session extension (`serverInputFlags()`, `INPUT_FLAG_MOUSE_RELATIVE`), and a relative event the flags leave out is dropped (`relative_mouse_event` returns `false`): Windows 10 ends the session on one. `crates/ironrdp-web/src/server_input_flags.rs` with its session tests |
+| `0005` | `audio-volume` | Sound: the web client's audio backend advertises `TSSNDCAPS_VOLUME`, so the server sends its volume (MS-RDPEA 2.2.4.1) and the page gets the `volume` messages it applies (`crates/ironrdp-web/src/audio.rs`, with a test) |
+| `0006` | `file-transfer-cancel` | File transfer: `RdpFileTransferProvider.cancelDownload(transferId)` and `cancelUpload()` in `web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.ts` (with tests in its `.test.ts`), for the console's Cancel; a chunk being written when a download is cancelled is dropped |
+| `0007` | `graphics-codecs` | Web client: the graphics pipeline's confirmed capability set (version, whether it allows AVC420 and AVC444) and the updates of each codec reach JavaScript through the `graphics_codecs` session extension (`graphicsCodecs()` in `iron-remote-desktop-rdp`), for the console's Diagnostics. A handler recording them replaces the web client's no-op graphics pipeline handler; `crates/ironrdp-web/src/graphics_codecs.rs` with its tests, hooks in `session.rs` |
+
+Patch `file-transfer-cancel` is the exception to "new modules, few hook points" (below): the
+cancel needs `RdpFileTransferProvider`'s private state (its active downloads, the files of the
+last upload, the reads in flight), so it changes upstream's class in
+`RdpFileTransferProvider.ts` directly instead of adding a module beside it. An upgrade that
+touches that class is where this queue is most likely to need a rebase.
 
 ## Build
 
@@ -71,17 +82,23 @@ git am ../hangar/third_party/ironrdp/patches/*.patch     # the queue so far, if 
 # ... change, build and test (cargo xtask web install && cargo xtask web build, or build.sh) ...
 git commit -a -m "hangar: <what the patch does>"           # one commit per patch
 
-# regenerate the whole queue from the pin
-rm -f ../hangar/third_party/ironrdp/patches/*.patch
-git format-patch -N --zero-commit --no-signature --full-index \
-  -o ../hangar/third_party/ironrdp/patches "$IRONRDP_COMMIT"..HEAD
+# write the new patch only, with the next free number (0008 here)
+git format-patch -1 -N --zero-commit --no-signature --full-index --start-number 8 \
+  -o ../hangar/third_party/ironrdp/patches HEAD
 ```
 
-(`-N` keeps `[PATCH]` in each subject, so the files of the patches already there do not change.)
-Then, in the Hangar repository: `node plugin/scripts/gen-ironrdp.mjs` (the build name changes),
-`third_party/ironrdp/build.sh`, the plugin's checks, and commit the patches with the generated
-file. To change an existing patch, amend its commit (`git rebase -i "$IRONRDP_COMMIT"`) and
-regenerate the queue the same way.
+The patches already there keep their files: never regenerate the whole queue with one
+`format-patch` (it would number the patches 0001, 0002 … again, and close the gaps). `-N` keeps
+`[PATCH]` in the subject, like the other files. Add the patch's row to the table above, with a
+name. Then, in the Hangar repository: `node plugin/scripts/gen-ironrdp.mjs` (the build name
+changes), `third_party/ironrdp/build.sh`, the plugin's checks, and commit the patch with the
+generated file.
+
+To change an existing patch, amend its commit (`git rebase -i "$IRONRDP_COMMIT"`, `edit` on
+it), then write the queue again with the loop of "Upgrading IronRDP" (step 3, with
+`"$IRONRDP_COMMIT"` for `<new commit>`): each patch is written from its own commit under its own
+number, so a later patch whose `index` lines name a file the change touched is updated too, and
+the others come out byte for byte the same.
 
 ## Upgrading IronRDP
 
@@ -96,7 +113,21 @@ regenerate the queue the same way.
    # a patch upstream has taken over: git am --skip
    ```
 
-3. Regenerate the queue with the `format-patch` command above, from the new commit.
+3. Write each patch again under its own number, from its rebased commit: in the clone,
+
+   ```bash
+   cd ../hangar/third_party/ironrdp/patches && set -- *.patch && cd - >/dev/null
+   for c in $(git rev-list --reverse <new commit>..HEAD); do
+     n="${1%%-*}"; shift
+     rm -f ../hangar/third_party/ironrdp/patches/"${n:?}"-*.patch   # its subject may have changed
+     git format-patch -1 -N --zero-commit --no-signature --full-index --start-number "$n" \
+       -o ../hangar/third_party/ironrdp/patches "$c"
+   done
+   ```
+
+   (the commits are in the queue's order). A patch upstream has taken over (`git am --skip`)
+   has no commit: remove its file and its row first, so the numbers line up, and its number
+   stays unused.
 4. Set `IRONRDP_COMMIT` (and its comment) in `upstream.env`.
 5. `third_party/ironrdp/build.sh`. It reads the Rust toolchain and the wasm-pack version from
    the new commit; it warns when upstream's release flags for `ironrdp-web` (`xtask/src/web.rs`)

@@ -134,7 +134,7 @@ history keeps growing, the tasks keep being followed.
     12 s). IronRDP resizes its canvas without telling its element, so the
     console watches the canvas and fits the picture again. It asks for
     H.264 (EGFX AVC420 through WebCodecs; IronRDP offers it only
-    where the browser decodes it, and Hangar's IronRDP patch 0001 offers it
+    where the browser decodes it, and Hangar's IronRDP patch egfx-v10-avc420 offers it
     with the RDP 10 capability sets too, the only ones Windows 10 confirms
     H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
     Windows' AVC 444 policy unset). The toolbar: status (with the desktop's
@@ -256,12 +256,12 @@ history keeps growing, the tasks keep being followed.
     reducer's `files` hold (Ctrl+V gives the VM only the keys, IronRDP's
     watch is not forwarded, the Clipboard panel's Send waits). No answer
     within 10 s means the guest does not take files. Cancel (IronRDP patch
-    0006, `cancelUpload`) withdraws them, answers the VM's further requests
+    file-transfer-cancel, `cancelUpload`) withdraws them, answers the VM's further requests
     with errors and empties the VM's clipboard. Sending waits while files
     are saved from the VM (offering files releases the VM's locks on its
     own). From the VM: the provider's `files-available` list, grouped into
     its top-level files and folders (`copiedItems`), each saved on demand
-    and one at a time (patch 0006 `cancelDownload` stops one): in Chromium
+    and one at a time (its `cancelDownload` stops one): in Chromium
     on https into the file (`showSaveFilePicker`) or folder
     (`showDirectoryPicker`, under a name not taken there) the user picks,
     written as it arrives (Hangar's `DownloadStorage` is the provider's
@@ -311,8 +311,8 @@ history keeps growing, the tasks keep being followed.
     With the `relativeMouse` option (default on), a guest that announces
     relative mouse input (Windows 11 24H2 and later) gets the captured
     mouse's movement and buttons as RDP relative events while it hides its
-    pointer (`console/rdp/relativeMouse.ts`, Hangar's IronRDP patches 0003
-    and 0004); elsewhere the capture stays emulated and the capture's note
+    pointer (`console/rdp/relativeMouse.ts`, Hangar's IronRDP patches
+    relative-mouse and server-input-flags); elsewhere the capture stays emulated and the capture's note
     and the settings menu say relative mouse is not supported by this
     guest.
   - Remote desktop shared folder (`console/rdp/useSharedFolder.ts`,
@@ -1056,7 +1056,7 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   memory (a Blob per job), not in the origin's storage: a job is at most
   128 MiB and goes away with its row or the console.
 - Diagnostics reads the negotiated graphics from the session: IronRDP
-  does not report them, so Hangar's IronRDP patch graphics-codecs (0007)
+  does not report them, so Hangar's IronRDP patch graphics-codecs
   records the capability set the VM confirms for the graphics pipeline
   (MS-RDPEGFX) and counts the updates by codec (H.264 4:2:0 and 4:4:4,
   ClearCodec, Planar, RemoteFX, RemoteFX Progressive, Alpha), and the
@@ -1075,7 +1075,7 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   audio callback, which delivers uncompressed PCM only: no codec in the
   browser, the bandwidth of CD audio while sound plays. The guest sends
   its volume only to a client that says it applies it (MS-RDPEA 2.2.4.1),
-  which IronRDP's web client did not: Hangar's IronRDP patch 0005 says so.
+  which IronRDP's web client did not: Hangar's IronRDP patch audio-volume says so.
   RDP's volume level is logarithmic (equal steps sound equally louder),
   so the console takes the level as the loudness heard: each halving is
   10 dB lower (gain = level^1.66). Mute is the console's, not an option:
@@ -1088,7 +1088,7 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   mousemove handler (a synthetic event on its canvas, so its input state
   stays whole); IronRDP never sees the frozen positions. When the VM moves
   its pointer itself (a game centring it under its camera), Hangar's
-  IronRDP patch 0002 reports the position (`pointerPosition`, IronRDP
+  IronRDP patch pointer-position reports the position (`pointerPosition`, IronRDP
   dropped it: "not applicable for web") and the next move goes on from
   there. The browser hides its pointer, so the console draws the VM's
   pointer image (the CSS cursor IronRDP sets on its canvas) at that
@@ -1099,7 +1099,8 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
 - Relative mouse (`console/rdp/relativeMouse.ts`, in
   `console/rdp/useMouseCapture.tsx`): with the `relativeMouse` option on,
   the session announces relative mouse input (RDP 10.12, IronRDP patch
-  0003) and the console reads the guest's input flags (patch 0004,
+  relative-mouse) and the console reads the guest's input flags (patch
+  server-input-flags,
   `serverInputFlags`) when the session opens and at each capture (a
   reactivation, such as a new desktop size, brings new flags). Relative
   events go out only when the flags include `INPUT_FLAG_MOUSE_RELATIVE`:
@@ -1125,7 +1126,7 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   elsewhere than shown. Absolute positions keep it exact. A 3D
   application that keeps its pointer shown while turning the camera
   centres it after each move, which the emulated capture follows (patch
-  0002), as on Windows 10 (story 28). While relative, the buttons go as
+  pointer-position), as on Windows 10 (story 28). While relative, the buttons go as
   relative events too (an absolute button event carries IronRDP's last
   absolute position, and the pointer would jump there); a button's
   release goes the way its press went (IronRDP releases only the buttons

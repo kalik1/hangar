@@ -288,11 +288,11 @@ const ironrdp: IronRdp = {
   backend: {
     init: async () => undefined,
     Backend: {},
-    // Hangar's patches 0003 and 0004.
+    // Hangar's patches relative-mouse and server-input-flags.
     relativeMouseMove: (dx: number, dy: number) => ({ ext: 'relative_mouse_event', dx, dy }),
     relativeMouseButton: (button: number, pressed: boolean) => ({ ext: 'relative_mouse_event', button, pressed }),
     serverInputFlags: () => ({ ext: 'server_input_flags' }),
-    // Patch 0007 (graphics-codecs).
+    // Patch graphics-codecs.
     graphicsCodecs: () => ({ ext: 'graphics_codecs' }),
   },
 };
@@ -422,7 +422,7 @@ describe("the remote desktop's picture and pointer", () => {
   });
 });
 
-describe("the remote desktop's relative mouse (Hangar's IronRDP patches 0003 and 0004)", () => {
+describe("the remote desktop's relative mouse (Hangar's IronRDP patches relative-mouse and server-input-flags)", () => {
   it("reads the guest's input flags from the running session", async () => {
     const { desktop } = await connected();
     extensionAnswer = ext => (ext.ext === 'server_input_flags' ? 0x0089 : undefined);
@@ -448,7 +448,7 @@ describe("the remote desktop's relative mouse (Hangar's IronRDP patches 0003 and
       ['invokeExtension', { ext: 'relative_mouse_event', dx: 12, dy: -7 }],
       ['invokeExtension', { ext: 'relative_mouse_event', button: 2, pressed: true }],
     ]);
-    // The session drops what the guest's flags leave out (patch 0004), or it is gone.
+    // The session drops what the guest's flags leave out (patch server-input-flags), or it is gone.
     extensionAnswer = () => false;
     expect(desktop.moveMouseBy(1, 1)).toBe(false);
     extensionAnswer = () => {
@@ -458,7 +458,7 @@ describe("the remote desktop's relative mouse (Hangar's IronRDP patches 0003 and
   });
 });
 
-describe("the graphics the guest confirmed (Hangar's IronRDP patch 0007, graphics-codecs)", () => {
+describe("the graphics the guest confirmed (Hangar's IronRDP patch graphics-codecs)", () => {
   it('reads the confirmed set and the updates by codec from the running session', async () => {
     const { desktop } = await connected();
     const report = { version: '10.7', avc420: true, avc444: true, updates: { avc420: 5 } };

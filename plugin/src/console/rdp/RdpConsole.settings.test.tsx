@@ -89,7 +89,7 @@ function fakeUserInteraction() {
   };
 }
 
-/** What the running session reports of its graphics (Hangar's IronRDP patch 0007); null before the VM confirms. */
+/** What the running session reports of its graphics (Hangar's IronRDP patch graphics-codecs); null before the VM confirms. */
 let graphics: unknown = null;
 
 if (!customElements.get('iron-remote-desktop')) {

@@ -4,7 +4,7 @@
  * file transfer provider, files the VM copied are saved from the Files
  * panel, and what goes wrong shows there. IronRDP is a fake
  * <iron-remote-desktop> with a fake provider (the real one is tested
- * upstream, and patch 0006 with it); the VM watch is a fixed running
+ * upstream, and patch file-transfer-cancel with it); the VM watch is a fixed running
  * Windows VM.
  */
 
