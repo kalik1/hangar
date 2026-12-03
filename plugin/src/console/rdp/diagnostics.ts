@@ -113,6 +113,46 @@ const CODECS = Object.keys(CODEC_NAMES) as GraphicsCodec[];
 
 const used = (g: GraphicsCodecs | null | undefined, codecs: GraphicsCodec[]) => codecs.filter(c => (g?.updates[c] ?? 0) > 0);
 
+/** The median and the longest time a step took, in milliseconds; null when it did not run. */
+export type VideoTimes = { median: number; longest: number } | null;
+
+/**
+ * How fast the session shows H.264 video (RemoteDesktop.videoStats, Hangar's
+ * IronRDP patch video-stats), measured over `seconds`: the pictures the VM
+ * sent, those the browser decoded and the times the desktop was painted;
+ * the times the browser's decoder was flushed, the pictures decoded again
+ * after that, and the decoders opened; and how long each step took.
+ */
+export interface VideoStats {
+  seconds: number;
+  received: number;
+  decoded: number;
+  painted: number;
+  flushes: number;
+  replayed: number;
+  opened: number;
+  decode: VideoTimes;
+  copy: VideoTimes;
+  convert: VideoTimes;
+  paint: VideoTimes;
+  /** 'I420' usually comes from a software decoder, 'NV12' from a hardware one; browsers do not say. */
+  format: string;
+}
+
+/** Where the time of the video goes, in words. */
+export function videoText(v: VideoStats): string {
+  const times = (['decode', 'copy', 'convert', 'paint'] as const).map(step => {
+    const t = v[step];
+    return `${step} ${t ? `${t.median.toFixed(1)} ms (longest ${t.longest.toFixed(0)})` : 'none'}`;
+  });
+  return [
+    `in ${v.seconds.toFixed(1)} s received ${v.received}, decoded ${v.decoded}, painted ${v.painted}`,
+    times.join(', '),
+    `flushes ${v.flushes}, replayed ${v.replayed}, decoders opened ${v.opened}`,
+    ...(v.format ? [`pictures ${v.format}`] : []),
+  ].join('; ');
+}
+
 /** The graphics the VM confirmed, in words; not known before it confirms them. */
 export function graphicsText(g: GraphicsCodecs | null): string {
   if (!g) return 'Not confirmed yet';

@@ -635,6 +635,7 @@ export function RdpConsole(props: RdpConsoleProps) {
           resolution={resolution}
           watch={() => socketWatch.current}
           graphics={() => desktopRef.current?.graphicsCodecs() ?? null}
+          video={on => desktopRef.current?.videoStats(on) ?? null}
           logLevel={ironrdp.logLevel ?? 'WARN'}
           onClose={() => showDiagnostics(false)}
         />

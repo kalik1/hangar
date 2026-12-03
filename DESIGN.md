@@ -212,7 +212,8 @@ history keeps growing, the tasks keep being followed.
     desktop size, the settings it opened with), the graphics the VM
     confirmed (the graphics pipeline's version, whether it allows H.264,
     the updates by codec), the picture's codec, the video's pictures per
-    second and bit rate, the websocket's throughput
+    second and bit rate, how fast they are shown (pictures received,
+    decoded and painted, the time of each step), the websocket's throughput
     each way, the VM's address and RDP security (`rdpprobe`), the path
     through Headlamp, the IronRDP build and log level, and a log (the
     session's steps and IronRDP's lines), with "Copy report". Off, the
@@ -1091,6 +1092,12 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, iro
   IronRDP's log level is set once per page by its first load, so the page
   loads it at INFO (not WARN) while Diagnostics is on; DEBUG would log
   every screen update.
+- A Windows guest sends the next frames once the browser acknowledged the
+  earlier ones, so a video is as fast as the browser decodes, converts and
+  paints it, on the page's main thread. Windows' own counters call that
+  "insufficient client resources"; Hangar's IronRDP patch video-stats
+  measures the steps (`RemoteDesktop.videoStats`) while Diagnostics is
+  shown, and "Copy report" has the last 30 seconds with pictures.
 - The remote desktop's sound is Hangar's Web Audio player on IronRDP's
   audio callback, which delivers uncompressed PCM only: no codec in the
   browser, the bandwidth of CD audio while sound plays. The guest sends

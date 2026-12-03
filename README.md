@@ -316,9 +316,9 @@ folder) applies from the next connection: the menu says so and offers
 **Diagnostics** (off by default, for this browser) shows under the screen
 the session's details, the graphics the VM agreed to and the codecs it
 sends (H.264 when the browser decodes the VM's H.264 pictures, or which of
-RDP's other codecs and why), the video's rate, the throughput each way, the
-VM's address, the remote desktop client's version and a log of the
-session, with **Copy report** for a problem report. While it is on, the
+RDP's other codecs and why), the video's rate and where its time goes, the
+throughput each way, the VM's address, the remote desktop client's version
+and a log of the session, with **Copy report** for a problem report. While it is on, the
 remote desktop client also logs its own steps there, from the next page
 load.
 
