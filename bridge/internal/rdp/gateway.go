@@ -49,6 +49,7 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 
+	"github.com/kalik1/hangar/bridge/internal/apis/v1alpha1"
 	"github.com/kalik1/hangar/bridge/internal/guest"
 )
 
@@ -283,21 +284,22 @@ func (s *session) open(ctx context.Context) (*tls.Conn, PDU, *refusal) {
 	readCtx, cancelRead := context.WithTimeout(ctx, handshake)
 	ep, err := s.h.endpointOf(readCtx, s.call.Target)
 	cancelRead()
-	switch {
-	case err != nil:
+	if err != nil {
 		return nil, PDU{}, refuse(Error{Code: ErrorGeneral, HTTPStatus: http.StatusInternalServerError}, err)
-	case !ep.Enabled:
+	}
+	// The rdp subresource serves running VMs only: a VM without an address is refused as such.
+	switch ep.closed(true) {
+	case "":
+	case v1alpha1.RDPReasonDisabled:
 		return nil, PDU{}, refuse(Error{Code: ErrorDisabled}, fmt.Errorf("RDP is off for the VM (mode %s)", ep.Mode))
-	case ep.Address == "":
+	default:
 		return nil, PDU{}, refuse(Error{Code: ErrorNoAddress}, errors.New("the VM reports no address on the cluster network"))
 	}
 	addr := ep.hostPort()
 	s.log = s.log.WithValues("address", addr)
-	dialCtx, cancelDial := context.WithTimeout(ctx, orDefault(s.h.DialTimeout, defaultDialTimeout))
-	defer cancelDial()
-	tcp, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", addr)
+	tcp, cc, err := connectX224(ctx, addr, req.X224, orDefault(s.h.DialTimeout, defaultDialTimeout), handshake)
 	if err != nil {
-		return nil, PDU{}, refuse(unreachable(err), fmt.Errorf("connecting to %s: %w", addr, err))
+		return nil, PDU{}, x224Refusal(err)
 	}
 	ok := false
 	defer func() {
@@ -307,29 +309,6 @@ func (s *session) open(ctx context.Context) (*tls.Conn, PDU, *refusal) {
 	}()
 	stop := context.AfterFunc(ctx, func() { _ = tcp.Close() })
 	defer stop()
-
-	_ = tcp.SetDeadline(time.Now().Add(handshake))
-	_, err = tcp.Write(req.X224)
-	var cc ConnectionConfirm
-	if err == nil {
-		cc, err = ReadConnectionConfirm(tcp)
-	}
-	switch {
-	case errors.Is(err, ErrNotRDP), hungUp(err):
-		// Something took the connection, then closed it or answered
-		// something else.
-		return nil, PDU{}, refuse(Error{Code: ErrorNotRDP}, fmt.Errorf("the X.224 exchange: %w", err))
-	case err != nil:
-		return nil, PDU{}, refuse(unreachable(err), fmt.Errorf("reading the Connection Confirm: %w", err))
-	case cc.Failure:
-		// The client explains the failure code itself.
-		return nil, PDU{}, &refusal{
-			answer: &PDU{Error: Error{Code: ErrorNegotiation}, X224: cc.Raw},
-			why:    fmt.Errorf("the server refuses the protocols asked for (RDP_NEG_FAILURE %d)", cc.FailureCode),
-		}
-	case !cc.Negotiated || cc.Selected == ProtocolRDP:
-		return nil, PDU{}, refuse(Error{Code: ErrorNoTLS}, errors.New("the server offers standard RDP security only, without TLS"))
-	}
 
 	conn := tls.Client(tcp, &tls.Config{
 		// The browser gets the chain and binds CredSSP to the guest's key;
@@ -360,6 +339,24 @@ func (s *session) open(ctx context.Context) (*tls.Conn, PDU, *refusal) {
 		"certificateSubject", state.PeerCertificates[0].Subject.String())
 	ok = true
 	return conn, PDU{X224: cc.Raw, ServerCertChain: chain, ServerAddr: addr}, nil
+}
+
+// x224Refusal is the RDCleanPath error of a failed connectX224.
+func x224Refusal(err error) *refusal {
+	var xe *x224Error
+	if !errors.As(err, &xe) {
+		return refuse(Error{Code: ErrorGeneral, HTTPStatus: http.StatusInternalServerError}, err)
+	}
+	switch xe.fault {
+	case faultNotRDP:
+		return refuse(Error{Code: ErrorNotRDP}, err)
+	case faultNegotiation:
+		// The client explains the failure code itself.
+		return &refusal{answer: &PDU{Error: Error{Code: ErrorNegotiation}, X224: xe.confirm.Raw}, why: err}
+	case faultNoTLS:
+		return refuse(Error{Code: ErrorNoTLS}, err)
+	}
+	return refuse(unreachable(err), err)
 }
 
 // readRequest reads the client's RDCleanPath request, which may come in
@@ -523,11 +520,6 @@ func unreachable(err error) Error {
 		e.WSAError = WSAHostUnreach
 	}
 	return e
-}
-
-// hungUp reports whether err is the peer closing the connection.
-func hungUp(err error) bool {
-	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
 // alertCode returns the TLS alert in err: one the guest sent ("remote

@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/kalik1/hangar/bridge/internal/apis/v1alpha1"
 	"github.com/kalik1/hangar/bridge/internal/guest"
 	"github.com/kalik1/hangar/bridge/internal/vmi"
 )
@@ -31,6 +32,21 @@ type endpoint struct {
 // RDP port, never what a client names.
 func (e endpoint) hostPort() string {
 	return net.JoinHostPort(e.Address, strconv.Itoa(e.Port))
+}
+
+// closed is why the bridge does not connect to the endpoint, as rdpprobe
+// names it (RDP off for the VM, the VM not running, no address yet); ""
+// when it does. The gateway refuses a session for the same reasons.
+func (e endpoint) closed(running bool) string {
+	switch {
+	case !e.Enabled:
+		return v1alpha1.RDPReasonDisabled
+	case !running:
+		return v1alpha1.RDPReasonNotRunning
+	case e.Address == "":
+		return v1alpha1.RDPReasonNoAddress
+	}
+	return ""
 }
 
 // endpointOf is the one place that says where the gateway and the probe
