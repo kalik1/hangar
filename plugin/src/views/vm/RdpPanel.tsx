@@ -1,0 +1,152 @@
+/*
+ * Configure → Remote desktop (RDP): whether Hangar's remote desktop console
+ * reaches this VM, and on which port (model/rdp.ts; the guest bridge honours
+ * the same annotations). Read-only for users who cannot change the VM. The
+ * console's defaults for the VM (hangar.magesgate.com/rdp-defaults) go in
+ * this section too.
+ */
+
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import TextField from '@mui/material/TextField';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
+import Typography from '@mui/material/Typography';
+import React from 'react';
+import { useLocation } from 'react-router-dom';
+import * as A from '../../api/actions';
+import { NOT_ALLOWED, useCan } from '../../api/permissions';
+import { A_RDP, A_RDP_PORT, parseRdpMode, parseRdpPort, portFieldError, RDP_DEFAULT_PORT, RdpMode, rdpPatch, rdpSettings } from '../../model/rdp';
+import { Obj } from '../../model/types';
+import { useK8s } from '../../shell/settings';
+import { K8sName, Panel } from '../../ui/kit';
+import { useTokens } from '../../ui/useTokens';
+import { Help, quiet, Row } from './configParts';
+
+/** The anchor of this section: the console's "Open the RDP settings" goes to …/configure#rdp. */
+export const RDP_ANCHOR = 'rdp';
+
+const MODES: { value: RdpMode; label: string }[] = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 'on', label: 'On' },
+  { value: 'off', label: 'Off' },
+];
+
+function meaning(mode: RdpMode, windows: boolean): string {
+  if (mode === 'on') return 'On: Hangar checks that the guest answers on this port, and connects only there.';
+  if (mode === 'off') return 'Off: Hangar never connects to the guest’s RDP port.';
+  return windows
+    ? 'On: the guest runs Windows. Automatic is on for Windows guests, off for others.'
+    : 'Off: Hangar turns it on by itself for Windows guests only. Switch it on if this guest runs an RDP server.';
+}
+
+export function RdpPanel({ vm, vmi }: { vm: Obj; vmi?: Obj | null }) {
+  const t = useTokens();
+  const k8s = useK8s();
+  const location = useLocation();
+  const ref = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (location.hash === `#${RDP_ANCHOR}`) ref.current?.scrollIntoView?.({ block: 'start' });
+  }, [location.hash]);
+
+  const canPatch = useCan({ verb: 'patch', group: 'kubevirt.io', resource: 'virtualmachines', namespace: vm.metadata.namespace, name: vm.metadata.name });
+  const a = vm.metadata.annotations ?? {};
+  const settings = rdpSettings(vm, vmi);
+  const rawPort = a[A_RDP_PORT];
+  // The field shows the VM's own port; empty when it has none (or one Hangar does not take).
+  const savedPortText = (rawPort ?? '').trim() !== '' && !portFieldError(rawPort ?? '') ? String(settings.port) : '';
+  // An edit holds while the VM's own values are the ones it started from.
+  const savedKey = `${settings.mode}|${savedPortText}`;
+  const [edit, setEdit] = React.useState<{ from: string; mode: RdpMode; port: string } | null>(null);
+  const current = edit && edit.from === savedKey ? edit : { mode: settings.mode, port: savedPortText };
+  const change = (next: Partial<{ mode: RdpMode; port: string }>) => setEdit({ from: savedKey, mode: current.mode, port: current.port, ...next });
+  const portError = portFieldError(current.port);
+  const dirty = current.mode !== settings.mode || !!portError || parseRdpPort(current.port) !== settings.port;
+  const [busy, setBusy] = React.useState(false);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      await quiet(A.patchVm(vm, 'Change remote desktop settings', rdpPatch(current.mode, parseRdpPort(current.port))));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Values written by hand that Hangar does not take.
+  const rawMode = a[A_RDP];
+  const badMode = rawMode !== undefined && rawMode.trim() !== '' && parseRdpMode(rawMode) === 'auto' && rawMode.trim().toLowerCase() !== 'auto';
+  const badPort = rawPort !== undefined && rawPort.trim() !== '' && portFieldError(rawPort) !== undefined;
+
+  return (
+    <Box ref={ref} id={RDP_ANCHOR} sx={{ scrollMarginTop: 16 }}>
+      <Panel
+        title="Remote desktop (RDP)"
+        icon="mdi:remote-desktop"
+        actions={
+          canPatch && dirty ? (
+            <>
+              <Button size="small" color="inherit" onClick={() => setEdit(null)} sx={{ textTransform: 'none' }}>
+                Undo
+              </Button>
+              <Button size="small" variant="contained" disableElevation disabled={!!portError || busy} onClick={save} sx={{ textTransform: 'none' }}>
+                Save
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        <Row label="Remote desktop">
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            value={current.mode}
+            onChange={(_, v: RdpMode | null) => v && change({ mode: v })}
+            disabled={!canPatch}
+            aria-label="Remote desktop"
+            title={canPatch ? undefined : NOT_ALLOWED}
+          >
+            {MODES.map(m => (
+              <ToggleButton key={m.value} value={m.value} sx={{ textTransform: 'none', py: 0.25, px: 1.5 }}>
+                {m.label}
+              </ToggleButton>
+            ))}
+          </ToggleButtonGroup>
+          <Help>{meaning(current.mode, settings.windows)}</Help>
+          {badMode && <Help tone="warn">{`The mode annotation “${rawMode}” is not auto, on or off: Hangar takes it as automatic.`}</Help>}
+        </Row>
+        <Row label="Port">
+          <TextField
+            size="small"
+            value={current.port}
+            onChange={e => change({ port: e.target.value })}
+            placeholder={String(RDP_DEFAULT_PORT)}
+            disabled={!canPatch}
+            error={!!portError}
+            helperText={portError}
+            inputProps={{ 'aria-label': 'RDP port', inputMode: 'numeric' }}
+            sx={{ width: 140 }}
+            title={canPatch ? undefined : NOT_ALLOWED}
+          />
+          {badPort && <Help tone="warn">{`The port annotation “${rawPort}” is not a port: Hangar uses ${RDP_DEFAULT_PORT}.`}</Help>}
+        </Row>
+        <Typography sx={{ fontSize: 12.5, color: t.muted, mt: 1 }}>
+          The remote desktop console (Console tab) reaches the VM through the cluster: Hangar checks whether the guest answers on this
+          port and connects only there. The guest needs an RDP server: Remote Desktop in Windows (Pro, Enterprise, Education, Server), or
+          gnome-remote-desktop or xrdp with TLS on Linux.
+          {!canPatch && ' Your role does not allow changing them.'}
+        </Typography>
+        {k8s && (
+          <Box sx={{ mt: 1, display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+            <K8sName>
+              {A_RDP}: {rawMode ?? '(auto)'}
+            </K8sName>
+            <K8sName>
+              {A_RDP_PORT}: {rawPort ?? `(${RDP_DEFAULT_PORT})`}
+            </K8sName>
+          </Box>
+        )}
+      </Panel>
+    </Box>
+  );
+}
