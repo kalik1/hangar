@@ -70,7 +70,13 @@ export interface PrintJob {
   problem?: PrintProblem;
   /** Where the user saved it last. */
   saved?: SavedTo;
+  trouble?: PrintTrouble;
+  /** The user has not acted on it yet, nor looked at the Files panel: the notice on the screen tells of it. */
+  unseen: boolean;
 }
+
+/** What went wrong with a job the user opened (a blocked pop-up) or saved. */
+export type PrintTrouble = 'no-tab' | 'not-saved';
 
 /** A file the user picked (Chrome, Edge), or the browser's downloads. */
 export type SavedTo = 'file' | 'downloads';
@@ -79,13 +85,11 @@ export interface PrintState {
   /** Newest first. */
   jobs: PrintJob[];
   nextId: number;
-  /** A job finished since the user last looked at the Files panel. */
-  unseen: boolean;
   /** The VM did not take the printer in this session. */
   refused: boolean;
 }
 
-export const PRINT_START: PrintState = { jobs: [], nextId: 1, unseen: false, refused: false };
+export const PRINT_START: PrintState = { jobs: [], nextId: 1, refused: false };
 
 export type PrintEvent =
   | { type: 'started'; at: number; vm: string }
@@ -96,7 +100,9 @@ export type PrintEvent =
   | { type: 'ended' }
   /** The VM answered the printer's announcement. */
   | { type: 'announced'; accepted: boolean }
+  | { type: 'opened'; id: number }
   | { type: 'saved'; id: number; where: SavedTo }
+  | { type: 'trouble'; id: number; trouble: PrintTrouble }
   | { type: 'remove'; id: number }
   /** Takes the finished and failed jobs away. */
   | { type: 'clear' }
@@ -121,31 +127,55 @@ export function printReducer(s: PrintState, e: PrintEvent): PrintState {
     case 'started': {
       // Unique as a file name: "<name> (2).pdf".
       const name = freeName(`${jobName(e.vm, e.at)}.pdf`, new Set(s.jobs.map(j => `${j.name}.pdf`))).slice(0, -4);
-      return { ...s, jobs: [{ id: s.nextId, name, phase: 'printing', bytes: 0 }, ...s.jobs], nextId: s.nextId + 1 };
+      return { ...s, jobs: [{ id: s.nextId, name, phase: 'printing', bytes: 0, unseen: true }, ...s.jobs], nextId: s.nextId + 1 };
     }
     case 'progress':
       return { ...s, jobs: patch(s, e.id, j => (j.phase === 'printing' ? { ...j, bytes: e.bytes } : j)) };
     case 'printed':
-      return { ...s, jobs: patch(s, e.id, j => ({ ...j, phase: 'done', bytes: e.file.size, file: e.file, format: e.format })), unseen: true };
+      return { ...s, jobs: patch(s, e.id, j => ({ ...j, phase: 'done', bytes: e.file.size, file: e.file, format: e.format, unseen: true })) };
     case 'failed':
-      return { ...s, jobs: patch(s, e.id, j => ({ ...j, phase: 'failed', problem: e.problem })), unseen: true };
+      return { ...s, jobs: patch(s, e.id, j => ({ ...j, phase: 'failed', problem: e.problem, unseen: true })) };
     case 'ended': {
       const lost = s.jobs.some(j => j.phase === 'printing');
       if (!lost && !s.refused) return s;
-      const jobs = lost ? s.jobs.map(j => (j.phase === 'printing' ? { ...j, phase: 'failed' as const, problem: 'ended' as const } : j)) : s.jobs;
-      return { ...s, jobs, unseen: s.unseen || lost, refused: false };
+      const jobs = lost
+        ? s.jobs.map(j => (j.phase === 'printing' ? { ...j, phase: 'failed' as const, problem: 'ended' as const, unseen: true } : j))
+        : s.jobs;
+      return { ...s, jobs, refused: false };
     }
     case 'announced':
       return s.refused === !e.accepted ? s : { ...s, refused: !e.accepted };
     case 'saved':
-      return { ...s, jobs: patch(s, e.id, j => ({ ...j, saved: e.where })) };
+      return { ...s, jobs: patch(s, e.id, j => ({ ...j, saved: e.where, trouble: undefined, unseen: false })) };
+    case 'opened':
+      return { ...s, jobs: patch(s, e.id, j => ({ ...j, trouble: undefined, unseen: false })) };
+    case 'trouble':
+      return { ...s, jobs: patch(s, e.id, j => ({ ...j, trouble: e.trouble })) };
     case 'remove':
       return { ...s, jobs: s.jobs.filter(j => j.id !== e.id) };
     case 'clear':
       return { ...s, jobs: s.jobs.filter(j => j.phase === 'printing') };
     case 'seen':
-      return s.unseen ? { ...s, unseen: false } : s;
+      return s.jobs.some(j => j.unseen) ? { ...s, jobs: s.jobs.map(j => ({ ...j, unseen: false })) } : s;
   }
+}
+
+/** A job finished, or failed, since the user last acted on it or looked at the Files panel. */
+export const printUnseen = (s: PrintState) => s.jobs.some(j => j.unseen && j.phase !== 'printing');
+
+/** The notice on the console's screen about the jobs the user has not acted on. */
+export interface PrintNotice {
+  /** The newest that arrived (or failed), else the newest on its way: its row of the Files panel, without Remove. */
+  row: TransferRow;
+  /** How many others wait in the Files panel. */
+  more: number;
+}
+
+export function printNotice(s: PrintState): PrintNotice | null {
+  const jobs = s.jobs.filter(j => j.unseen);
+  if (!jobs.length) return null;
+  const row = printRow(jobs.find(j => j.phase !== 'printing') ?? jobs[0]);
+  return { row: { ...row, actions: row.actions.filter(a => a.id !== remove.id) }, more: jobs.length - 1 };
 }
 
 /** The Files panel's rows of the print jobs, newest first. */
@@ -163,6 +193,11 @@ const remove = { id: 'remove', label: 'Remove' };
 
 const SAVED_TEXT: Record<SavedTo, string> = { file: 'Saved', downloads: "Saved in the browser's downloads" };
 
+const TROUBLE_TEXT: Record<PrintTrouble, string> = {
+  'no-tab': 'The browser did not open a tab: use Save',
+  'not-saved': 'Not saved: the browser could not write the file',
+};
+
 function printRow(j: PrintJob): TransferRow {
   const base = { id: `print-${j.id}`, source: 'printer' as const, direction: 'from-vm' as const, title: printFileName(j) };
   if (j.phase === 'failed') {
@@ -172,20 +207,22 @@ function printRow(j: PrintJob): TransferRow {
     // Windows does not say how large the job will be.
     return { ...base, icon: 'mdi:printer-outline', detail: `Printing in the VM · ${formatBytes(j.bytes)}`, tone: 'active', progress: null, actions: [] };
   }
+  const detail = (arrived: string) => (j.trouble ? TROUBLE_TEXT[j.trouble] : `${j.saved ? SAVED_TEXT[j.saved] : arrived} · ${formatBytes(j.bytes)}`);
+  const tone = j.trouble ? ('problem' as const) : ('done' as const);
   if (j.format === 'other') {
     return {
       ...base,
       icon: 'mdi:file-outline',
-      detail: `${j.saved ? SAVED_TEXT[j.saved] : "Not a PDF: the VM's printer driver made another format"} · ${formatBytes(j.bytes)}`,
-      tone: 'done',
+      detail: detail("Not a PDF: the VM's printer driver made another format"),
+      tone,
       actions: [{ id: 'save', label: 'Save', primary: true }, remove],
     };
   }
   return {
     ...base,
     icon: 'mdi:file-pdf-box',
-    detail: `${j.saved ? SAVED_TEXT[j.saved] : 'Printed in the VM'} · ${formatBytes(j.bytes)}`,
-    tone: 'done',
+    detail: detail('Printed in the VM'),
+    tone,
     actions: [{ id: 'open', label: 'Open', primary: true }, { id: 'save', label: 'Save' }, remove],
   };
 }

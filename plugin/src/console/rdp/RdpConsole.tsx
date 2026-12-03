@@ -26,8 +26,8 @@
  * With the Shared folder option on, in Chrome and Edge, a folder of this
  * computer is shared with the VM for the session (useSharedFolder.ts).
  * With the Printer option on, the VM has the printer "Hangar (browser)":
- * its jobs come to the Files panel as PDFs, to open or save
- * (useRdpPrinter.ts).
+ * its jobs come here as PDFs, to open or save from a notice on the screen
+ * (PrintNotice.tsx) and from the Files panel (useRdpPrinter.ts).
  */
 
 import Box from '@mui/material/Box';
@@ -63,6 +63,8 @@ import { connectError, sessionEnd } from './endReason';
 import { ironStorage } from './fileProvider';
 import { FilesPanel } from './FilesPanel';
 import { pastedPicture } from './hostClipboard';
+import { printUnseen } from './printJobs';
+import { PrintNotice } from './PrintNotice';
 import { RdpSettingsMenu } from './RdpSettingsMenu';
 import { RELATIVE_UNSUPPORTED_SETTING } from './relativeMouse';
 import { DIAGNOSTICS_LOG_LEVEL, readDiagnostics, settingsKey, writeDiagnostics } from './settings';
@@ -405,14 +407,24 @@ export function RdpConsole(props: RdpConsoleProps) {
 
   const statusExtra = !connected
     ? undefined
-    : clip.note ?? files.note ?? printer.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
+    : clip.note ?? files.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
   // File transfer, the printer and sound: as the open connection has them, else as the next one will.
   const sessionOrNext = sessionSettings ?? settings.values;
   const filesOn = sessionOrNext.fileTransfer;
   const noPrinter = printerUnavailable(ironrdp.backend);
   const printerOn = sessionOrNext.printer && !noPrinter;
   const showFiles = filesOn || printerOn || files.state.items.length > 0 || printer.state.jobs.length > 0;
-  const filesUnseen = files.state.unseen || printer.state.unseen;
+  const printed = printUnseen(printer.state);
+  const openFiles = (anchor: HTMLElement) => {
+    setFilesAnchor(anchor);
+    files.seen();
+    printer.seen();
+  };
+  // The panel shows the jobs that arrive while it is open.
+  const closeFiles = () => {
+    setFilesAnchor(null);
+    printer.seen();
+  };
   const saveable = files.rows.filter(r => r.direction === 'from-vm' && r.actions.some(a => a.id === 'save'));
   const canType = view.interactive;
   const notConnected = 'Available when the remote desktop is connected';
@@ -463,18 +475,14 @@ export function RdpConsole(props: RdpConsoleProps) {
           <ToolTextButton
             icon="mdi:file-arrow-up-down-outline"
             label="Files"
-            dot={filesUnseen ? LED.on : undefined}
-            onClick={e => {
-              setFilesAnchor(e.currentTarget);
-              files.seen();
-              printer.seen();
-            }}
+            dot={files.state.unseen || printed ? LED.on : undefined}
+            onClick={e => openFiles(e.currentTarget)}
             aria-haspopup="dialog"
             aria-expanded={!!filesAnchor}
             tooltip={
               files.state.unseen
                 ? 'Files: the VM copied files to save'
-                : printer.state.unseen
+                : printed
                 ? 'Files: a print job from the VM'
                 : filesOn
                 ? 'Files: send files to the VM, save files from it'
@@ -588,6 +596,13 @@ export function RdpConsole(props: RdpConsoleProps) {
               {files.banner.text}
             </ScreenBanner>
           )}
+          <PrintNotice
+            notice={filesAnchor ? null : printer.notice}
+            captured={mouse.captured}
+            onAction={printer.action}
+            onFiles={openFiles}
+            onClose={printer.seen}
+          />
           {session.phase === 'ready' && view.message === null && (
             <SignInForm
               vm={name}
@@ -639,7 +654,7 @@ export function RdpConsole(props: RdpConsoleProps) {
       />
       <FilesPanel
         anchorEl={filesAnchor}
-        onClose={() => setFilesAnchor(null)}
+        onClose={closeFiles}
         rows={[...printer.rows, ...files.rows]}
         onAction={(row, actionId) => (row.source === 'printer' ? printer : files).action(row.id, actionId)}
         help={[
@@ -659,7 +674,7 @@ export function RdpConsole(props: RdpConsoleProps) {
             ? {
                 whyNot: files.whyNot,
                 onPicked: picked => {
-                  setFilesAnchor(null);
+                  closeFiles();
                   files.sendPicked(picked);
                   desktopRef.current?.focus();
                 },

@@ -368,7 +368,13 @@ history keeps growing, the tasks keep being followed.
     row is removed; Save writes to the file the user picks (Chromium on
     https) or the browser's downloads. Jobs still printing when the session
     ends are marked as lost. The Files button shows with the printer on
-    even with File transfer off; its dot covers both.
+    even with File transfer off; its dot covers both. A notice over the
+    screen (`PrintNotice.tsx`) tells of each job until the user opens, saves
+    or closes it, or opens the Files panel: the newest that arrived, else the
+    one on its way, and how many more wait in Files. It lies at the bottom
+    right, above the guest's taskbar, clear of the file transfer's line and
+    fullscreen's toolbar at the top; it does not resize the screen, and a
+    press of the mouse on it leaves the keyboard with the VM.
   - Clipboard sharing (Configure → Clipboard sharing, or the wizard's last
     step): a KubeVirt hook sidecar (feature gate `Sidecar`, KubeVirt's
     sidecar-shim image, a script in the ConfigMap `hangar-clipboard-hook`

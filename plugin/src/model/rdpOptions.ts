@@ -78,7 +78,7 @@ export const RDP_OPTIONS = {
     default: true,
     applies: 'next-connection',
     label: 'Printer',
-    help: 'A “Hangar (browser)” printer in the VM; each print job comes here as a PDF, up to 128 MiB.',
+    help: 'Print in the VM to “Hangar (browser)”: the PDF then appears in the console, to open or save (up to 128 MiB).',
     offered: true,
   },
   // #61

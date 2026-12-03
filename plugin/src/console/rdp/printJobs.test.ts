@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readBlob } from '../../api/localfs';
-import { PRINT_START, PrintEvent, printReducer, printRows, printSpooler,PrintState } from './printJobs';
+import { PRINT_START, PrintEvent, printNotice, printReducer, printRows, printSpooler, PrintState, printUnseen } from './printJobs';
 
 const MiB = 1024 * 1024;
 /** 3 December 2026, 10:15:42 in this computer's time zone. */
@@ -52,7 +52,7 @@ describe('print jobs from the VM', () => {
     const job = s.state().jobs[0];
     expect(job.file?.type).toBe('application/pdf');
     expect(new TextDecoder().decode(await readBlob(job.file!))).toBe(new TextDecoder().decode(pdf()));
-    expect(s.state().unseen).toBe(true);
+    expect(printUnseen(s.state())).toBe(true);
   });
 });
 
@@ -82,7 +82,7 @@ describe('a job printing', () => {
     now += 250;
     s.cb.onJobData(1, new Uint8Array(1024));
     expect(s.rows()[0].detail).toBe('Printing in the VM · 3 KiB');
-    expect(s.state().unseen).toBe(false);
+    expect(printUnseen(s.state())).toBe(false);
   });
 
   it('two jobs printed in the same second get their own names; the newest is listed first', () => {
@@ -119,7 +119,7 @@ describe('a job over the limit', () => {
     s.cb.onJobError?.(1);
     expect(s.rows()).toEqual([tooLarge]);
     expect(s.state().jobs[0].file).toBeUndefined();
-    expect(s.state().unseen).toBe(true);
+    expect(printUnseen(s.state())).toBe(true);
   });
 
   it('the console stops collecting past 128 MiB itself, and ignores the rest of the job', () => {
@@ -246,8 +246,8 @@ describe('the jobs in the panel', () => {
 
   it('a finished or failed job is new until the user looks at the panel', () => {
     const s = three();
-    expect(s.state().unseen).toBe(true);
-    expect(fold(s.state(), { type: 'seen' }).unseen).toBe(false);
+    expect(printUnseen(s.state())).toBe(true);
+    expect(printUnseen(fold(s.state(), { type: 'seen' }))).toBe(false);
   });
 
   it('remembers whether the VM took the printer, for the session', () => {
@@ -260,5 +260,81 @@ describe('the jobs in the panel', () => {
     s.cb.onPrinterAnnounced?.(2, false, 0xc0000001);
     s.end();
     expect(s.state().refused).toBe(false);
+  });
+});
+
+describe("the notice on the console's screen", () => {
+  const print = (s: ReturnType<typeof session>, fileId: number, body = pdf()) => {
+    s.cb.onJobStart?.(fileId, 2);
+    s.cb.onJobData(fileId, body);
+    s.cb.onJobComplete(fileId);
+  };
+
+  it('a job that arrived is offered to open or save', () => {
+    const s = session();
+    expect(printNotice(s.state())).toBeNull();
+    print(s, 1);
+    expect(printNotice(s.state())).toMatchObject({
+      row: {
+        id: 'print-1',
+        title: 'win11 print 2026-12-03 101542.pdf',
+        detail: `Printed in the VM · ${pdf().length} B`,
+        actions: [
+          { id: 'open', label: 'Open', primary: true },
+          { id: 'save', label: 'Save' },
+        ],
+      },
+      more: 0,
+    });
+  });
+
+  it('a job on its way shows while the VM prints it, also one closed before it arrives', () => {
+    const s = session();
+    s.cb.onJobStart?.(1, 2);
+    s.cb.onJobData(1, pdf());
+    expect(printNotice(s.state())).toMatchObject({ row: { tone: 'active', title: 'win11 print 2026-12-03 101542.pdf', actions: [] } });
+    const closed = session({ start: printReducer(s.state(), { type: 'seen' }) });
+    expect(printNotice(closed.state())).toBeNull();
+    const arrived = printReducer(closed.state(), { type: 'printed', id: 1, file: new Blob([pdf()]), format: 'pdf' });
+    expect(printNotice(arrived)?.row.tone).toBe('done');
+  });
+
+  it('several jobs: the newest that arrived, and how many more wait in Files', () => {
+    const s = session();
+    print(s, 1);
+    print(s, 2);
+    s.cb.onJobStart?.(3, 2);
+    expect(printNotice(s.state())).toMatchObject({ row: { id: 'print-2', tone: 'done' }, more: 2 });
+  });
+
+  it('a job that did not arrive says why', () => {
+    const s = session();
+    s.cb.onJobStart?.(1, 2);
+    s.cb.onJobData(1, pdf());
+    s.end();
+    expect(printNotice(s.state())?.row).toMatchObject({ tone: 'problem', detail: 'The session ended before the print job arrived', actions: [] });
+  });
+
+  it('a job opened or saved makes room for the one before it; closing it, or looking at Files, for none', () => {
+    const s = session();
+    for (const id of [1, 2, 3]) print(s, id);
+    const opened = printReducer(s.state(), { type: 'opened', id: 3 });
+    expect(printNotice(opened)).toMatchObject({ row: { id: 'print-2' }, more: 1 });
+    const saved = printReducer(opened, { type: 'saved', id: 2, where: 'file' });
+    expect(printNotice(saved)).toMatchObject({ row: { id: 'print-1' }, more: 0 });
+    expect(printNotice(printReducer(s.state(), { type: 'seen' }))).toBeNull();
+  });
+
+  it('a job the browser did not open, or could not save, stays with the reason', () => {
+    const s = session();
+    print(s, 1);
+    const blocked = printReducer(s.state(), { type: 'trouble', id: 1, trouble: 'no-tab' });
+    expect(printNotice(blocked)?.row).toMatchObject({ tone: 'problem', detail: 'The browser did not open a tab: use Save' });
+    expect(printNotice(blocked)?.row.actions.map(a => a.id)).toEqual(['open', 'save']);
+    const unsaved = printReducer(blocked, { type: 'trouble', id: 1, trouble: 'not-saved' });
+    expect(printNotice(unsaved)?.row.detail).toBe('Not saved: the browser could not write the file');
+    const saved = printReducer(unsaved, { type: 'saved', id: 1, where: 'file' });
+    expect(printNotice(saved)).toBeNull();
+    expect(printRows(saved)[0]).toMatchObject({ tone: 'done', detail: `Saved · ${pdf().length} B` });
   });
 });

@@ -302,8 +302,8 @@ The console's options, with Hangar's defaults:
 - `captureFullscreen` (Capture the mouse in fullscreen): on, **Capture mouse**
   also makes the console fullscreen.
 - `fileTransfer` (File transfer): on.
-- `printer` (Printer): on. The VM gets the printer "Hangar (browser)",
-  whose jobs come to the browser as PDFs (below).
+- `printer` (Printer): on. Print in the VM to "Hangar (browser)"; the PDF
+  then appears in the console, to open or save (below).
 - `sharedFolder` (Shared folder): off. Chrome and Edge only (below).
 
 The console's **Settings** (toolbar) shows each option at its value for
@@ -431,19 +431,23 @@ and other case-sensitive file systems names must match in case. Firefox and Safa
 have no Share folder (the browser cannot give a page a folder). Windows
 turns the drive off with the policy "Do not allow drive redirection".
 
-With **Printer** on (the default), the VM has the printer **Hangar
-(browser)** (Windows lists it as "Hangar (browser) (redirected …)", the
-session's default printer). Windows turns each print job into a PDF with
-its Microsoft Print to PDF driver (there by default in Windows 10 and 11)
-and the job comes to the console's **Files** panel (a dot on the button),
-named after the VM and the time, `<VM> print 2026-12-03 101542.pdf`:
-**Open** shows it in a new tab of the browser, to read it or print it on
-your computer; **Save** keeps it (in Chrome and Edge on https you pick
-where, other browsers put it in their downloads). Up to 128 MiB per job;
-the panel says when a job was larger, or when the session ended before
-it arrived. Jobs stay in the panel, in the browser's memory, until you
-remove them or close the console. Windows turns the printer off with the
-policy "Do not allow client printer redirection".
+To print from the VM, with **Printer** on (the default):
+
+1. In the VM, print to **Hangar (browser)** (Windows lists it as "Hangar
+   (browser) (redirected …)"; it is the session's default printer).
+2. The PDF then appears on the console's screen: **Open** shows it in a
+   new tab of the browser, to read it or print it on your computer;
+   **Save** keeps it (in Chrome and Edge on https you pick where, other
+   browsers put it in their downloads).
+
+Windows turns each print job into a PDF with its Microsoft Print to PDF
+driver (there by default in Windows 10 and 11); Hangar names it after the
+VM and the time, `<VM> print 2026-12-03 101542.pdf`. The notice stays until
+you open, save or close it, also in fullscreen, and says why when a job did
+not arrive (the session ended, or the job was larger than 128 MiB). Every
+job is in the console's **Files** panel too (a dot on the button), in the
+browser's memory, until you remove it or close the console. Windows turns
+the printer off with the policy "Do not allow client printer redirection".
 
 ### The image library
 

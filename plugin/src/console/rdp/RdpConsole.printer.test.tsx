@@ -7,11 +7,12 @@
  * through the callbacks the console gave it.
  */
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IronRdp } from '../ironrdp';
-import type { PrintJobStreamCallbacks } from './printJobs';
+import { PRINT_START, PrintEvent, PrintJobStreamCallbacks, printNotice, printReducer } from './printJobs';
+import { PrintNotice } from './PrintNotice';
 import { RdpConsole } from './RdpConsole';
 import { defineFakeIronRdp, FakeConnection, fakeIronRdp, resetFakeIronRdp, signIn, windowsVmNamed } from './RdpConsole.fixture';
 
@@ -58,7 +59,12 @@ async function openFiles() {
   fireEvent.click(screen.getByRole('button', { name: 'Files' }));
   return screen.findByRole('presentation');
 }
-const consoleRegion = () => screen.getByRole('region', { name: 'Remote desktop of win' });
+/** The notice about a print job, in the console itself (what shows in fullscreen); `hidden`: also behind the open Files panel. */
+const notice = () =>
+  within(screen.getByRole('region', { name: 'Remote desktop of win', hidden: true })).queryByRole('group', {
+    name: 'Print job from the VM',
+    hidden: true,
+  });
 
 let created: Blob[] = [];
 const createObjectURL = URL.createObjectURL;
@@ -77,6 +83,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   localStorage.clear();
   URL.createObjectURL = createObjectURL;
   URL.revokeObjectURL = revokeObjectURL;
@@ -103,8 +110,6 @@ describe('the printer', () => {
     const vm = printerOf(fakeIronRdp.connections[0]).vm!;
 
     print(vm, 1, [PDF.subarray(0, 10), PDF.subarray(10)]);
-    expect(consoleRegion().textContent).toContain('Printed: open Files for the PDF');
-
     const panel = await openFiles();
     const job = within(panel).getByRole('listitem', { name: JOB_NAME });
     const title = job.getAttribute('aria-label')!;
@@ -124,6 +129,79 @@ describe('the printer', () => {
     fireEvent.click(within(job).getByRole('button', { name: `Remove: ${title}` }));
     await waitFor(() => expect(within(panel).queryByRole('listitem', { name: JOB_NAME })).toBeNull());
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:https://headlamp.example/1');
+  });
+
+  it('a notice on the screen offers the job as it arrives, until the user acts; the keyboard stays with the VM', async () => {
+    const opened = vi.spyOn(window, 'open').mockReturnValue({ opener: window } as unknown as Window);
+    show();
+    await signIn();
+    const vm = printerOf(fakeIronRdp.connections[0]).vm!;
+    expect(notice()).toBeNull();
+    const inVm = document.activeElement;
+
+    print(vm, 1, [PDF], false);
+    expect(notice()!.textContent).toContain('Printing in the VM');
+    act(() => vm.onJobComplete(1));
+    expect(notice()!.textContent).toMatch(/win print \d{4}-\d\d-\d\d \d{6}\.pdf/);
+    expect(document.activeElement).toBe(inVm);
+
+    const open = within(notice()!).getByRole('button', { name: /^Open: win print/ });
+    // A press of the mouse would take the keyboard from the VM: it is prevented.
+    expect(fireEvent.mouseDown(open)).toBe(false);
+    fireEvent.click(open);
+    expect(opened).toHaveBeenCalledWith('blob:https://headlamp.example/1', '_blank');
+    expect(notice()).toBeNull();
+  });
+
+  it('several jobs: the notice has the newest, and opens the Files panel for the rest', async () => {
+    show();
+    await signIn();
+    const vm = printerOf(fakeIronRdp.connections[0]).vm!;
+    print(vm, 1);
+    print(vm, 2);
+    fireEvent.click(within(notice()!).getByRole('button', { name: '1 more in Files' }));
+    const panel = await screen.findByRole('presentation');
+    expect(within(panel).getAllByRole('listitem', { name: /^win print/ })).toHaveLength(2);
+    expect(notice()).toBeNull();
+    // A job that arrives while the panel is open is seen there.
+    print(vm, 3);
+    expect(within(panel).getAllByRole('listitem', { name: /^win print/ })).toHaveLength(3);
+    fireEvent.keyDown(panel, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('presentation')).toBeNull());
+    expect(notice()).toBeNull();
+  });
+
+  it('a job that did not arrive: the notice says why, until it is closed', async () => {
+    show();
+    await signIn();
+    const vm = printerOf(fakeIronRdp.connections[0]).vm!;
+    print(vm, 1, [PDF], false);
+    act(() => vm.onJobError?.(1));
+    expect(notice()!.textContent).toContain('Larger than 128 MiB, the limit per print job');
+    fireEvent.click(within(notice()!).getByRole('button', { name: 'Close' }));
+    expect(notice()).toBeNull();
+  });
+
+  it('a tab the browser did not open: the notice stays, and says to save', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    show();
+    await signIn();
+    print(printerOf(fakeIronRdp.connections[0]).vm!, 1);
+    fireEvent.click(within(notice()!).getByRole('button', { name: /^Open/ }));
+    expect(notice()!.textContent).toContain('The browser did not open a tab: use Save');
+  });
+
+  it('with the mouse captured, the notice says how to reach it', () => {
+    const job: PrintEvent[] = [
+      { type: 'started', at: 0, vm: 'win' },
+      { type: 'printed', id: 1, file: new Blob([PDF]), format: 'pdf' },
+    ];
+    const props = { notice: printNotice(job.reduce(printReducer, PRINT_START)), onAction: vi.fn(), onFiles: vi.fn(), onClose: vi.fn() };
+    const { rerender } = render(<PrintNotice {...props} captured={false} />);
+    const release = 'Right Ctrl + Right Alt releases the mouse';
+    expect(screen.queryByText(release)).toBeNull();
+    rerender(<PrintNotice {...props} captured />);
+    expect(screen.getByText(release)).toBeTruthy();
   });
 
   it('a job over the limit is reported in the panel', async () => {

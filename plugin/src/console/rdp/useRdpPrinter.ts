@@ -9,12 +9,8 @@
 import React from 'react';
 import { handleSink, pickSaveFile, readBlob, saveBlob, savePickerSupported } from '../../api/localfs';
 import { PRINTER_EXTENSIONS } from './client';
-import { PRINT_START, PrintEvent, printFileName, PrintJob, PrintJobStreamCallbacks, printReducer, printRows, printSpooler, PrintState, Spooler } from './printJobs';
+import { PRINT_START, PrintEvent, printFileName, PrintJob, PrintJobStreamCallbacks, PrintNotice, printNotice, printReducer, printRows, printSpooler, PrintState, Spooler } from './printJobs';
 import type { TransferRow } from './transferRows';
-
-/** How long a note stays in the status readout. */
-const NOTE_MS = 5000;
-
 
 /** Why this build of IronRDP's client cannot have the printer, or null when it can. */
 export function printerUnavailable(backend: Record<string, unknown>): string | null {
@@ -25,8 +21,8 @@ export interface RdpPrinter {
   state: PrintState;
   /** The Files panel's rows. */
   rows: TransferRow[];
-  /** For the status readout: a job arrived, or did not. */
-  note: string | null;
+  /** The notice on the screen: a job arrived, or did not, or is on its way. */
+  notice: PrintNotice | null;
   /** A connection opens with the printer on: IronRDP's callbacks for its jobs. */
   session(): PrintJobStreamCallbacks;
   /** The connection ended: the jobs still printing are lost. */
@@ -42,24 +38,10 @@ export function useRdpPrinter({ vmName }: { vmName: string }): RdpPrinter {
   const [state, setState] = React.useState<PrintState>(PRINT_START);
   const stateRef = React.useRef(state);
 
-  const [note, setNote] = React.useState<string | null>(null);
-  const noteTimer = React.useRef(0);
-  const flash = React.useCallback((text: string) => {
-    window.clearTimeout(noteTimer.current);
-    setNote(text);
-    noteTimer.current = window.setTimeout(() => setNote(null), NOTE_MS);
+  const dispatch = React.useCallback((e: PrintEvent) => {
+    stateRef.current = printReducer(stateRef.current, e);
+    setState(stateRef.current);
   }, []);
-  React.useEffect(() => () => window.clearTimeout(noteTimer.current), []);
-
-  const dispatch = React.useCallback(
-    (e: PrintEvent) => {
-      stateRef.current = printReducer(stateRef.current, e);
-      setState(stateRef.current);
-      if (e.type === 'printed') flash(e.format === 'pdf' ? 'Printed: open Files for the PDF' : 'Printed: open Files to save it');
-      else if (e.type === 'failed') flash('A print job did not arrive: see Files');
-    },
-    [flash]
-  );
 
   const vmRef = React.useRef(vmName);
   vmRef.current = vmName;
@@ -91,8 +73,12 @@ export function useRdpPrinter({ vmName }: { vmName: string }): RdpPrinter {
       urls.current.set(j.id, url);
     }
     const tab = window.open(url, '_blank');
-    if (tab) tab.opener = null;
-    else flash('The browser did not open a tab: use Save');
+    if (!tab) {
+      dispatch({ type: 'trouble', id: j.id, trouble: 'no-tab' });
+      return;
+    }
+    tab.opener = null;
+    dispatch({ type: 'opened', id: j.id });
   };
 
   /** Into a file the user picks where the browser lets Hangar write (Chrome, Edge), else the browser's downloads. */
@@ -108,7 +94,7 @@ export function useRdpPrinter({ vmName }: { vmName: string }): RdpPrinter {
         await sink.close();
         dispatch({ type: 'saved', id: j.id, where: 'file' });
       } catch {
-        flash(`${name} was not saved`);
+        dispatch({ type: 'trouble', id: j.id, trouble: 'not-saved' });
       }
       return;
     }
@@ -117,11 +103,12 @@ export function useRdpPrinter({ vmName }: { vmName: string }): RdpPrinter {
   };
 
   const rows = React.useMemo(() => printRows(state), [state]);
+  const notice = React.useMemo(() => printNotice(state), [state]);
 
   return {
     state,
     rows,
-    note,
+    notice,
     session() {
       spooler.current?.end();
       spooler.current = printSpooler({ vmName: vmRef.current, state: () => stateRef.current, dispatch, now: Date.now });
