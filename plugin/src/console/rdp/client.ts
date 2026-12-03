@@ -35,6 +35,8 @@ export interface ConnectOptions {
    * the options negotiated at connection time are read here.
    */
   settings: RdpConsoleSettings;
+  /** The console's sound player (soundPlayer.ts), IronRDP's audio callback; none where the browser plays no sound. */
+  audio?: (message: unknown) => void;
 }
 
 /** The parts of IronRDP's ConfigBuilder the console uses. */
@@ -52,7 +54,8 @@ interface ConfigBuilder {
 
 type Extensions = Partial<
   Record<'gfxH264' | 'displayControl', (enable: boolean) => unknown> &
-    Record<'desktopScaleFactor', (percent: number) => unknown>
+    Record<'desktopScaleFactor', (percent: number) => unknown> &
+    Record<'audioPlayback', (callback: (message: unknown) => void) => unknown>
 >;
 
 /**
@@ -62,8 +65,9 @@ type Extensions = Partial<
  * is on. IronRDP offers H.264 only where the browser decodes it, and the
  * graphics pipeline's other codecs otherwise. Display Control is always
  * asked for: automatic resolution can be turned on during the session.
- * The one place where the settings negotiated at connection time reach
- * IronRDP.
+ * With the sound setting on, the guest's sound (uncompressed PCM) goes to
+ * the console's player. The one place where the settings negotiated at
+ * connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -78,6 +82,10 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
   if (typeof backend.displayControl === 'function') b = b.withExtension(backend.displayControl(true));
   if (o.scale !== undefined && typeof backend.desktopScaleFactor === 'function') {
     b = b.withExtension(backend.desktopScaleFactor(o.scale));
+  }
+  // Without it IronRDP asks the guest for no sound at all (RDPSND off).
+  if (o.settings.audio && o.audio && typeof backend.audioPlayback === 'function') {
+    b = b.withExtension(backend.audioPlayback(o.audio));
   }
   return b.build();
 }
