@@ -2,6 +2,8 @@
  * The console's Clipboard panel: what the VM copied last (with a button that
  * puts it on this computer's clipboard), a field to send text to the VM's
  * clipboard, and typing as the fallback for VMs without clipboard sharing.
+ * The graphical console (VNC) shares text; the remote desktop (RDP) shares
+ * pictures too.
  */
 
 import { Icon } from '@iconify/react';
@@ -14,6 +16,7 @@ import React from 'react';
 import type { ClipboardMode } from '../model/clipboard';
 import { Led } from '../ui/Led';
 import { useTokens } from '../ui/useTokens';
+import { pngSize } from './rdp/clipboard';
 
 /** Puts text on this computer's clipboard. On plain http only within a click or key press (a user gesture). */
 export async function writeHostClipboard(text: string): Promise<boolean> {
@@ -28,10 +31,14 @@ export async function writeHostClipboard(text: string): Promise<boolean> {
   return copyWithCommand(text);
 }
 
-/** document.execCommand('copy') with a one-shot copy handler: no selection or focus change needed. */
-export function copyWithCommand(text: string): boolean {
+/**
+ * document.execCommand('copy') with a one-shot copy handler: no selection or
+ * focus change needed. Text, and formatted text when given (HTML).
+ */
+export function copyWithCommand(text: string, html?: string): boolean {
   const onCopy = (e: ClipboardEvent) => {
     e.clipboardData?.setData('text/plain', text);
+    if (html) e.clipboardData?.setData('text/html', html);
     e.preventDefault();
   };
   document.addEventListener('copy', onCopy, true);
@@ -44,7 +51,15 @@ export function copyWithCommand(text: string): boolean {
   }
 }
 
-const MODE_TEXT: Record<ClipboardMode, { tone: 'on' | 'standby' | 'off'; title: string; help: string }> = {
+/** What the panel says about the clipboard: a lamp, a title, a line of help; shared when the VM's clipboard is reachable. */
+export interface TrayStatus {
+  tone: 'on' | 'standby' | 'off';
+  title: string;
+  help: string;
+  shared: boolean;
+}
+
+const MODE_TEXT: Record<ClipboardMode, Omit<TrayStatus, 'shared'>> = {
   shared: {
     tone: 'on',
     title: 'Clipboard shared with the VM',
@@ -67,34 +82,80 @@ const MODE_TEXT: Record<ClipboardMode, { tone: 'on' | 'standby' | 'off'; title: 
   },
 };
 
+/** The graphical console's clipboard (the VM's clipboard port, see model/clipboard.ts). */
+export function vncTrayStatus(mode: ClipboardMode): TrayStatus {
+  return { ...MODE_TEXT[mode], shared: mode === 'shared' || mode === 'off-pending' };
+}
+
+/** A picture the VM copied, for the panel. */
+export interface TrayPicture {
+  /** An object URL of the PNG. */
+  url: string;
+  /** "Picture, 1920×1080". */
+  label: string;
+  /** The file name Save picture suggests. */
+  fileName: string;
+}
+
 export function ClipboardTray({
   anchorEl,
   onClose,
-  mode,
+  status,
   vmText,
   vmTextAt,
+  vmPicture = null,
   canType,
   onSend,
   onType,
+  onCopy,
+  pictureFromPaste,
 }: {
   anchorEl: HTMLElement | null;
   onClose: () => void;
-  mode: ClipboardMode;
+  status: TrayStatus;
   vmText: string | null;
   vmTextAt: number | null;
+  vmPicture?: TrayPicture | null;
   canType: boolean;
-  onSend: (text: string) => void;
-  onType: (text: string) => void;
+  /** Sends the field's text (and a picture pasted into it, with sendPictures) to the VM's clipboard. */
+  onSend: (text: string, png?: Uint8Array) => void;
+  /** Types the text as key presses; without it the panel does not offer typing. */
+  onType?: (text: string) => void;
+  /** Puts what the VM copied on this computer's clipboard, within the click; the default copies vmText. */
+  onCopy?: () => boolean | Promise<boolean>;
+  /** Reads a picture pasted into the field, which then goes to the VM too; without it the field takes text only. */
+  pictureFromPaste?: (data: DataTransfer) => Promise<Uint8Array | null>;
 }) {
   const t = useTokens();
   const [draft, setDraft] = React.useState('');
+  const [draftPicture, setDraftPicture] = React.useState<{ png: Uint8Array; label: string } | null>(null);
   const [copied, setCopied] = React.useState<'ok' | 'failed' | null>(null);
-  const shared = mode === 'shared' || mode === 'off-pending';
-  const m = MODE_TEXT[mode];
+  const shared = status.shared;
+  const m = status;
+  const hasVm = !!vmText || !!vmPicture;
+  const canSend = !!draft || !!draftPicture;
 
   React.useEffect(() => {
     if (!anchorEl) setCopied(null);
   }, [anchorEl]);
+
+  const copy = async () => {
+    const ok = onCopy ? await onCopy() : !!vmText && copyWithCommand(vmText);
+    setCopied(ok ? 'ok' : 'failed');
+  };
+
+  // A picture pasted into the field (a screenshot): kept beside the text.
+  const onPaste = (e: React.ClipboardEvent) => {
+    if (!pictureFromPaste || !e.clipboardData) return;
+    pictureFromPaste(e.clipboardData).then(
+      png => {
+        if (!png) return;
+        const size = pngSize(png);
+        setDraftPicture({ png, label: size ? `Picture, ${size.width}×${size.height}` : 'Picture' });
+      },
+      () => undefined
+    );
+  };
 
   // Ctrl+V into the field works on plain http too (a paste event, not the Clipboard API).
   return (
@@ -124,82 +185,133 @@ export function ClipboardTray({
               </Box>
             )}
           </Box>
-          <TextField
-            fullWidth
-            multiline
-            minRows={2}
-            maxRows={6}
-            size="small"
-            value={vmText ?? ''}
-            placeholder="Nothing yet: copy something in the VM"
-            InputProps={{ readOnly: true, sx: { fontFamily: t.font.mono, fontSize: 12.5 } }}
-            inputProps={{ 'aria-label': 'Text copied in the VM' }}
-          />
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.75 }}>
+          {(vmText !== null || !vmPicture) && (
+            <TextField
+              fullWidth
+              multiline
+              minRows={2}
+              maxRows={6}
+              size="small"
+              value={vmText ?? ''}
+              placeholder="Nothing yet: copy something in the VM"
+              InputProps={{ readOnly: true, sx: { fontFamily: t.font.mono, fontSize: 12.5 } }}
+              inputProps={{ 'aria-label': 'Text copied in the VM' }}
+            />
+          )}
+          {vmPicture && (
+            <Box sx={{ mt: vmText !== null ? 0.75 : 0 }}>
+              <Box
+                component="img"
+                src={vmPicture.url}
+                alt="Picture copied in the VM"
+                sx={{
+                  display: 'block',
+                  maxWidth: '100%',
+                  maxHeight: 160,
+                  border: `1px solid ${t.rule}`,
+                  borderRadius: `${t.radius.small}px`,
+                  background: t.sunken,
+                }}
+              />
+              <Box sx={{ fontSize: 12, color: t.muted, mt: 0.5 }}>{vmPicture.label}</Box>
+            </Box>
+          )}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.75, flexWrap: 'wrap' }}>
             <Button
               size="small"
               variant="outlined"
-              disabled={!vmText}
+              disabled={!hasVm}
               startIcon={<Icon icon="mdi:content-copy" width={16} />}
               sx={{ textTransform: 'none' }}
-              onClick={() => setCopied(vmText && copyWithCommand(vmText) ? 'ok' : 'failed')}
+              onClick={copy}
             >
               Copy to this computer
             </Button>
+            {vmPicture && (
+              <Button
+                size="small"
+                variant="outlined"
+                href={vmPicture.url}
+                download={vmPicture.fileName}
+                startIcon={<Icon icon="mdi:download" width={16} />}
+                sx={{ textTransform: 'none' }}
+              >
+                Save picture
+              </Button>
+            )}
             {copied && (
               <Box sx={{ fontSize: 12.5, color: copied === 'ok' ? t.muted : '#E5484D' }}>
-                {copied === 'ok' ? 'Copied' : 'The browser refused: select the text and press Ctrl+C'}
+                {copied === 'ok'
+                  ? 'Copied'
+                  : vmText
+                  ? 'The browser refused: select the text and press Ctrl+C'
+                  : 'The browser refused: Save picture keeps it'}
               </Box>
             )}
           </Box>
         </Box>
       )}
 
-      <Box>
-        <Box sx={{ fontSize: 13, fontWeight: 600, mb: 0.5 }}>{shared ? 'Send to the VM' : 'Type into the VM'}</Box>
-        <TextField
-          fullWidth
-          multiline
-          minRows={2}
-          maxRows={6}
-          size="small"
-          value={draft}
-          onChange={e => setDraft(e.target.value)}
-          placeholder="Paste text here"
-          InputProps={{ sx: { fontFamily: t.font.mono, fontSize: 12.5 } }}
-          inputProps={{ 'aria-label': shared ? 'Text for the VM clipboard' : 'Text to type into the VM' }}
-        />
-        <Box sx={{ display: 'flex', gap: 1, mt: 0.75, flexWrap: 'wrap' }}>
-          {shared && (
-            <Button
-              size="small"
-              variant="contained"
-              disableElevation
-              disabled={!draft || !canType}
-              sx={{ textTransform: 'none' }}
-              onClick={() => {
-                onSend(draft);
-                onClose();
-              }}
-            >
-              Put on the VM&apos;s clipboard
-            </Button>
-          )}
-          <Button
+      {(shared || onType) && (
+        <Box>
+          <Box sx={{ fontSize: 13, fontWeight: 600, mb: 0.5 }}>{shared ? 'Send to the VM' : 'Type into the VM'}</Box>
+          <TextField
+            fullWidth
+            multiline
+            minRows={2}
+            maxRows={6}
             size="small"
-            variant={shared ? 'outlined' : 'contained'}
-            disableElevation
-            disabled={!draft || !canType}
-            sx={{ textTransform: 'none' }}
-            onClick={() => {
-              onType(draft);
-              onClose();
-            }}
-          >
-            Type it
-          </Button>
+            value={draft}
+            onChange={e => setDraft(e.target.value)}
+            onPaste={onPaste}
+            placeholder={pictureFromPaste && shared ? 'Paste text or a picture here' : 'Paste text here'}
+            InputProps={{ sx: { fontFamily: t.font.mono, fontSize: 12.5 } }}
+            inputProps={{ 'aria-label': shared ? 'Text for the VM clipboard' : 'Text to type into the VM' }}
+          />
+          {draftPicture && shared && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.5, fontSize: 12.5, color: t.muted }}>
+              <Icon icon="mdi:image-outline" width={16} />
+              {draftPicture.label}
+              <Button size="small" sx={{ textTransform: 'none', minWidth: 0 }} onClick={() => setDraftPicture(null)}>
+                Remove
+              </Button>
+            </Box>
+          )}
+          <Box sx={{ display: 'flex', gap: 1, mt: 0.75, flexWrap: 'wrap' }}>
+            {shared && (
+              <Button
+                size="small"
+                variant="contained"
+                disableElevation
+                disabled={!canSend || !canType}
+                sx={{ textTransform: 'none' }}
+                onClick={() => {
+                  onSend(draft, draftPicture?.png);
+                  setDraftPicture(null);
+                  onClose();
+                }}
+              >
+                Put on the VM&apos;s clipboard
+              </Button>
+            )}
+            {onType && (
+              <Button
+                size="small"
+                variant={shared ? 'outlined' : 'contained'}
+                disableElevation
+                disabled={!draft || !canType}
+                sx={{ textTransform: 'none' }}
+                onClick={() => {
+                  onType(draft);
+                  onClose();
+                }}
+              >
+                Type it
+              </Button>
+            )}
+          </Box>
         </Box>
-      </Box>
+      )}
     </Popover>
   );
 }
