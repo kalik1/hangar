@@ -85,8 +85,12 @@ function fakeUserInteraction() {
     resize: (...args: unknown[]) => void resizes.push(args),
     ctrlAltDel: () => undefined,
     shutdown: () => endSession?.(),
+    invokeExtension: (e: { graphicsCodecs?: boolean }) => (e?.graphicsCodecs ? graphics : undefined),
   };
 }
+
+/** What the running session reports of its graphics (Hangar's IronRDP patch 0007); null before the VM confirms. */
+let graphics: unknown = null;
 
 if (!customElements.get('iron-remote-desktop')) {
   customElements.define(
@@ -100,7 +104,7 @@ if (!customElements.get('iron-remote-desktop')) {
 }
 
 const ironrdp: IronRdp = {
-  backend: { init: async () => undefined, Backend: {}, gfxH264: (on: boolean) => ({ gfxH264: on }) },
+  backend: { init: async () => undefined, Backend: {}, gfxH264: (on: boolean) => ({ gfxH264: on }), graphicsCodecs: () => ({ graphicsCodecs: true }) },
 };
 
 const KEY = settingsKey('main', 'vms', 'win');
@@ -133,6 +137,7 @@ beforeEach(() => {
   connections = [];
   resizes = [];
   endSession = null;
+  graphics = null;
   watch.vmi = windowsVmi();
   watch.vmi.metadata.name = 'win';
   vmWith();
@@ -207,8 +212,11 @@ describe('Diagnostics', () => {
     await signIn();
     await waitFor(() => expect(panel.textContent).toContain('10.244.1.7:3389, hybrid_ex, NLA'));
     expect(panel.textContent).toContain('/namespaces/vms/virtualmachineinstances/win/rdp');
-    // jsdom has no WebCodecs.
-    expect(panel.textContent).toContain("RDP's other codecs: this browser does not decode H.264");
+    expect(panel.textContent).toContain('Not confirmed yet');
+    // The VM confirms the graphics pipeline and draws with planar; jsdom has no WebCodecs.
+    graphics = { version: '10.7', avc420: true, avc444: true, updates: { planar: 40 } };
+    await waitFor(() => expect(panel.textContent).toContain('Version 10.7, H.264 allowed; updates: Planar 40'), { timeout: 2500 });
+    expect(panel.textContent).toContain("RDP's other codecs (Planar): this browser does not decode H.264");
     expect(panel.textContent).toContain('H.264 video on');
     expect(panel.textContent).toContain('IronRDP 13a0ffaf904e');
     expect(screen.getByRole('log', { name: 'Diagnostics log' }).textContent).toContain('The session opened');

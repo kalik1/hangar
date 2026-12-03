@@ -199,8 +199,10 @@ history keeps growing, the tasks keep being followed.
   - Remote desktop Diagnostics (`console/rdp/DiagnosticsPanel.tsx`): off by
     default, one switch for the browser (`hangar.console.rdp-diagnostics`).
     On, a panel under the screen shows the session (state, how long,
-    desktop size, the settings it opened with), the picture's codec, the
-    video's pictures per second and bit rate, the websocket's throughput
+    desktop size, the settings it opened with), the graphics the VM
+    confirmed (the graphics pipeline's version, whether it allows H.264,
+    the updates by codec), the picture's codec, the video's pictures per
+    second and bit rate, the websocket's throughput
     each way, the VM's address and RDP security (`rdpprobe`), the path
     through Headlamp, the IronRDP build and log level, and a log (the
     session's steps and IronRDP's lines), with "Copy report". Off, the
@@ -1046,12 +1048,19 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   carrying a patch for the reason. Print jobs live in the console's
   memory (a Blob per job), not in the origin's storage: a job is at most
   128 MiB and goes away with its row or the console.
-- Diagnostics reads the picture's codec from outside IronRDP, which does
-  not report the codec the VM chose: it watches the browser's WebCodecs
-  `VideoDecoder` (a decoder IronRDP configures means the VM sends H.264
-  4:2:0) and IronRDP's log lines in the browser's console, both through
-  one shared, pass-through patch of the page's global while the panel is
-  shown (`console/rdp/taps.ts`), rather than another IronRDP patch.
+- Diagnostics reads the negotiated graphics from the session: IronRDP
+  does not report them, so Hangar's IronRDP patch graphics-codecs (0007)
+  records the capability set the VM confirms for the graphics pipeline
+  (MS-RDPEGFX) and counts the updates by codec (H.264 4:2:0 and 4:4:4,
+  ClearCodec, Planar, RemoteFX, RemoteFX Progressive, Alpha), and the
+  `graphics_codecs` session extension hands them to the page
+  (`RemoteDesktop.graphicsCodecs`). H.264 4:4:4 updates, which the
+  browser's decoder cannot draw, are named with the guest policy behind
+  them. The H.264 decoder's profile and size, the video's rate and
+  IronRDP's log lines still come from outside IronRDP: the browser's
+  WebCodecs `VideoDecoder` and console, both through one shared,
+  pass-through patch of the page's global while the panel is shown
+  (`console/rdp/taps.ts`).
   IronRDP's log level is set once per page by its first load, so the page
   loads it at INFO (not WARN) while Diagnostics is on; DEBUG would log
   every screen update.
@@ -1189,9 +1198,9 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   and fairness for its whole life, in the level `hangar-remote-desktop`:
   66 seats on each kube-apiserver at its default settings, past which a
   new session waits 15 s and is refused. On Headlamp desktop IronRDP may
-  not load. Diagnostics tells H.264 from RDP's other codecs, not which of
-  those; turned on during a session, it does not know the decoder opened
-  before; IronRDP's own lines start from the next page load.
+  not load. Diagnostics turned on during a session does not know the H.264
+  decoder's profile opened before (the codecs it does know); IronRDP's
+  own lines start from the next page load.
 - Remote desktop shared folder: Chrome and Edge on https only. Explorer
   in the VM does not see changes made on this computer until F5 (IronRDP
   never completes change notifications). A file the VM writes reaches the

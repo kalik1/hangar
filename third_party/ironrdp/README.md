@@ -22,6 +22,7 @@ behind master (H.264 through WebCodecs, drive redirection).
 | `0004` | Web client: the server's input flags (Input Capability Set, again at each reactivation) reach JavaScript through the `server_input_flags` session extension (`serverInputFlags()`, `INPUT_FLAG_MOUSE_RELATIVE`), and a relative event the flags leave out is dropped (`relative_mouse_event` returns `false`): Windows 10 ends the session on one. `crates/ironrdp-web/src/server_input_flags.rs` with its session tests |
 | `0005` | Sound: the web client's audio backend advertises `TSSNDCAPS_VOLUME`, so the server sends its volume (MS-RDPEA 2.2.4.1) and the page gets the `volume` messages it applies (`crates/ironrdp-web/src/audio.rs`, with a test) |
 | `0006` | File transfer: `RdpFileTransferProvider.cancelDownload(transferId)` and `cancelUpload()` in `web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.ts` (with tests in its `.test.ts`), for the console's Cancel; a chunk being written when a download is cancelled is dropped |
+| `0007` | Web client: the graphics pipeline's confirmed capability set (version, whether it allows AVC420 and AVC444) and the updates of each codec reach JavaScript through the `graphics_codecs` session extension (`graphicsCodecs()` in `iron-remote-desktop-rdp`), for the console's Diagnostics. A handler recording them replaces the web client's no-op graphics pipeline handler; `crates/ironrdp-web/src/graphics_codecs.rs` with its tests, hooks in `session.rs` |
 
 ## Build
 

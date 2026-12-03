@@ -16,6 +16,7 @@ import type { RdpConsoleSettings } from '../../model/rdpOptions';
 import type { IronRdp, IronRdpBackend } from '../ironrdp';
 import type { DesktopTarget } from './autoResolution';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
+import type { GraphicsCodecs } from './diagnostics';
 import type { FileTransferProvider, IronStorage } from './fileProvider';
 import type { PointerGeometry } from './pointer';
 import { PRINTER_DRIVER, PRINTER_NAME, PrintJobStreamCallbacks } from './printJobs';
@@ -105,7 +106,7 @@ type Extensions = Partial<
     Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown> &
     Record<'relativeMouseMove', (dx: number, dy: number) => unknown> &
     Record<'relativeMouseButton', (button: number, pressed: boolean) => unknown> &
-    Record<'serverInputFlags', () => unknown> & {
+    Record<'serverInputFlags' | 'graphicsCodecs', () => unknown> & {
       clientName: (name: string) => unknown;
       drives: (list: { deviceId: number; name: string }[]) => unknown;
       driveRequestCallback: (cb: (req: DriveRequest) => void) => unknown;
@@ -242,6 +243,12 @@ export interface RemoteDesktop {
   moveMouseBy(dx: number, dy: number): boolean;
   /** Presses or releases a button (MouseEvent.button) as a relative event: whether it went out. */
   relativeButton(button: number, pressed: boolean): boolean;
+  /**
+   * The graphics the guest confirmed for the running session and the
+   * codecs it sent since (Hangar's IronRDP patch graphics-codecs); null
+   * before the guest confirms them, without a session or the patch.
+   */
+  graphicsCodecs(): GraphicsCodecs | null;
   /** Answers a request of the shared folder's drive; false when IronRDP did not take it. */
   driveReply(reply: DriveReply): boolean;
 }
@@ -362,7 +369,7 @@ function remoteDesktop(
   const canvas = () => el.shadowRoot?.querySelector('canvas') ?? null;
   const ext = backend as Extensions;
   // A session extension's answer; undefined without the extension (an older build) or the session.
-  const ask = <K extends 'serverInputFlags' | 'relativeMouseMove' | 'relativeMouseButton'>(
+  const ask = <K extends 'serverInputFlags' | 'graphicsCodecs' | 'relativeMouseMove' | 'relativeMouseButton'>(
     name: K,
     ...args: Parameters<NonNullable<Extensions[K]>>
   ): unknown => {
@@ -466,6 +473,10 @@ function remoteDesktop(
     serverInputFlags() {
       const flags = ask('serverInputFlags');
       return typeof flags === 'number' ? flags : null;
+    },
+    graphicsCodecs() {
+      const g = ask('graphicsCodecs') as GraphicsCodecs | null | undefined;
+      return g && typeof g === 'object' && typeof g.version === 'string' ? g : null;
     },
     moveMouseBy: (dx, dy) => ask('relativeMouseMove', dx, dy) === true,
     relativeButton: (button, pressed) => ask('relativeMouseButton', button, pressed) === true,

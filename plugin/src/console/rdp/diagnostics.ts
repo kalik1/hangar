@@ -1,7 +1,8 @@
 /*
  * What the remote desktop's Diagnostics panel computes (DiagnosticsPanel.tsx,
- * useRdpDiagnostics.ts): throughput from running totals, the picture's codec
- * in words, IronRDP's own log lines picked out of the browser's console.
+ * useRdpDiagnostics.ts): throughput from running totals, the graphics the
+ * VM confirmed and the picture's codec in words, IronRDP's own log lines
+ * picked out of the browser's console.
  */
 
 /** Running totals at a moment: the websocket's bytes, H.264 pictures and their bytes. */
@@ -82,10 +83,47 @@ export interface DecoderInfo {
   height?: number;
 }
 
+/** The graphics pipeline's codecs, as IronRDP names them in its report. */
+export type GraphicsCodec = 'avc420' | 'avc444' | 'clearCodec' | 'planar' | 'remoteFx' | 'progressive' | 'alpha';
+
 /**
- * The picture's codec in words. IronRDP does not tell which codec the VM
- * chose; Hangar sees whether it opened an H.264 decoder in the browser
- * (the VM sends AVC 4:2:0), and otherwise says why it may not have.
+ * The graphics the VM confirmed when the session opened and the codecs it
+ * sent since (RemoteDesktop.graphicsCodecs, Hangar's IronRDP patch
+ * graphics-codecs): the graphics pipeline's version (MS-RDPEGFX), whether
+ * it lets the VM send H.264, and the updates by codec.
+ */
+export interface GraphicsCodecs {
+  version: string;
+  avc420: boolean;
+  avc444: boolean;
+  updates: Partial<Record<GraphicsCodec, number>>;
+}
+
+/** The codecs in words, in the order the panel lists them. */
+const CODEC_NAMES: Record<GraphicsCodec, string> = {
+  avc420: 'H.264 4:2:0',
+  avc444: 'H.264 4:4:4',
+  clearCodec: 'ClearCodec',
+  planar: 'Planar',
+  remoteFx: 'RemoteFX',
+  progressive: 'RemoteFX Progressive',
+  alpha: 'Alpha',
+};
+const CODECS = Object.keys(CODEC_NAMES) as GraphicsCodec[];
+
+const used = (g: GraphicsCodecs | null | undefined, codecs: GraphicsCodec[]) => codecs.filter(c => (g?.updates[c] ?? 0) > 0);
+
+/** The graphics the VM confirmed, in words; not known before it confirms them. */
+export function graphicsText(g: GraphicsCodecs | null): string {
+  if (!g) return 'Not confirmed yet';
+  const counts = used(g, CODECS).map(c => `${CODEC_NAMES[c]} ${g.updates[c]}`);
+  return `Version ${g.version}, ${g.avc420 ? 'H.264 allowed' : 'without H.264'}; ${counts.length ? `updates: ${counts.join(', ')}` : 'no update yet'}`;
+}
+
+/**
+ * The picture's codec in words: from the updates the VM sent (`graphics`),
+ * with the H.264 decoder IronRDP opened in the browser; without H.264,
+ * why not.
  */
 export function pictureCodec(
   s: {
@@ -94,16 +132,26 @@ export function pictureCodec(
     /** Whether this browser decodes Constrained Baseline H.264 with WebCodecs. */
     browser: 'yes' | 'no' | 'unknown';
     decoder?: DecoderInfo;
+    graphics?: GraphicsCodecs | null;
   } | null
 ): string {
   if (!s) return 'No session';
-  if (s.decoder) {
-    const size = s.decoder.width && s.decoder.height ? `, ${s.decoder.width}×${s.decoder.height}` : '';
-    return `H.264 (AVC 4:2:0, ${s.decoder.codec})${size}, decoded by the browser`;
+  const g = s.graphics;
+  const others = used(g, CODECS.filter(c => c !== 'avc420' && c !== 'avc444')).map(c => CODEC_NAMES[c]);
+  const also = others.length ? `; also ${others.join(', ')}` : '';
+  if ((g?.updates.avc444 ?? 0) > 0) {
+    return `H.264 4:4:4 (AVC444), which this browser cannot draw: the VM has the policy “Prioritize H.264/AVC 444 graphics mode for Remote Desktop connections” on${also}`;
   }
-  if (!s.h264) return "RDP's other codecs: H.264 is off in the settings";
-  if (s.browser === 'no') return "RDP's other codecs: this browser does not decode H.264";
-  return "RDP's other codecs so far: the VM has sent no H.264 picture";
+  if ((g?.updates.avc420 ?? 0) > 0 || s.decoder) {
+    const d = s.decoder;
+    const size = d?.width && d.height ? `, ${d.width}×${d.height}` : '';
+    return `H.264 (AVC 4:2:0${d ? `, ${d.codec}` : ''})${size}, decoded by the browser${also}`;
+  }
+  const other = others.length ? `RDP's other codecs (${others.join(', ')})` : "RDP's other codecs";
+  if (!s.h264) return `${other}: H.264 is off in the settings`;
+  if (s.browser === 'no') return `${other}: this browser does not decode H.264`;
+  if (g && !g.avc420) return `${other}: the VM did not allow H.264`;
+  return `${other} so far: the VM has sent no H.264 picture`;
 }
 
 /**

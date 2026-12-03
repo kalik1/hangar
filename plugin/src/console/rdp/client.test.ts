@@ -292,6 +292,8 @@ const ironrdp: IronRdp = {
     relativeMouseMove: (dx: number, dy: number) => ({ ext: 'relative_mouse_event', dx, dy }),
     relativeMouseButton: (button: number, pressed: boolean) => ({ ext: 'relative_mouse_event', button, pressed }),
     serverInputFlags: () => ({ ext: 'server_input_flags' }),
+    // Patch 0007 (graphics-codecs).
+    graphicsCodecs: () => ({ ext: 'graphics_codecs' }),
   },
 };
 /** Mutation observers report after the current task's microtasks. */
@@ -453,6 +455,27 @@ describe("the remote desktop's relative mouse (Hangar's IronRDP patches 0003 and
       throw new Error('session closed');
     };
     expect(desktop.relativeButton(0, false)).toBe(false);
+  });
+});
+
+describe("the graphics the guest confirmed (Hangar's IronRDP patch 0007, graphics-codecs)", () => {
+  it('reads the confirmed set and the updates by codec from the running session', async () => {
+    const { desktop } = await connected();
+    const report = { version: '10.7', avc420: true, avc444: true, updates: { avc420: 5 } };
+    extensionAnswer = ext => (ext.ext === 'graphics_codecs' ? report : undefined);
+    expect(desktop.graphicsCodecs()).toEqual(report);
+  });
+
+  it('knows none before the guest confirms a set, without a session or without the patch', async () => {
+    const { desktop } = await connected();
+    extensionAnswer = () => null;
+    expect(desktop.graphicsCodecs()).toBeNull();
+    extensionAnswer = () => undefined;
+    expect(desktop.graphicsCodecs()).toBeNull();
+    extensionAnswer = () => {
+      throw new Error('unknown extension: graphics_codecs');
+    };
+    expect(desktop.graphicsCodecs()).toBeNull();
   });
 });
 
