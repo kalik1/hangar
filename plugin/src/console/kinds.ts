@@ -112,6 +112,13 @@ export interface ConsoleKind {
   check?: KindCheck;
   /** Whether the VM's Actions menu offers the kind; always, when absent. */
   offered?: (vm: Obj, vmi: Obj | null) => boolean;
+  /**
+   * Whether the cluster serves the kind at all (the remote desktop: the
+   * guest bridge, in a version with it). False leaves it out of the
+   * console type switch, the VM's Actions menu and the console routes
+   * (useServedKinds); null (cannot tell) and absent keep it.
+   */
+  served?: () => Promise<boolean | null>;
 }
 
 const KUBEVIRT_CONSOLE = { group: 'subresources.kubevirt.io', resource: 'virtualmachineinstances' } as const;
@@ -188,6 +195,8 @@ export const CONSOLE_KINDS = [
       run: vm => import('./rdp/probe').then(m => m.readRdpProbe(vm.metadata.namespace as string, vm.metadata.name)),
     },
     offered: rdpOffered,
+    // Loaded on use, like the check: without the guest bridge, the remote desktop is not offered at all.
+    served: () => import('./rdp/probe').then(m => m.rdpServed()),
   },
 ] as const satisfies readonly ConsoleKind[];
 

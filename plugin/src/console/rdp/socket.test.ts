@@ -208,6 +208,16 @@ describe("the remote desktop's own websocket, as IronRDP opens it", () => {
     expect(socket.closedWith).toBeUndefined();
   });
 
+  it('leaves a WebSocket another script installed after it in place when it stops', () => {
+    const scope = { WebSocket: LiveSocket as unknown };
+    const watch = watchSocket(URL, {}, scope);
+    // Another script (a page extension, a test tool) wraps the page's WebSocket meanwhile.
+    const theirs = function TheirSocket() {} as unknown;
+    scope.WebSocket = theirs;
+    watch.close();
+    expect(scope.WebSocket).toBe(theirs);
+  });
+
   it('counts the bytes each way, for Diagnostics', () => {
     const scope = { WebSocket: LiveSocket as unknown };
     const watch = watchSocket(URL, {}, scope);

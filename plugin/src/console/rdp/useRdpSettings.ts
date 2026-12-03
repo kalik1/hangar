@@ -26,7 +26,7 @@ export interface RdpSettings {
   /** The user has choices of their own for this VM. */
   customized: boolean;
   set(key: RdpOption, on: boolean): void;
-  /** Forgets the user's choices for this VM: the VM's defaults apply. */
+  /** Forgets the user's choices for this VM: the VM's defaults apply (and follow its later changes). */
   reset(): void;
 }
 
@@ -60,7 +60,7 @@ export function useRdpSettings(storageKey: string, vmDefaults: string | undefine
       from,
       vmValues: effectiveRdpSettings(vm, {}).values,
       customized: Object.keys(choices).length > 0,
-      set: (k, on) => keep(chooseRdpOption(choices, vm, k, on)),
+      set: (k, on) => keep(chooseRdpOption(choices, k, on)),
       reset: () => keep({}),
     };
   }, [storageKey, vmDefaults, choices]);

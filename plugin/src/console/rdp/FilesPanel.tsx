@@ -36,7 +36,7 @@ export function FilesPanel({
   onClose: () => void;
   rows: TransferRow[];
   /** A row's button: the row's id and the button's. */
-  onAction: (rowId: string, actionId: string) => void;
+  onAction: (row: TransferRow, actionId: string) => void;
   /** What the panel is for, in a line or two. */
   help: string;
   /** Sending files to the VM: the pickers' callback, and why it cannot now (empty when it can). Absent: the panel offers none. */
@@ -73,7 +73,7 @@ export function FilesPanel({
       ) : (
         <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0, display: 'grid', gap: 1 }}>
           {list.map(r => (
-            <Row key={r.id} row={r} onAction={id => onAction(r.id, id)} />
+            <Row key={r.id} row={r} onAction={id => onAction(r, id)} />
           ))}
         </Box>
       )}

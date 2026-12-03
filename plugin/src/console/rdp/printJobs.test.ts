@@ -36,6 +36,7 @@ describe('print jobs from the VM', () => {
     expect(s.rows()).toEqual([
       {
         id: 'print-1',
+        source: 'printer',
         direction: 'from-vm',
         icon: 'mdi:file-pdf-box',
         title: 'win11 print 2026-12-03 101542.pdf',
@@ -63,6 +64,7 @@ describe('a job printing', () => {
     expect(s.rows()).toEqual([
       {
         id: 'print-1',
+        source: 'printer',
         direction: 'from-vm',
         icon: 'mdi:printer-outline',
         title: 'win11 print 2026-12-03 101542.pdf',
@@ -101,6 +103,7 @@ describe('a job printing', () => {
 describe('a job over the limit', () => {
   const tooLarge = {
     id: 'print-1',
+    source: 'printer',
     direction: 'from-vm',
     icon: 'mdi:printer-alert',
     title: 'win11 print 2026-12-03 101542.pdf',
@@ -154,6 +157,7 @@ describe('a job that does not arrive', () => {
     expect(s.rows()).toEqual([
       {
         id: 'print-1',
+        source: 'printer',
         direction: 'from-vm',
         icon: 'mdi:printer-alert',
         title: 'win11 print 2026-12-03 101542.pdf',
@@ -189,6 +193,7 @@ describe('what the VM printed', () => {
     s.cb.onJobComplete(1);
     expect(s.rows()[0]).toEqual({
       id: 'print-1',
+      source: 'printer',
       direction: 'from-vm',
       icon: 'mdi:file-outline',
       title: 'win11 print 2026-12-03 101542.prn',

@@ -16,7 +16,7 @@ import { writeHostClipboard } from '../ClipboardTray';
 import { IRONRDP_BUILD } from '../ironrdp.generated';
 import { rdpPath } from '../paths';
 import { RDP_PROTOCOL } from './client';
-import { formatBitRate, formatBytes, formatDuration, pictureCodec } from './diagnostics';
+import { formatBitRate, formatBytes, formatDuration, graphicsText, pictureCodec } from './diagnostics';
 import { DIAGNOSTICS_LOG_LEVEL } from './settings';
 import { Diagnostics, DiagnosticsSource, useRdpDiagnostics } from './useRdpDiagnostics';
 
@@ -49,13 +49,14 @@ export function diagnosticsRows(
 ): [string, string][] {
   const since = d.openedAt ?? d.startedAt;
   const codec =
-    d.joinedLate && !d.decoder
+    d.joinedLate && !d.decoder && !d.graphics
       ? 'Not known: Diagnostics was turned on during this session (reconnect to see it)'
-      : pictureCodec(s.settings ? { h264: s.settings.h264, browser: d.browserH264, decoder: d.decoder ?? undefined } : null);
+      : pictureCodec(s.settings ? { h264: s.settings.h264, browser: d.browserH264, decoder: d.decoder ?? undefined, graphics: d.graphics } : null);
   const rows: [string, string][] = [
     ['Session', `${s.statusLabel}${since && s.settings ? ` for ${formatDuration(d.now - since)}` : ''}`],
     ['Desktop', s.desktop ?? '—'],
     ['Settings', settingsText(s.settings)],
+    ['Graphics', s.settings ? graphicsText(d.graphics) : '—'],
     ['Picture', codec],
   ];
   if (d.decoder && d.rates) {

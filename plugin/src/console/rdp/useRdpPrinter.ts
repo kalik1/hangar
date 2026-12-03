@@ -15,8 +15,6 @@ import type { TransferRow } from './transferRows';
 /** How long a note stays in the status readout. */
 const NOTE_MS = 5000;
 
-/** The Files panel's rows of print jobs ("print-3"). */
-export const isPrintRow = (rowId: string) => rowId.startsWith('print-');
 
 /** Why this build of IronRDP's client cannot have the printer, or null when it can. */
 export function printerUnavailable(backend: Record<string, unknown>): string | null {

@@ -71,16 +71,18 @@ describe("the user's choices", () => {
     expect(s.from).toMatchObject({ h264: 'user', sharedFolder: 'user', audio: 'vm', printer: 'built-in' });
   });
 
-  it("are kept only where they differ from the VM's defaults: choosing the VM's value follows the VM again", () => {
+  it("are kept as chosen, also the VM's own value: a later change of the VM's defaults does not override them", () => {
     const vm = parseRdpDefaults('{"h264": false}').values;
-    let user = chooseRdpOption({}, vm, 'h264', true);
+    let user = chooseRdpOption({}, 'h264', true);
     expect(user).toEqual({ h264: true });
-    user = chooseRdpOption(user, vm, 'audio', false);
+    user = chooseRdpOption(user, 'audio', false);
     expect(user).toEqual({ h264: true, audio: false });
-    user = chooseRdpOption(user, vm, 'h264', false);
-    expect(user).toEqual({ audio: false });
-    // The VM's default changes later: this user follows it.
-    expect(effectiveRdpSettings({ h264: true }, user).values.h264).toBe(true);
+    // The user turns H.264 off: the VM's default too, still the user's choice.
+    user = chooseRdpOption(user, 'h264', false);
+    expect(user).toEqual({ h264: false, audio: false });
+    expect(effectiveRdpSettings(vm, user).from.h264).toBe('user');
+    // An administrator turns H.264 on for the VM later: this user keeps it off.
+    expect(effectiveRdpSettings({ h264: true }, user).values.h264).toBe(false);
   });
 });
 

@@ -132,7 +132,7 @@ export function RdpPanel({ vm, vmi }: { vm: Obj; vmi?: Obj | null }) {
             ))}
           </ToggleButtonGroup>
           <Help>{meaning(current.mode, settings.windows)}</Help>
-          {badMode && <Help tone="warn">{`The mode annotation “${rawMode}” is not auto, on or off: Hangar takes it as automatic.`}</Help>}
+          {badMode && <Help tone="warn">{`The VM’s setting “${rawMode}” is not Automatic, On or Off: Hangar uses Automatic.`}</Help>}
         </Row>
         <Row label="Port">
           <TextField
@@ -147,7 +147,7 @@ export function RdpPanel({ vm, vmi }: { vm: Obj; vmi?: Obj | null }) {
             sx={{ width: 140 }}
             title={canPatch ? undefined : NOT_ALLOWED}
           />
-          {badPort && <Help tone="warn">{`The port annotation “${rawPort}” is not a port: Hangar uses ${RDP_DEFAULT_PORT}.`}</Help>}
+          {badPort && <Help tone="warn">{`The VM’s port “${rawPort}” is not a port: Hangar uses ${RDP_DEFAULT_PORT}.`}</Help>}
         </Row>
         <Typography sx={{ fontSize: 12.5, color: t.muted, mt: 1 }}>
           The remote desktop console (Console tab) reaches the VM through the cluster: Hangar checks whether the guest answers on this
@@ -160,12 +160,12 @@ export function RdpPanel({ vm, vmi }: { vm: Obj; vmi?: Obj | null }) {
           What the remote desktop console starts with for everyone. Each user can change them for themselves in the console’s settings.
         </Typography>
         {parsedDefaults.problem && (
-          <Help tone="warn">{`The defaults annotation “${rawDefaults}” is not a JSON object: the console uses the built-in defaults.`}</Help>
+          <Help tone="warn">{`The VM’s console defaults “${rawDefaults}” cannot be read: the console uses the built-in defaults.`}</Help>
         )}
         {parsedDefaults.ignored.length > 0 && (
-          <Help tone="warn">{`In the defaults annotation, ${parsedDefaults.ignored.join(', ')} ${
+          <Help tone="warn">{`In the VM’s console defaults, ${parsedDefaults.ignored.map(k => RDP_OPTIONS[k].label).join(', ')} ${
             parsedDefaults.ignored.length > 1 ? 'are' : 'is'
-          } not true or false: ignored.`}</Help>
+          } not on or off: ignored.`}</Help>
         )}
         {RDP_OPTION_KEYS.filter(k => RDP_OPTIONS[k].offered).map(k => (
           <Row

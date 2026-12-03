@@ -11,37 +11,16 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { windowsVm, windowsVmi } from '../../model/guestinfo.fixture';
-import { Obj } from '../../model/types';
-import { powerState } from '../../model/vm';
 import type { IronRdp } from '../ironrdp';
 import { RdpConsole } from './RdpConsole';
+import { defineFakeIronRdp, fakeUserInteraction, lastExtensions, resetFakeIronRdp, windowsVmNamed } from './RdpConsole.fixture';
 import { RELATIVE_UNSUPPORTED, RELATIVE_UNSUPPORTED_SETTING } from './relativeMouse';
 import { CAPTURED_HINT } from './useMouseCapture';
 
-const watch = vi.hoisted(() => ({ vm: null as Obj | null, vmi: null as Obj | null }));
-
-vi.mock('../useVmStatus', () => ({
-  isConsoleAvailable: (vmi: Obj | null) => vmi?.status?.phase === 'Running',
-  useVmStatus: () => ({
-    loaded: true,
-    missing: false,
-    vm: watch.vm,
-    vmi: watch.vmi,
-    vmiUid: watch.vmi?.metadata.uid,
-    available: true,
-    power: watch.vm ? powerState(watch.vm as any, watch.vmi as any) : null,
-  }),
-}));
-vi.mock('./socket', () => ({
-  headlampSocket: async (path: string) => ({ url: `wss://headlamp.example/clusters/main${path}`, protocols: [] }),
-  watchSocket: () => ({ close: () => undefined, closed: () => undefined, traffic: () => ({ received: 0, sent: 0 }) }),
-}));
+vi.mock('../useVmStatus', async () => (await import('./RdpConsole.fixture')).vmStatusModule());
+vi.mock('./socket', async () => (await import('./RdpConsole.fixture')).socketModule());
 vi.mock('./probe', () => ({ readRdpProbe: async () => ({ kind: 'none' }) }));
 
-/** The extensions of the last connection. */
-let extensions: unknown[] = [];
-let endSession: (() => void) | null = null;
 /** What reached IronRDP's keyboard handler (a window listener) and its canvas's mousemove handler. */
 let ironKeys: string[] = [];
 let canvasMoves: [number, number][] = [];
@@ -50,52 +29,15 @@ let canvasButtons: string[] = [];
 let fullscreenRequests: Element[] = [];
 /** What Pointer Lock was asked for. */
 let lockOptions: unknown[] = [];
-/** The guest's input flags ([MS-RDPBCGR] 2.2.7.1.6), as Hangar's IronRDP patch 0004 reports them. */
+/** The guest's input flags ([MS-RDPBCGR] 2.2.7.1.6), as Hangar's IronRDP patch server-input-flags reports them. */
 let serverFlags: number | null = 0;
-/** The relative mouse events the session sent (patch 0003). */
+/** The relative mouse events the session sent (patch relative-mouse). */
 let relativeEvents: unknown[] = [];
 
 // Windows 11 25H2's input flags as the prototype's lab logged them, with relative mouse (0x0080); Windows 10 22H2
 // announces no relative mouse (here the same set without it and without QoE timestamps, with fast-path input).
 const WINDOWS_11_25H2 = 0x03f5;
 const WINDOWS_10_22H2 = 0x017d;
-
-function fakeUserInteraction() {
-  const builder: Record<string, unknown> = {};
-  for (const m of ['withDestination', 'withProxyAddress', 'withWebSocketProtocols', 'withAuthToken', 'withUsername', 'withPassword', 'withDesktopSize']) {
-    builder[m] = () => builder;
-  }
-  const exts: unknown[] = [];
-  builder.withExtension = (e: unknown) => {
-    exts.push(e);
-    return builder;
-  };
-  builder.build = () => exts;
-  return {
-    configBuilder: () => builder,
-    connect: async (config: unknown[]) => {
-      extensions = config;
-      return {
-        initialDesktopSize: { width: 1280, height: 800 },
-        run: () =>
-          new Promise<{ reason(): string }>(resolve => {
-            endSession = () => resolve({ reason: () => 'user initiated disconnect' });
-          }),
-      };
-    },
-    setVisibility: () => undefined,
-    ctrlAltDel: () => undefined,
-    shutdown: () => endSession?.(),
-    invokeExtension: (ext: { serverInputFlags?: true; relative?: unknown }) => {
-      if (ext.serverInputFlags) return serverFlags;
-      if (ext.relative === undefined) return undefined;
-      // The session drops a relative event the guest's flags leave out (patch 0004).
-      if (serverFlags === null || !(serverFlags & 0x0080)) return false;
-      relativeEvents.push(ext.relative);
-      return true;
-    },
-  };
-}
 
 const setLock = (el: Element | null) => {
   Object.defineProperty(document, 'pointerLockElement', { value: el, configurable: true });
@@ -106,30 +48,35 @@ const setFullscreen = (el: Element | null) => {
   document.dispatchEvent(new Event('fullscreenchange'));
 };
 
-if (!customElements.get('iron-remote-desktop')) {
-  customElements.define(
-    'iron-remote-desktop',
-    class extends HTMLElement {
-      connectedCallback() {
-        const canvas = document.createElement('canvas');
-        canvas.width = 1280;
-        canvas.height = 800;
-        canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 400, right: 640, bottom: 400, x: 0, y: 0, toJSON: () => '' });
-        canvas.requestPointerLock = ((o?: unknown) => {
-          lockOptions.push(o);
-          setLock(this);
-          return Promise.resolve();
-        }) as typeof canvas.requestPointerLock;
-        // IronRDP's getMousePos and setMouseButtonState.
-        canvas.addEventListener('mousemove', e => canvasMoves.push([Math.round(e.clientX * 2), Math.round(e.clientY * 2)]));
-        canvas.addEventListener('mousedown', e => canvasButtons.push(`down ${e.button}`));
-        canvas.addEventListener('mouseup', e => canvasButtons.push(`up ${e.button}`));
-        this.attachShadow({ mode: 'open' }).appendChild(canvas);
-        setTimeout(() => this.dispatchEvent(new CustomEvent('ready', { detail: { irgUserInteraction: fakeUserInteraction() } })));
-      }
-    }
-  );
-}
+defineFakeIronRdp(
+  () =>
+    fakeUserInteraction({
+      invokeExtension: (ext: { serverInputFlags?: true; relative?: unknown }) => {
+        if (ext.serverInputFlags) return serverFlags;
+        if (ext.relative === undefined) return undefined;
+        // The session drops a relative event the guest's flags leave out (patch server-input-flags).
+        if (serverFlags === null || !(serverFlags & 0x0080)) return false;
+        relativeEvents.push(ext.relative);
+        return true;
+      },
+    }),
+  el => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280;
+    canvas.height = 800;
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 400, right: 640, bottom: 400, x: 0, y: 0, toJSON: () => '' });
+    canvas.requestPointerLock = ((o?: unknown) => {
+      lockOptions.push(o);
+      setLock(el);
+      return Promise.resolve();
+    }) as typeof canvas.requestPointerLock;
+    // IronRDP's getMousePos and setMouseButtonState.
+    canvas.addEventListener('mousemove', e => canvasMoves.push([Math.round(e.clientX * 2), Math.round(e.clientY * 2)]));
+    canvas.addEventListener('mousedown', e => canvasButtons.push(`down ${e.button}`));
+    canvas.addEventListener('mouseup', e => canvasButtons.push(`up ${e.button}`));
+    el.attachShadow({ mode: 'open' }).appendChild(canvas);
+  }
+);
 
 const ironrdp: IronRdp = {
   backend: {
@@ -146,12 +93,7 @@ const ironrdp: IronRdp = {
 
 const ironKeyListener = (e: KeyboardEvent) => ironKeys.push(`${e.type} ${e.code}`);
 
-function vmWith(annotations: Record<string, string> = {}) {
-  const vm = windowsVm();
-  vm.metadata.name = 'win';
-  vm.metadata.annotations = { ...vm.metadata.annotations, ...annotations };
-  watch.vm = vm;
-}
+const vmWith = (annotations: Record<string, string> = {}) => windowsVmNamed('win', annotations);
 
 async function connect() {
   render(<RdpConsole namespace="vms" name="win" cluster="main" ironrdp={ironrdp} />);
@@ -202,8 +144,7 @@ const moveBy = (dx: number, dy: number) =>
 
 beforeEach(() => {
   localStorage.clear();
-  extensions = [];
-  endSession = null;
+  resetFakeIronRdp();
   ironKeys = [];
   canvasMoves = [];
   canvasButtons = [];
@@ -211,8 +152,6 @@ beforeEach(() => {
   lockOptions = [];
   serverFlags = WINDOWS_11_25H2;
   relativeEvents = [];
-  watch.vmi = windowsVmi();
-  watch.vmi.metadata.name = 'win';
   vmWith();
   HTMLElement.prototype.requestFullscreen = function (this: HTMLElement) {
     fullscreenRequests.push(this);
@@ -330,9 +269,9 @@ describe('mouse capture', () => {
     await waitFor(() => expect(bar.dataset.fullscreenToolbar).toBe('hidden'));
   });
 
-  it("moves the VM's pointer by the mouse's movement and follows the VM's own pointer moves (patch 0002)", async () => {
+  it("moves the VM's pointer by the mouse's movement and follows the VM's own pointer moves (patch pointer-position)", async () => {
     await connect();
-    const vmMoved = (extensions.find(e => (e as { pointerPosition?: unknown }).pointerPosition) as {
+    const vmMoved = (lastExtensions().find(e => (e as { pointerPosition?: unknown }).pointerPosition) as {
       pointerPosition: (x: number, y: number) => void;
     }).pointerPosition;
     await captureMouse();
@@ -362,7 +301,7 @@ describe('mouse capture', () => {
 describe('relative mouse', () => {
   it("on a guest that announces it, sends the captured mouse's movement and buttons as relative events while the VM hides its pointer", async () => {
     await connect();
-    expect(extensions).toContainEqual({ relativeMouse: true });
+    expect(lastExtensions()).toContainEqual({ relativeMouse: true });
     await captureMouse();
     // Raw movement for a game's camera, where the browser has it.
     expect(lockOptions).toEqual([{ unadjustedMovement: true }]);
@@ -442,7 +381,7 @@ describe('relative mouse', () => {
     vmWith({ 'hangar.magesgate.com/rdp-defaults': '{"relativeMouse": false}' });
     serverFlags = WINDOWS_10_22H2;
     await connect();
-    expect(extensions).toContainEqual({ relativeMouse: false });
+    expect(lastExtensions()).toContainEqual({ relativeMouse: false });
     await captureMouse();
     expect(screen.getByText(CAPTURED_HINT)).toBeTruthy();
     await vmPointer('none');

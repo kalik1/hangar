@@ -10,86 +10,28 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { windowsVm, windowsVmi } from '../../model/guestinfo.fixture';
-import { Obj } from '../../model/types';
-import { powerState } from '../../model/vm';
 import type { IronRdp } from '../ironrdp';
 import { NT } from './ntstatus';
 import { RdpConsole } from './RdpConsole';
+import { defineFakeIronRdp, FakeConnection, fakeIronRdp, fakeUserInteraction, resetFakeIronRdp, signIn, windowsVmNamed } from './RdpConsole.fixture';
 import type { DriveReply, DriveRequest } from './sharedFolder';
 import { memoryFolder } from './sharedFolder.fixture';
 
-const watch = vi.hoisted(() => ({ vm: null as Obj | null, vmi: null as Obj | null }));
-
-vi.mock('../useVmStatus', () => ({
-  isConsoleAvailable: (vmi: Obj | null) => vmi?.status?.phase === 'Running',
-  useVmStatus: () => ({
-    loaded: true,
-    missing: false,
-    vm: watch.vm,
-    vmi: watch.vmi,
-    vmiUid: watch.vmi?.metadata.uid,
-    available: true,
-    power: watch.vm ? powerState(watch.vm as any, watch.vmi as any) : null,
-  }),
-}));
-vi.mock('./socket', () => ({
-  headlampSocket: async (path: string) => ({ url: `wss://headlamp.example/clusters/main${path}`, protocols: ['base64.binary.k8s.io'] }),
-  watchSocket: () => ({ close: () => undefined, closed: () => undefined, traffic: () => ({ received: 0, sent: 0 }) }),
-}));
+vi.mock('../useVmStatus', async () => (await import('./RdpConsole.fixture')).vmStatusModule());
+vi.mock('./socket', async () => (await import('./RdpConsole.fixture')).socketModule());
 
 type Ext = { drives?: { deviceId: number; name: string }[]; driveRequestCallback?: (r: DriveRequest) => void; gfxH264?: boolean };
 
-/** What the fake IronRDP was asked: one entry per connection. */
-let connections: { extensions: Ext[] }[] = [];
 /** The drive replies the page sent through invokeExtension. */
 let replies: DriveReply[] = [];
-let endSession: (() => void) | null = null;
 
-function fakeUserInteraction() {
-  const extensions: Ext[] = [];
-  const builder: Record<string, unknown> = {};
-  for (const m of ['withDestination', 'withProxyAddress', 'withWebSocketProtocols', 'withAuthToken', 'withUsername', 'withPassword', 'withDesktopSize']) {
-    builder[m] = () => builder;
-  }
-  builder.withExtension = (e: Ext) => {
-    extensions.push(e);
-    return builder;
-  };
-  builder.build = () => ({ extensions });
-  return {
-    configBuilder: () => builder,
-    connect: async (config: { extensions: Ext[] }) => {
-      connections.push(config);
-      return {
-        initialDesktopSize: { width: 1280, height: 800 },
-        run: () =>
-          new Promise<{ reason(): string }>(resolve => {
-            endSession = () => resolve({ reason: () => 'user initiated disconnect' });
-          }),
-      };
-    },
-    setVisibility: () => undefined,
-    setScale: () => undefined,
-    resize: () => undefined,
-    ctrlAltDel: () => undefined,
-    shutdown: () => endSession?.(),
+defineFakeIronRdp(() =>
+  fakeUserInteraction({
     invokeExtension: (e: { driveReply?: DriveReply }) => {
       if (e.driveReply) replies.push(e.driveReply);
     },
-  };
-}
-
-if (!customElements.get('iron-remote-desktop')) {
-  customElements.define(
-    'iron-remote-desktop',
-    class extends HTMLElement {
-      connectedCallback() {
-        setTimeout(() => this.dispatchEvent(new CustomEvent('ready', { detail: { irgUserInteraction: fakeUserInteraction() } })));
-      }
-    }
-  );
-}
+  })
+);
 
 const ironrdp: IronRdp = {
   backend: {
@@ -102,24 +44,11 @@ const ironrdp: IronRdp = {
   },
 };
 
-function vmWith(annotations: Record<string, string> = {}) {
-  const vm = windowsVm();
-  vm.metadata.annotations = { ...vm.metadata.annotations, ...annotations };
-  vm.metadata.name = 'win';
-  watch.vm = vm;
-}
+const vmWith = (annotations: Record<string, string> = {}) => windowsVmNamed('win', annotations);
 const sharedFolderOn = () => vmWith({ 'hangar.magesgate.com/rdp-defaults': '{"sharedFolder": true}' });
 
-async function signIn(n = 1) {
-  fireEvent.change(screen.getByLabelText('User name'), { target: { value: 'alice' } });
-  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
-  await waitFor(() => expect(connections.length).toBe(n));
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Disconnect' })).toHaveProperty('disabled', false));
-}
-
-const driveOf = (c: { extensions: Ext[] }) => c.extensions.find(e => e.drives)?.drives;
-const callbackOf = (c: { extensions: Ext[] }) => c.extensions.find(e => e.driveRequestCallback)!.driveRequestCallback!;
+const driveOf = (c: FakeConnection<Ext>) => c.extensions.find(e => e.drives)?.drives;
+const callbackOf = (c: FakeConnection<Ext>) => c.extensions.find(e => e.driveRequestCallback)!.driveRequestCallback!;
 const shareButton = () => screen.queryByRole('button', { name: 'Share folder' }) as HTMLButtonElement | null;
 
 /** The VM asks; the page's reply. */
@@ -138,11 +67,8 @@ const openRoot = { op: 'create', path: '\\', desiredAccess: 1, disposition: 1, o
 
 beforeEach(() => {
   localStorage.clear();
-  connections = [];
+  resetFakeIronRdp();
   replies = [];
-  endSession = null;
-  watch.vmi = windowsVmi();
-  watch.vmi.metadata.name = 'win';
   vmWith();
 });
 
@@ -161,7 +87,7 @@ describe('the shared folder', () => {
     render(<RdpConsole namespace="vms" name="win" cluster="main" ironrdp={ironrdp} />);
     await signIn();
     expect(shareButton()).toBeNull();
-    expect(driveOf(connections[0])).toBeUndefined();
+    expect(driveOf(fakeIronRdp.connections[0])).toBeUndefined();
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(screen.getByRole('checkbox', { name: 'Shared folder' })).toHaveProperty('disabled', true);
     expect(screen.getByText('Chrome and Edge only')).toBeTruthy();
@@ -171,7 +97,7 @@ describe('the shared folder', () => {
     (window as any).showDirectoryPicker = vi.fn();
     render(<RdpConsole namespace="vms" name="win" cluster="main" ironrdp={ironrdp} />);
     await signIn();
-    expect(driveOf(connections[0])).toBeUndefined();
+    expect(driveOf(fakeIronRdp.connections[0])).toBeUndefined();
     expect(shareButton()).toBeNull();
   });
 
@@ -184,8 +110,8 @@ describe('the shared folder', () => {
     // Before a session there is nothing to share with.
     expect(shareButton()!.disabled).toBe(true);
     await signIn();
-    expect(driveOf(connections[0])).toEqual([{ deviceId: 100, name: 'Hangar' }]);
-    const vm = callbackOf(connections[0]);
+    expect(driveOf(fakeIronRdp.connections[0])).toEqual([{ deviceId: 100, name: 'Hangar' }]);
+    const vm = callbackOf(fakeIronRdp.connections[0]);
 
     // The drive is there before a folder is chosen, not ready.
     expect((await ask(vm, openRoot)).status).toBe(NT.DEVICE_NOT_READY);
@@ -246,6 +172,6 @@ describe('the shared folder', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Shared folder' }));
     fireEvent.keyDown(screen.getByRole('dialog', { name: 'Remote desktop settings' }), { key: 'Escape' });
     expect(shareButton()!.disabled).toBe(true);
-    expect(driveOf(connections[0])).toBeUndefined();
+    expect(driveOf(fakeIronRdp.connections[0])).toBeUndefined();
   });
 });

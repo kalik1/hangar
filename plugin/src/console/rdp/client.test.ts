@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { builtInRdpSettings } from '../../model/rdpOptions';
 import type { IronRdp } from '../ironrdp';
 import {
@@ -77,6 +77,12 @@ describe('the IronRDP session configuration', () => {
     sessionConfig(r.builder as any, backend, { ...options, settings: { ...builtInRdpSettings(), h264: false } });
     expect(extensions(r.calls)).toContainEqual({ ext: 'gfx_h264', on: false });
     expect(extensions(r.calls)).not.toContainEqual({ ext: 'gfx_h264', on: true });
+  });
+
+  it('names the client Hangar: the VM shows the shared folder as "Hangar on Hangar"', () => {
+    const r = recorder();
+    sessionConfig(r.builder as any, { ...backend, clientName: (name: string) => ({ ext: 'client_name', name }) }, options);
+    expect(extensions(r.calls)).toContainEqual({ ext: 'client_name', name: 'Hangar' });
   });
 
   it('works without H.264, Display Control or the scale factor in the build', () => {
@@ -282,10 +288,13 @@ const ironrdp: IronRdp = {
   backend: {
     init: async () => undefined,
     Backend: {},
-    // Hangar's patches 0003 and 0004.
+    // Hangar's patches relative-mouse and server-input-flags.
     relativeMouseMove: (dx: number, dy: number) => ({ ext: 'relative_mouse_event', dx, dy }),
     relativeMouseButton: (button: number, pressed: boolean) => ({ ext: 'relative_mouse_event', button, pressed }),
     serverInputFlags: () => ({ ext: 'server_input_flags' }),
+    // Patch graphics-codecs.
+    graphicsCodecs: () => ({ ext: 'graphics_codecs' }),
+    driveReply: (reply: unknown) => ({ ext: 'drive_reply', reply }),
   },
 };
 /** Mutation observers report after the current task's microtasks. */
@@ -414,7 +423,7 @@ describe("the remote desktop's picture and pointer", () => {
   });
 });
 
-describe("the remote desktop's relative mouse (Hangar's IronRDP patches 0003 and 0004)", () => {
+describe("the remote desktop's relative mouse (Hangar's IronRDP patches relative-mouse and server-input-flags)", () => {
   it("reads the guest's input flags from the running session", async () => {
     const { desktop } = await connected();
     extensionAnswer = ext => (ext.ext === 'server_input_flags' ? 0x0089 : undefined);
@@ -440,13 +449,60 @@ describe("the remote desktop's relative mouse (Hangar's IronRDP patches 0003 and
       ['invokeExtension', { ext: 'relative_mouse_event', dx: 12, dy: -7 }],
       ['invokeExtension', { ext: 'relative_mouse_event', button: 2, pressed: true }],
     ]);
-    // The session drops what the guest's flags leave out (patch 0004), or it is gone.
+    // The session drops what the guest's flags leave out (patch server-input-flags), or it is gone.
     extensionAnswer = () => false;
     expect(desktop.moveMouseBy(1, 1)).toBe(false);
     extensionAnswer = () => {
       throw new Error('session closed');
     };
     expect(desktop.relativeButton(0, false)).toBe(false);
+  });
+});
+
+describe("the shared folder's replies", () => {
+  it('go to the running session; a reply IronRDP does not take is reported, not thrown', async () => {
+    const { desktop } = await connected();
+    // IronRDP's drive_reply answers nothing (or null) once it took the reply.
+    expect(desktop.driveReply({ id: 7, status: 0 } as any)).toBe(true);
+    expect(uiCalls).toEqual([['invokeExtension', { ext: 'drive_reply', reply: { id: 7, status: 0 } }]]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    extensionAnswer = () => {
+      throw new Error('drive_reply: invalid reply');
+    };
+    expect(desktop.driveReply({ id: 8, status: 0 } as any)).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('are not taken by a build without drives', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const backend = { ...ironrdp.backend };
+    delete backend.driveReply;
+    const desktop = await mountRemoteDesktop(host, { backend } as IronRdp);
+    expect(desktop.driveReply({ id: 1, status: 0 } as any)).toBe(false);
+    desktop.dispose();
+  });
+});
+
+describe("the graphics the guest confirmed (Hangar's IronRDP patch graphics-codecs)", () => {
+  it('reads the confirmed set and the updates by codec from the running session', async () => {
+    const { desktop } = await connected();
+    const report = { version: '10.7', avc420: true, avc444: true, updates: { avc420: 5 } };
+    extensionAnswer = ext => (ext.ext === 'graphics_codecs' ? report : undefined);
+    expect(desktop.graphicsCodecs()).toEqual(report);
+  });
+
+  it('knows none before the guest confirms a set, without a session or without the patch', async () => {
+    const { desktop } = await connected();
+    extensionAnswer = () => null;
+    expect(desktop.graphicsCodecs()).toBeNull();
+    extensionAnswer = () => undefined;
+    expect(desktop.graphicsCodecs()).toBeNull();
+    extensionAnswer = () => {
+      throw new Error('unknown extension: graphics_codecs');
+    };
+    expect(desktop.graphicsCodecs()).toBeNull();
   });
 });
 

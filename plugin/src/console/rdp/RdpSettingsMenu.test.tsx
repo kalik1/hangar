@@ -65,6 +65,17 @@ describe("the remote desktop's settings menu", () => {
     expect(screen.getByText("Your choice; this VM's default is on")).toBeTruthy();
   });
 
+  it("keeps a choice equal to the VM's default when the VM's default changes later", () => {
+    const { rerender } = render(<Harness vmDefaults='{"h264": false}' />);
+    // Off, as the VM says, then on and off again: the user's own choice now.
+    fireEvent.click(option('H.264 video'));
+    fireEvent.click(option('H.264 video'));
+    expect(stored()).toEqual({ h264: false });
+    rerender(<Harness vmDefaults='{"h264": true}' />);
+    expect(option('H.264 video').checked).toBe(false);
+    expect(screen.getByText("Your choice; this VM's default is on")).toBeTruthy();
+  });
+
   it('starts from what this browser kept', () => {
     localStorage.setItem(KEY, '{"h264": false}');
     render(<Harness />);

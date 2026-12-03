@@ -16,6 +16,7 @@ import type { RdpConsoleSettings } from '../../model/rdpOptions';
 import type { IronRdp, IronRdpBackend } from '../ironrdp';
 import type { DesktopTarget } from './autoResolution';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
+import type { GraphicsCodecs } from './diagnostics';
 import type { FileTransferProvider, IronStorage } from './fileProvider';
 import type { PointerGeometry } from './pointer';
 import { PRINTER_DRIVER, PRINTER_NAME, PrintJobStreamCallbacks } from './printJobs';
@@ -34,6 +35,13 @@ export const isConsoleMove = (e: Event) => consoleMoves.has(e);
 /** The proxy credential IronRDP requires; the bridge has the API server's and ignores it. */
 const AUTH_TOKEN = 'kubernetes';
 
+/**
+ * The client's name the VM sees (IronRDP's default is "ironrdp-web"): in
+ * the shared folder's name ("Hangar on Hangar", \\tsclient\Hangar) and
+ * Windows' CLIENTNAME. At most 15 characters (MS-RDPBCGR 2.2.1.3.2).
+ */
+export const CLIENT_NAME = 'Hangar';
+
 /** The shared folder's RDPDR device (unique among the session's drives and printers). */
 export const SHARED_FOLDER_DEVICE_ID = 100;
 
@@ -42,7 +50,7 @@ export const PRINTER_DEVICE_ID = 2;
 
 /** The shared folder's drive for a session (useSharedFolder.ts). */
 export interface DriveHooks {
-  /** Its name in the VM ("<name> on <this computer's name>"). */
+  /** Its name in the VM ("<name> on <the client's name>", CLIENT_NAME). */
   name: string;
   /** Each file request of the VM; the replies go back with RemoteDesktop.driveReply. */
   request(req: DriveRequest): void;
@@ -69,7 +77,7 @@ export interface ConnectOptions {
   audio?: (message: unknown) => void;
   /**
    * The VM moved its pointer to (x, y), desktop pixels: a captured mouse
-   * follows it (pointer.ts). Needs Hangar's IronRDP patch 0002.
+   * follows it (pointer.ts). Needs Hangar's IronRDP patch pointer-position.
    */
   onPointerPosition?: (x: number, y: number) => void;
   /** The shared folder's drive, where this browser can share a folder; announced when the setting is on. */
@@ -98,7 +106,8 @@ type Extensions = Partial<
     Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown> &
     Record<'relativeMouseMove', (dx: number, dy: number) => unknown> &
     Record<'relativeMouseButton', (button: number, pressed: boolean) => unknown> &
-    Record<'serverInputFlags', () => unknown> & {
+    Record<'serverInputFlags' | 'graphicsCodecs', () => unknown> & {
+      clientName: (name: string) => unknown;
       drives: (list: { deviceId: number; name: string }[]) => unknown;
       driveRequestCallback: (cb: (req: DriveRequest) => void) => unknown;
       driveReply: (reply: DriveReply) => unknown;
@@ -120,14 +129,16 @@ export const PRINTER_EXTENSIONS = ['printJobStreamCallbacks', 'printerName', 'pr
  * graphics pipeline's other codecs otherwise. Display Control is always
  * asked for: automatic resolution can be turned on during the session.
  * With the sound setting on, the guest's sound (uncompressed PCM) goes to
- * the console's player. Where the build has Hangar's patch 0002, the
- * console hears where the VM moves its pointer; with patch 0003, relative
+ * the console's player. Where the build has Hangar's patch
+ * pointer-position, the console hears where the VM moves its pointer; with
+ * patch relative-mouse, relative
  * mouse input is announced while the relative mouse setting is on (the
  * guest says in its input flags whether it takes it). With the shared
  * folder setting on (and a drive to serve it), the drive is announced to
  * the VM; with the printer setting on, the printer "Hangar (browser)" with
- * the "Microsoft Print to PDF" driver: the VM makes each job a PDF. The one
- * place where the settings negotiated at connection time reach IronRDP.
+ * the "Microsoft Print to PDF" driver: the VM makes each job a PDF. The
+ * client's name is Hangar in every session. The one place where the
+ * settings negotiated at connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -138,6 +149,7 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
     .withUsername(o.username)
     .withPassword(o.password)
     .withDesktopSize({ width: o.desktopSize.width, height: o.desktopSize.height });
+  if (typeof backend.clientName === 'function') b = b.withExtension(backend.clientName(CLIENT_NAME));
   if (typeof backend.gfxH264 === 'function') b = b.withExtension(backend.gfxH264(o.settings.h264));
   if (typeof backend.displayControl === 'function') b = b.withExtension(backend.displayControl(true));
   if (o.scale !== undefined && typeof backend.desktopScaleFactor === 'function') {
@@ -221,17 +233,23 @@ export interface RemoteDesktop {
   watchPointer(cb: (css: string) => void): () => void;
   /**
    * The input flags the guest announced for the running session
-   * ([MS-RDPBCGR] 2.2.7.1.6; Hangar's IronRDP patch 0004); null when unknown.
+   * ([MS-RDPBCGR] 2.2.7.1.6; Hangar's IronRDP patch server-input-flags); null when unknown.
    */
   serverInputFlags(): number | null;
   /**
    * Moves the VM's pointer by (dx, dy) units of mouse movement, a relative
-   * event (patch 0003): whether it went out (the session drops it when the
+   * event (patch relative-mouse): whether it went out (the session drops it when the
    * guest's input flags leave relative mouse out).
    */
   moveMouseBy(dx: number, dy: number): boolean;
   /** Presses or releases a button (MouseEvent.button) as a relative event: whether it went out. */
   relativeButton(button: number, pressed: boolean): boolean;
+  /**
+   * The graphics the guest confirmed for the running session and the
+   * codecs it sent since (Hangar's IronRDP patch graphics-codecs); null
+   * before the guest confirms them, without a session or the patch.
+   */
+  graphicsCodecs(): GraphicsCodecs | null;
   /** Answers a request of the shared folder's drive; false when IronRDP did not take it. */
   driveReply(reply: DriveReply): boolean;
 }
@@ -251,6 +269,9 @@ interface UserInteraction {
   /** A session extension; returns its answer. */
   invokeExtension(ext: unknown): unknown;
 }
+
+/** What a session extension call gives when the build has no such extension or IronRDP threw. */
+const NOT_TAKEN = Symbol('not taken');
 
 /** IronRDP's ScreenScale.Fit: the picture scaled to the element, its aspect kept. */
 const FIT = 1;
@@ -351,17 +372,23 @@ function remoteDesktop(
   // The picture: the canvas in the element's (open) shadow root.
   const canvas = () => el.shadowRoot?.querySelector('canvas') ?? null;
   const ext = backend as Extensions;
-  // A session extension's answer; undefined without the extension (an older build) or the session.
-  const ask = <K extends 'serverInputFlags' | 'relativeMouseMove' | 'relativeMouseButton'>(
+  /**
+   * A session extension's answer: NOT_TAKEN without the extension (an
+   * older build) or when IronRDP throws (`failed` hears why); undefined
+   * when IronRDP answers nothing (no session, or nothing to answer).
+   */
+  const ask = <K extends 'serverInputFlags' | 'graphicsCodecs' | 'relativeMouseMove' | 'relativeMouseButton' | 'driveReply'>(
     name: K,
-    ...args: Parameters<NonNullable<Extensions[K]>>
+    args: Parameters<NonNullable<Extensions[K]>>,
+    failed?: (e: unknown) => void
   ): unknown => {
     const make = ext[name] as ((...a: unknown[]) => unknown) | undefined;
-    if (typeof make !== 'function') return undefined;
+    if (typeof make !== 'function') return NOT_TAKEN;
     try {
       return ui.invokeExtension(make(...args));
-    } catch {
-      return undefined;
+    } catch (e) {
+      failed?.(e);
+      return NOT_TAKEN;
     }
   };
   return {
@@ -383,17 +410,9 @@ function remoteDesktop(
     },
     ctrlAltDel: () => ui.ctrlAltDel(),
     shutdown: () => ui.shutdown(),
-    driveReply(reply) {
-      if (typeof ext.driveReply !== 'function') return false;
-      try {
-        // Without a running session IronRDP drops it (undefined); a reply it cannot read throws.
-        ui.invokeExtension(ext.driveReply(reply));
-        return true;
-      } catch (e) {
-        console.warn('Hangar shared folder: the reply did not reach the remote desktop', e);
-        return false;
-      }
-    },
+    // Without a running session IronRDP drops it (undefined); a reply it cannot read throws.
+    driveReply: reply =>
+      ask('driveReply', [reply], e => console.warn('Hangar shared folder: the reply did not reach the remote desktop', e)) !== NOT_TAKEN,
     focus: () => el.focus({ preventScroll: true }),
     resize: ({ width, height, scale }) => {
       try {
@@ -454,10 +473,14 @@ function remoteDesktop(
       return () => observer.disconnect();
     },
     serverInputFlags() {
-      const flags = ask('serverInputFlags');
+      const flags = ask('serverInputFlags', []);
       return typeof flags === 'number' ? flags : null;
     },
-    moveMouseBy: (dx, dy) => ask('relativeMouseMove', dx, dy) === true,
-    relativeButton: (button, pressed) => ask('relativeMouseButton', button, pressed) === true,
+    graphicsCodecs() {
+      const g = ask('graphicsCodecs', []) as GraphicsCodecs | null | undefined;
+      return g && typeof g === 'object' && typeof g.version === 'string' ? g : null;
+    },
+    moveMouseBy: (dx, dy) => ask('relativeMouseMove', [dx, dy]) === true,
+    relativeButton: (button, pressed) => ask('relativeMouseButton', [button, pressed]) === true,
   };
 }

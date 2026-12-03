@@ -1,9 +1,10 @@
 /*
  * What the remote desktop's Diagnostics panel shows, gathered only while it
  * is shown (the hook lives in the panel): the session's steps, the VM's
- * address from the guest bridge's rdpprobe, whether this browser decodes
- * H.264 and whether IronRDP opened a decoder (taps.ts), the websocket's
- * throughput (socket.ts watchSocket), and IronRDP's log lines.
+ * address from the guest bridge's rdpprobe, the graphics the VM confirmed
+ * and the codecs it sends (the session's report), whether this browser
+ * decodes H.264 and whether IronRDP opened a decoder (taps.ts), the
+ * websocket's throughput (socket.ts watchSocket), and IronRDP's log lines.
  */
 
 import React from 'react';
@@ -14,6 +15,7 @@ import {
   appendLog,
   Counters,
   DecoderInfo,
+  GraphicsCodecs,
   ironRdpLine,
   keepSamples,
   ratesOf,
@@ -37,6 +39,8 @@ export interface Diagnostics {
   /** H.264 decodable here: Constrained Baseline through WebCodecs. */
   browserH264: 'yes' | 'no' | 'unknown';
   decoder: DecoderInfo | null;
+  /** The graphics the VM confirmed and the codecs it sent; null until it confirms them (kept after the session ends). */
+  graphics: GraphicsCodecs | null;
   /** Turned on during the session: a decoder opened before is not known. */
   joinedLate: boolean;
   totals: Counters;
@@ -56,6 +60,8 @@ export interface DiagnosticsSource {
   resolution: DesktopSize | null;
   /** The current or last connection's websocket. */
   watch: () => SocketWatch | null;
+  /** The running session's graphics (RemoteDesktop.graphicsCodecs); null without them. */
+  graphics?: () => GraphicsCodecs | null;
   /** The guest bridge's rdpprobe (probe.ts readRdpProbe). */
   readProbe: (namespace: string, name: string) => Promise<RdpCheck>;
   /** The page's globals (window): VideoDecoder and console. */
@@ -83,6 +89,7 @@ export function useRdpDiagnostics(src: DiagnosticsSource): Diagnostics {
     openedAt: null,
     browserH264: 'unknown',
     decoder: null,
+    graphics: null,
     joinedLate: false,
     totals: ZERO,
     rates: null,
@@ -92,6 +99,8 @@ export function useRdpDiagnostics(src: DiagnosticsSource): Diagnostics {
   }));
   const video = React.useRef({ pictures: 0, videoBytes: 0 });
   const samples = React.useRef<Sample[]>([]);
+  /** The graphics version the log has told, for this connection. */
+  const confirmedSaid = React.useRef<string | null>(null);
   const live = React.useRef(src);
   live.current = src;
   const log = React.useCallback((source: string, text: string) => {
@@ -145,7 +154,8 @@ export function useRdpDiagnostics(src: DiagnosticsSource): Diagnostics {
     if (phase === 'connecting') {
       video.current = { pictures: 0, videoBytes: 0 };
       samples.current = [];
-      setD(x => ({ ...x, startedAt: now, openedAt: null, decoder: null, joinedLate: false, totals: ZERO, rates: null }));
+      confirmedSaid.current = null;
+      setD(x => ({ ...x, startedAt: now, openedAt: null, decoder: null, graphics: null, joinedLate: false, totals: ZERO, rates: null }));
       log('Hangar', 'Connecting through the guest bridge');
     } else if (phase === 'connected') {
       setD(x => ({ ...x, openedAt: now }));
@@ -175,7 +185,7 @@ export function useRdpDiagnostics(src: DiagnosticsSource): Diagnostics {
     };
   }, [running, epoch, src.namespace, src.name]);
 
-  // Throughput: the websocket's and the video's totals, every second.
+  // Throughput (the websocket's and the video's totals) and the session's graphics, every second.
   React.useEffect(() => {
     let closedSaid: SocketWatch | null = null;
     const tick = () => {
@@ -184,7 +194,12 @@ export function useRdpDiagnostics(src: DiagnosticsSource): Diagnostics {
       const traffic = w?.traffic() ?? { received: 0, sent: 0 };
       const totals = { ...traffic, ...video.current };
       samples.current = keepSamples([...samples.current, { at: now, ...totals }], now);
-      setD(x => ({ ...x, totals, rates: ratesOf(samples.current, now), now }));
+      const graphics = live.current.graphics?.() ?? null;
+      setD(x => ({ ...x, totals, rates: ratesOf(samples.current, now), now, graphics: graphics ?? x.graphics }));
+      if (graphics && confirmedSaid.current !== graphics.version) {
+        confirmedSaid.current = graphics.version;
+        log('Hangar', `The VM confirmed version ${graphics.version} of the graphics pipeline, ${graphics.avc420 ? 'with' : 'without'} H.264`);
+      }
       const closed = w?.closed();
       if (w && closed && closedSaid !== w) {
         closedSaid = w;

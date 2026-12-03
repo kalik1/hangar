@@ -47,6 +47,12 @@ describe('VM actions: consoles', () => {
     expect(consoles(acts).map(a => a.id)).toEqual(['console', 'serial']);
   });
 
+  it('offers no remote desktop in a cluster that does not serve it (no guest bridge)', async () => {
+    const { CONSOLE_KINDS } = await import('../../console/kinds');
+    const acts = vmActions(rdpOn, data(linuxVmi() as Obj), () => undefined, { openConsole: vi.fn(), kinds: CONSOLE_KINDS.filter(k => k.id !== 'rdp') });
+    expect(consoles(acts).map(a => a.id)).toEqual(['console', 'serial']);
+  });
+
   it('disables the consoles of a VM that is not running', () => {
     const acts = vmActions(rdpOn, data(), () => undefined, { openConsole: vi.fn() });
     expect(consoles(acts).map(a => a.enabled)).toEqual([false, false, false]);

@@ -43,15 +43,8 @@ func (h *Handler) serveProbe(w http.ResponseWriter, r *http.Request, call guest.
 		guest.WriteError(w, err)
 		return
 	}
-	var answer v1alpha1.RDPProbe
-	switch {
-	case !ep.Enabled:
-		answer = h.decided(ep, v1alpha1.RDPReasonDisabled)
-	case !call.Target.Running():
-		answer = h.decided(ep, v1alpha1.RDPReasonNotRunning)
-	case ep.Address == "":
-		answer = h.decided(ep, v1alpha1.RDPReasonNoAddress)
-	default:
+	answer := h.decided(ep, ep.closed(call.Target.Running()))
+	if answer.Reason == "" {
 		answer = h.probeCached(ctx, call.Target, ep)
 	}
 	guest.WriteObject(w, http.StatusOK, answer)
@@ -108,33 +101,23 @@ func (h *Handler) probeCached(ctx context.Context, t guest.Target, ep endpoint) 
 }
 
 // check connects to addr and exchanges one X.224 Connection Request and
-// Confirm, then closes: the reason, and the protocol the server selected.
+// Confirm (connectX224, as the gateway does), then closes: the reason, and
+// the protocol the server selected.
 func (h *Handler) check(ctx context.Context, addr string) (reason string, protocols []string, nla bool) {
-	ctx, cancel := context.WithTimeout(ctx, orDefault(h.ProbeTimeout, defaultProbeTimeout))
+	timeout := orDefault(h.ProbeTimeout, defaultProbeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return failure(err), []string{}, false
-	}
-	defer func() { _ = conn.Close() }()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
-	_, err = conn.Write(ConnectionRequest(probeProtocols))
-	var cc ConnectionConfirm
-	if err == nil {
-		cc, err = ReadConnectionConfirm(conn)
-	}
+	conn, cc, err := connectX224(ctx, addr, ConnectionRequest(probeProtocols), timeout, timeout)
+	var xe *x224Error
 	switch {
-	case errors.Is(err, ErrNotRDP), hungUp(err):
-		return v1alpha1.RDPReasonNotRDP, []string{}, false
+	case errors.As(err, &xe) && xe.fault == faultUnreachable:
+		return failure(err), []string{}, false
 	case err != nil:
-		return failure(err), []string{}, false
-	}
-	switch {
-	case cc.Failure, !cc.Negotiated:
-		// An RDP server that refuses TLS: the console cannot use it.
+		// Not an RDP server, or one that refuses TLS: the console cannot use it.
 		return v1alpha1.RDPReasonNotRDP, []string{}, false
+	}
+	_ = conn.Close()
+	switch {
 	case cc.Selected == ProtocolHybridEx:
 		return v1alpha1.RDPReasonOK, []string{v1alpha1.RDPProtocolHybridEx}, true
 	case cc.Selected == ProtocolHybrid:

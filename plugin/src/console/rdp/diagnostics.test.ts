@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appendLog, formatBitRate, formatBytes, formatDuration, ironRdpLine, keepSamples, pictureCodec, ratesOf } from './diagnostics';
+import { appendLog, formatBitRate, formatBytes, formatDuration, graphicsText, ironRdpLine, keepSamples, pictureCodec, ratesOf } from './diagnostics';
 
 describe('throughput', () => {
   const s = (at: number, received: number, sent: number, pictures = 0, videoBytes = 0) => ({ at, received, sent, pictures, videoBytes });
@@ -48,23 +48,50 @@ describe('throughput', () => {
 });
 
 describe("the picture's codec", () => {
-  it('is H.264 once IronRDP opened a decoder for it', () => {
-    expect(pictureCodec({ h264: true, browser: 'yes', decoder: { codec: 'avc1.42E033', width: 1920, height: 1080 } })).toBe(
-      'H.264 (AVC 4:2:0, avc1.42E033), 1920×1080, decoded by the browser'
-    );
-    expect(pictureCodec({ h264: true, browser: 'unknown', decoder: { codec: 'avc1.42E01F' } })).toBe(
-      'H.264 (AVC 4:2:0, avc1.42E01F), decoded by the browser'
-    );
+  // What Hangar's IronRDP patch graphics-codecs reports: the confirmed set and the updates by codec.
+  const v107 = (updates: Record<string, number>) => ({ version: '10.7', avc420: true, avc444: true, updates });
+
+  it('is H.264 once the VM sends it, with the decoder IronRDP opened, and the other codecs it uses', () => {
+    expect(
+      pictureCodec({ h264: true, browser: 'yes', graphics: v107({ avc420: 900, clearCodec: 4 }), decoder: { codec: 'avc1.42E033', width: 1920, height: 1080 } })
+    ).toBe('H.264 (AVC 4:2:0, avc1.42E033), 1920×1080, decoded by the browser; also ClearCodec');
+    expect(pictureCodec({ h264: true, browser: 'unknown', graphics: v107({ avc420: 3 }) })).toBe('H.264 (AVC 4:2:0), decoded by the browser');
+    // Without the session's report (Diagnostics opened before the VM confirmed): the decoder IronRDP opened.
+    expect(pictureCodec({ h264: true, browser: 'unknown', decoder: { codec: 'avc1.42E01F' } })).toBe('H.264 (AVC 4:2:0, avc1.42E01F), decoded by the browser');
   });
 
-  it("is RDP's other codecs otherwise, and says why", () => {
-    expect(pictureCodec({ h264: false, browser: 'yes' })).toBe("RDP's other codecs: H.264 is off in the settings");
+  it("is RDP's other codecs otherwise, by name, and says why", () => {
+    const planar = v107({ planar: 12, clearCodec: 3, progressive: 2 });
+    expect(pictureCodec({ h264: false, browser: 'yes', graphics: planar })).toBe("RDP's other codecs (ClearCodec, Planar, RemoteFX Progressive): H.264 is off in the settings");
+    expect(pictureCodec({ h264: true, browser: 'no', graphics: planar })).toBe("RDP's other codecs (ClearCodec, Planar, RemoteFX Progressive): this browser does not decode H.264");
+    expect(pictureCodec({ h264: true, browser: 'yes', graphics: { ...planar, version: '8', avc420: false, avc444: false } })).toBe(
+      "RDP's other codecs (ClearCodec, Planar, RemoteFX Progressive): the VM did not allow H.264"
+    );
+    expect(pictureCodec({ h264: true, browser: 'yes', graphics: planar })).toBe("RDP's other codecs (ClearCodec, Planar, RemoteFX Progressive) so far: the VM has sent no H.264 picture");
     expect(pictureCodec({ h264: true, browser: 'no' })).toBe("RDP's other codecs: this browser does not decode H.264");
-    expect(pictureCodec({ h264: true, browser: 'yes' })).toBe("RDP's other codecs so far: the VM has sent no H.264 picture");
+  });
+
+  it('says when the VM sends H.264 4:4:4, which the browser cannot draw, and the policy behind it', () => {
+    expect(pictureCodec({ h264: true, browser: 'yes', graphics: v107({ avc444: 40, planar: 1 }) })).toBe(
+      'H.264 4:4:4 (AVC444), which this browser cannot draw: the VM has the policy “Prioritize H.264/AVC 444 graphics mode for Remote Desktop connections” on; also Planar'
+    );
   });
 
   it('is unknown without a session', () => {
     expect(pictureCodec(null)).toBe('No session');
+  });
+});
+
+describe('the graphics the VM confirmed', () => {
+  it('names the version of the graphics pipeline and whether it allows H.264, with the updates by codec', () => {
+    expect(graphicsText({ version: '10.7', avc420: true, avc444: true, updates: { avc420: 1204, clearCodec: 33 } })).toBe(
+      'Version 10.7, H.264 allowed; updates: H.264 4:2:0 1204, ClearCodec 33'
+    );
+    expect(graphicsText({ version: '8', avc420: false, avc444: false, updates: {} })).toBe('Version 8, without H.264; no update yet');
+  });
+
+  it('is not known before the VM confirms it, or with a client that does not tell', () => {
+    expect(graphicsText(null)).toBe('Not confirmed yet');
   });
 });
 

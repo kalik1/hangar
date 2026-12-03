@@ -180,20 +180,13 @@ export function parseRdpDefaults(text: string | undefined): RdpOptionValues {
 }
 
 /**
- * The user's choices after setting one option: a value the VM's defaults
- * give anyway is no choice (the user follows the VM again, also when its
- * defaults change later).
+ * The user's choices after setting one option. Every choice is kept, also
+ * one equal to the VM's default of the moment, so a later change of the
+ * VM's defaults never overrides it; "Reset to the VM's defaults" forgets
+ * them all.
  */
-export function chooseRdpOption(
-  user: Partial<RdpConsoleSettings>,
-  vmDefaults: Partial<RdpConsoleSettings> | undefined,
-  key: RdpOption,
-  value: boolean
-): Partial<RdpConsoleSettings> {
-  const next = { ...user };
-  if (effectiveRdpSettings(vmDefaults, {}).values[key] === value) delete next[key];
-  else next[key] = value;
-  return next;
+export function chooseRdpOption(user: Partial<RdpConsoleSettings>, key: RdpOption, value: boolean): Partial<RdpConsoleSettings> {
+  return { ...user, [key]: value };
 }
 
 /**

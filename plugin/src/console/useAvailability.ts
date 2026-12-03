@@ -1,7 +1,9 @@
 /*
  * Whether a VM offers each console kind (kinds.ts, `availability`), with
  * the kinds' checks run while a console of the VM is shown: the remote
- * desktop asks the guest bridge whether the VM answers RDP.
+ * desktop asks the guest bridge whether the VM answers RDP. And which
+ * kinds the cluster serves at all (`served`): without the guest bridge the
+ * remote desktop is left out.
  */
 
 import React from 'react';
@@ -60,6 +62,35 @@ export function useConsoleAvailability(
     // kinds and keys are read through sig.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [vm, vmi, answers, sig]
+  );
+}
+
+/**
+ * The kinds the cluster serves (`served`), in their order: a kind whose
+ * answer is false is left out; one still being asked, one the cluster
+ * cannot tell about and one without `served` stay.
+ */
+export function useServedKinds(kinds: readonly ConsoleKind[] = CONSOLE_KINDS): readonly ConsoleKind[] {
+  const sig = kinds.map(k => k.id).join('|');
+  const [refused, setRefused] = React.useState<{ sig: string; ids: string[] }>({ sig, ids: [] });
+  React.useEffect(() => {
+    let alive = true;
+    for (const k of kinds) {
+      k.served?.().then(
+        ok => alive && ok === false && setRefused(r => ({ sig, ids: [...(r.sig === sig ? r.ids : []), k.id] })),
+        () => undefined
+      );
+    }
+    return () => {
+      alive = false;
+    };
+    // kinds is read through sig.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig]);
+  return React.useMemo(
+    () => (refused.sig === sig && refused.ids.length ? kinds.filter(k => !refused.ids.includes(k.id)) : kinds),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sig, refused]
   );
 }
 

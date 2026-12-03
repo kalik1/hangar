@@ -35,6 +35,7 @@ import Button from '@mui/material/Button';
 import React from 'react';
 import { A_RDP_DEFAULTS } from '../../model/rdp';
 import { RdpConsoleSettings, reconnectNeeded } from '../../model/rdpOptions';
+import { LED } from '../../ui/tokens';
 import { useTokens } from '../../ui/useTokens';
 import { ClipboardTray } from '../ClipboardTray';
 import { IronRdp, loadIronRdp } from '../ironrdp';
@@ -80,7 +81,7 @@ import { useAutoResolution } from './useAutoResolution';
 import { CapturedPointer, CaptureHint, useMouseCapture } from './useMouseCapture';
 import { useRdpClipboard } from './useRdpClipboard';
 import { useRdpFiles } from './useRdpFiles';
-import { isPrintRow, printerUnavailable, useRdpPrinter } from './useRdpPrinter';
+import { printerUnavailable, useRdpPrinter } from './useRdpPrinter';
 import { useRdpSettings } from './useRdpSettings';
 import { useRdpSound } from './useRdpSound';
 import { useSharedFolder } from './useSharedFolder';
@@ -405,17 +406,19 @@ export function RdpConsole(props: RdpConsoleProps) {
   const statusExtra = !connected
     ? undefined
     : clip.note ?? files.note ?? printer.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
-  // File transfer and the printer: as the open connection has them, else as the next one will.
-  const filesOn = (sessionSettings ?? settings.values).fileTransfer;
+  // File transfer, the printer and sound: as the open connection has them, else as the next one will.
+  const sessionOrNext = sessionSettings ?? settings.values;
+  const filesOn = sessionOrNext.fileTransfer;
   const noPrinter = printerUnavailable(ironrdp.backend);
-  const printerOn = (sessionSettings ?? settings.values).printer && !noPrinter;
+  const printerOn = sessionOrNext.printer && !noPrinter;
   const showFiles = filesOn || printerOn || files.state.items.length > 0 || printer.state.jobs.length > 0;
   const filesUnseen = files.state.unseen || printer.state.unseen;
-  const saveable = files.rows.filter(r => r.direction === 'from-vm' && r.actions.some(a => a.id === 'save' && a.label === 'Save'));
+  const saveable = files.rows.filter(r => r.direction === 'from-vm' && r.actions.some(a => a.id === 'save'));
   const canType = view.interactive;
   const notConnected = 'Available when the remote desktop is connected';
-  // The session's sound as it opened; before one, as the next one will.
-  const soundOn = sound.player.available && (sessionSettings ?? settings.values).audio;
+  const soundOn = sound.player.available && sessionOrNext.audio;
+  // Pop-ups open inside the console in fullscreen (the rest of the page is not shown).
+  const popupContainer = fullscreen.on ? shellRef.current : null;
 
   return (
     <ConsoleShell ref={shellRef} label={`Remote desktop of ${name}`} minHeight={props.minHeight}>
@@ -447,7 +450,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         <ToolTextButton
           icon="mdi:clipboard-text-outline"
           label="Clipboard"
-          dot={clip.state.vm?.unseen ? '#2FBF71' : undefined}
+          dot={clip.state.vm?.unseen ? LED.on : undefined}
           onClick={e => {
             setClipAnchor(e.currentTarget);
             clip.seen();
@@ -460,7 +463,7 @@ export function RdpConsole(props: RdpConsoleProps) {
           <ToolTextButton
             icon="mdi:file-arrow-up-down-outline"
             label="Files"
-            dot={filesUnseen ? '#2FBF71' : undefined}
+            dot={filesUnseen ? LED.on : undefined}
             onClick={e => {
               setFilesAnchor(e.currentTarget);
               files.seen();
@@ -485,7 +488,7 @@ export function RdpConsole(props: RdpConsoleProps) {
           setting={settings.values.sharedFolder}
           connected={connected}
           sessionHasDrive={!!sessionSettings?.sharedFolder}
-          container={fullscreen.on ? shellRef.current : null}
+          container={popupContainer}
           onOpenChange={setSharePanel}
         />
         <ToolButton
@@ -507,7 +510,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         <ToolTextButton
           icon="mdi:cog-outline"
           label="Settings"
-          dot={pending.length ? '#E0A030' : undefined}
+          dot={pending.length ? LED.standby : undefined}
           onClick={e => setSettingsAnchor(e.currentTarget)}
           aria-haspopup="dialog"
           aria-expanded={!!settingsAnchor}
@@ -616,6 +619,7 @@ export function RdpConsole(props: RdpConsoleProps) {
           settings={sessionSettings}
           resolution={resolution}
           watch={() => socketWatch.current}
+          graphics={() => desktopRef.current?.graphicsCodecs() ?? null}
           logLevel={ironrdp.logLevel ?? 'WARN'}
           onClose={() => showDiagnostics(false)}
         />
@@ -631,13 +635,13 @@ export function RdpConsole(props: RdpConsoleProps) {
         onSend={clip.sendFromTray}
         onCopy={clip.copyVmToHost}
         pictureFromPaste={pastedPicture}
-        container={fullscreen.on ? shellRef.current : null}
+        container={popupContainer}
       />
       <FilesPanel
         anchorEl={filesAnchor}
         onClose={() => setFilesAnchor(null)}
         rows={[...printer.rows, ...files.rows]}
-        onAction={(rowId, actionId) => (isPrintRow(rowId) ? printer.action(rowId, actionId) : files.action(rowId, actionId))}
+        onAction={(row, actionId) => (row.source === 'printer' ? printer : files).action(row.id, actionId)}
         help={[
           filesOn
             ? 'Drop files or folders on the remote desktop, or send them from here, then paste them in a folder of the VM (Ctrl+V) within 60 s. Files and folders you copy in the VM show here, to save on this computer. Up to 2 GB per file.'
@@ -672,7 +676,7 @@ export function RdpConsole(props: RdpConsoleProps) {
               }
             : undefined
         }
-        container={fullscreen.on ? shellRef.current : null}
+        container={popupContainer}
       />
       <RdpSettingsMenu
         anchorEl={settingsAnchor}
@@ -682,7 +686,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         onReconnect={reconnectNow}
         diagnostics={diagnostics}
         onDiagnostics={showDiagnostics}
-        container={fullscreen.on ? shellRef.current : null}
+        container={popupContainer}
         unavailable={{
           ...(mouse.relativeMouse === 'unsupported' ? { relativeMouse: RELATIVE_UNSUPPORTED_SETTING } : {}),
           ...(share.unavailable ? { sharedFolder: share.unavailable } : {}),

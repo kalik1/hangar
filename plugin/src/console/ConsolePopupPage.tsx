@@ -24,20 +24,22 @@ import { KindConsole } from './KindConsole';
 import { ConsoleKind, consoleKind, KindAction } from './kinds';
 import { consolePopupKey, consolePopupTitle, POPUP_ROUTE_NAME } from './popup';
 import { useAnnouncePopup } from './popupPresence';
-import { useConsoleAvailability, useShownAvailability } from './useAvailability';
+import { useConsoleAvailability, useServedKinds, useShownAvailability } from './useAvailability';
 import { useVmStatus } from './useVmStatus';
 
 export function ConsolePopupPage() {
   const params = useParams<{ namespace: string; name: string; kind?: string }>();
   const { namespace, name } = params;
-  const kind = consoleKind(params.kind);
+  // A kind the cluster does not serve (the remote desktop without the guest bridge) is not offered: its route shows the first kind.
+  const kinds = useServedKinds();
+  const kind = consoleKind(params.kind, kinds);
   const cluster = resolveCluster();
   const t = useTokens();
   const history = useHistory();
   const status = useVmStatus(namespace, name, cluster);
   const vm = status.vm;
   const allowed = useConsoleAccess(namespace);
-  const availabilities = useConsoleAvailability(vm, status.vmi);
+  const availabilities = useConsoleAvailability(vm, status.vmi, kinds);
   const availability = useShownAvailability(`${kind.id}/${vm?.metadata.uid ?? ''}/${status.vmi?.metadata.uid ?? ''}`, availabilities[kind.id]);
 
   useAnnouncePopup(consolePopupKey(cluster, namespace, name), kind.id);
@@ -106,7 +108,7 @@ export function ConsolePopupPage() {
           </Box>
         )}
         <Box sx={{ flex: 1 }} />
-        <ConsoleKindToggle value={kind.id} onChange={switchKind} allowed={allowed} availability={availabilities} chassis />
+        <ConsoleKindToggle value={kind.id} onChange={switchKind} allowed={allowed} availability={availabilities} kinds={kinds} chassis />
         <Button
           size="small"
           onClick={() => showInHangar()}

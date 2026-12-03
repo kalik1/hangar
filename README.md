@@ -308,20 +308,22 @@ The console's options, with Hangar's defaults:
 
 The console's **Settings** (toolbar) shows each option at its value for
 you: your own choice, else the VM's default, else Hangar's. Your changes
-are kept for this VM in your browser; **Reset to the VM's defaults**
-forgets them. An option that is agreed with the guest when the session
+are kept for this VM in your browser, also when the VM's defaults change
+later; **Reset to the VM's defaults** forgets them. An option that is agreed with the guest when the session
 opens (H.264, relative mouse, sound, file transfer, the printer, the shared
 folder) applies from the next connection: the menu says so and offers
 **Reconnect now** (you sign in again). At the bottom of the menu,
 **Diagnostics** (off by default, for this browser) shows under the screen
-the session's details, the picture's codec (H.264 when the browser decodes
-the VM's H.264 pictures), the video's rate, the throughput each way, the
+the session's details, the graphics the VM agreed to and the codecs it
+sends (H.264 when the browser decodes the VM's H.264 pictures, or which of
+RDP's other codecs and why), the video's rate, the throughput each way, the
 VM's address, the remote desktop client's version and a log of the
 session, with **Copy report** for a problem report. While it is on, the
 remote desktop client also logs its own steps there, from the next page
 load.
 
-It needs the guest bridge (above), the role `hangar-vm-operator` (or
+It needs the guest bridge (above; without it Hangar offers no remote
+desktop at all), the role `hangar-vm-operator` (or
 `hangar-vm-admin`), and in a Windows guest (Pro, Enterprise, Education or
 Server; Home has no RDP server):
 
@@ -352,8 +354,11 @@ and signing in there ends the RDP session. Linux guests work on a best
 effort basis, with RDP switched on in Configure, and an RDP server that
 speaks TLS:
 gnome-remote-desktop (recommended), or xrdp with `security_layer=tls`
-(xrdp opens a session of its own). On Headlamp desktop the remote desktop
-client may not load: the console then says it is unavailable there.
+(xrdp opens a session of its own). Hangar speaks TLS 1.2 with every
+guest: an RDP server that knows only TLS 1.0 or 1.1 (a very old xrdp,
+Windows Server 2008 R2 without its updates) is refused. On Headlamp
+desktop the remote desktop client may not load (untested): the console
+then says it is unavailable there.
 
 **Fullscreen** (toolbar) fills the screen with the VM's desktop; the
 toolbar slides in when the pointer reaches the top edge. In Chrome and
@@ -413,7 +418,8 @@ default) turns it off from the next connection.
 
 With **Shared folder** on (Settings, or the VM's console defaults), in
 Chrome and Edge on https, a session gets the drive **Hangar** ("Hangar on
-…" in This PC, `\\tsclient\Hangar`); **Share folder** in the toolbar picks
+Hangar" in This PC: Hangar is the client's name in every session,
+`\\tsclient\Hangar`); **Share folder** in the toolbar picks
 a folder of your computer for it (the browser asks to let Hangar edit its
 files) until the session ends, or **Stop sharing**. The VM works on the
 files directly and reaches nothing outside that folder. A file the VM

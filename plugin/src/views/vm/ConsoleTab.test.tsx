@@ -8,7 +8,7 @@ import { Obj } from '../../model/types';
 import { PowerState } from '../../model/vm';
 import { ConsoleTab } from './ConsoleTab';
 
-const state = vi.hoisted(() => ({ access: {} as Record<string, boolean>, path: '', hash: '', rdpCheck: undefined as unknown }));
+const state = vi.hoisted(() => ({ access: {} as Record<string, boolean>, path: '', hash: '', rdpCheck: undefined as unknown, rdpServed: true }));
 
 // The real kinds, switch and notice; the consoles themselves, the cluster
 // and the guest bridge stay out: the remote desktop's check answers
@@ -24,6 +24,8 @@ vi.mock('../../console', async () => {
       Object.fromEntries(kinds.CONSOLE_KINDS.map(k => [k.id, kinds.kindAvailability(k, vm, { vmi, check: k.id === 'rdp' ? state.rdpCheck : undefined })])),
     KindConsole: (p: KindConsoleProps) => <p>{`${typeof p.kind === 'string' ? p.kind : p.kind.id} console of ${p.name}`}</p>,
     useConsoleAccess: () => state.access,
+    // The cluster serves the remote desktop unless state.rdpServed says not (no guest bridge).
+    useServedKinds: () => kinds.CONSOLE_KINDS.filter(k => k.id !== 'rdp' || state.rdpServed),
     useConsolePopupOpen: () => false,
     closePopup: vi.fn(),
     consolePopupKey: () => 'main/demo/web-01',
@@ -68,9 +70,19 @@ beforeEach(() => {
   state.path = '';
   state.hash = '';
   state.rdpCheck = undefined;
+  state.rdpServed = true;
 });
 
 describe('Console tab', () => {
+  it('without the guest bridge the remote desktop disappears: not in the switch, and its path shows the graphical console', () => {
+    state.rdpServed = false;
+    show('rdp', windowsVm());
+    expect(screen.queryByRole('button', { name: /Remote desktop/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Graphical' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('vnc console of win-01')).toBeTruthy();
+    expect(screen.queryByText(/guest bridge/)).toBeNull();
+  });
+
   it('shows the kind of its path, and switches kind through the path', () => {
     show('serial');
     expect(screen.getByText(`serial console of ${linuxVm().metadata.name}`)).toBeTruthy();

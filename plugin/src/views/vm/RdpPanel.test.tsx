@@ -85,9 +85,12 @@ describe('Configure → Remote desktop (RDP)', () => {
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('says when an annotation written by hand is not valid, and what Hangar uses', () => {
-    show(vmWith({ 'hangar.magesgate.com/rdp-port': 'rdp' }));
+  it('says when a value written by hand is not valid, and what Hangar uses, in plain words', () => {
+    const { container } = show(vmWith({ 'hangar.magesgate.com/rdp': 'maybe', 'hangar.magesgate.com/rdp-port': 'rdp' }));
+    expect(screen.getByText(/“maybe” is not Automatic, On or Off: Hangar uses Automatic/)).toBeTruthy();
     expect(screen.getByText(/“rdp” is not a port: Hangar uses 3389/)).toBeTruthy();
+    // Kubernetes details only behind the Kubernetes switch (off here).
+    expect(container.textContent).not.toMatch(/annotation/i);
   });
 
   it('is read-only for a user who cannot change the VM', () => {
@@ -151,15 +154,17 @@ describe("Configure → Remote desktop (RDP): the console's defaults", () => {
     expect(state.patches).toEqual([{ metadata: { annotations: { 'hangar.magesgate.com/rdp': 'on', 'hangar.magesgate.com/rdp-port': null } } }]);
   });
 
-  it('says when the annotation written by hand is not valid, and what Hangar uses', () => {
-    show(vmWith({ [DEFAULTS]: '{h264: false}' }));
-    expect(screen.getByText(/“\{h264: false\}” is not a JSON object: the console uses the built-in defaults/)).toBeTruthy();
+  it('says when the defaults written by hand cannot be read, and what Hangar uses, in plain words', () => {
+    const { container } = show(vmWith({ [DEFAULTS]: '{h264: false}' }));
+    expect(screen.getByText(/“\{h264: false\}” cannot be read: the console uses the built-in defaults/)).toBeTruthy();
     expect(option('H.264 video').checked).toBe(true);
+    expect(container.textContent).not.toMatch(/annotation|JSON/);
   });
 
-  it('says which options of the annotation are ignored', () => {
-    show(vmWith({ [DEFAULTS]: '{"h264": "no"}' }));
-    expect(screen.getByText(/h264 is not true or false: ignored/)).toBeTruthy();
+  it('says which options of the defaults are ignored, by their names', () => {
+    const { container } = show(vmWith({ [DEFAULTS]: '{"h264": "no"}' }));
+    expect(screen.getByText(/H\.264 video is not on or off: ignored/)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/annotation/);
   });
 
   it('is read-only for a user who cannot change the VM', () => {
