@@ -4,6 +4,7 @@ import type { IronRdp } from '../ironrdp';
 import {
   enableFiles,
   mountRemoteDesktop,
+  PRINTER_DEVICE_ID,
   RDP_PROTOCOL,
   sessionConfig,
   SHARED_FOLDER_DEVICE_ID,
@@ -109,6 +110,61 @@ describe('the IronRDP session configuration', () => {
       for (const c of cases) {
         expect(extensions(c.built)).not.toContainEqual(expect.objectContaining({ ext: 'drives' }));
         expect(extensions(c.built)).not.toContainEqual(expect.objectContaining({ ext: 'drive_request_callback' }));
+      }
+    });
+  });
+
+  describe('the printer', () => {
+    const withPrinter = {
+      ...backend,
+      printJobStreamCallbacks: (cb: unknown) => ({ ext: 'print_job_stream_callbacks', cb }),
+      printerName: (name: string) => ({ ext: 'printer_name', name }),
+      printerDriverName: (driver: string) => ({ ext: 'printer_driver_name', driver }),
+      printerDeviceId: (id: number) => ({ ext: 'printer_device_id', id }),
+    };
+    const printer = { onJobData: () => undefined, onJobComplete: () => undefined };
+
+    it('on by default: one printer "Hangar (browser)" with the Microsoft Print to PDF driver, its jobs to the console', () => {
+      const r = recorder();
+      sessionConfig(r.builder as any, withPrinter, { ...options, printer });
+      expect(extensions(r.calls)).toEqual(
+        expect.arrayContaining([
+          { ext: 'print_job_stream_callbacks', cb: printer },
+          { ext: 'printer_name', name: 'Hangar (browser)' },
+          { ext: 'printer_driver_name', driver: 'Microsoft Print to PDF' },
+          { ext: 'printer_device_id', id: PRINTER_DEVICE_ID },
+        ])
+      );
+    });
+
+    it('its device is not the shared folder\'s: both can be announced in one session', () => {
+      expect(PRINTER_DEVICE_ID).not.toBe(SHARED_FOLDER_DEVICE_ID);
+      const r = recorder();
+      const both = {
+        ...withPrinter,
+        drives: (list: unknown) => ({ ext: 'drives', list }),
+        driveRequestCallback: (cb: unknown) => ({ ext: 'drive_request_callback', cb }),
+      };
+      sessionConfig(r.builder as any, both, {
+        ...options,
+        settings: { ...builtInRdpSettings(), sharedFolder: true },
+        printer,
+        drive: { name: 'Hangar', request: () => undefined },
+      });
+      expect(extensions(r.calls)).toContainEqual({ ext: 'printer_device_id', id: PRINTER_DEVICE_ID });
+      expect(extensions(r.calls)).toContainEqual({ ext: 'drives', list: [{ deviceId: SHARED_FOLDER_DEVICE_ID, name: 'Hangar' }] });
+    });
+
+    it('announces none with the setting off, without the console\'s callbacks, or in a build without the printer', () => {
+      const partial: Record<string, unknown> = { ...withPrinter };
+      delete partial.printerDeviceId;
+      const cases = [
+        sessionConfig(recorder().builder as any, withPrinter, { ...options, settings: { ...builtInRdpSettings(), printer: false }, printer }),
+        sessionConfig(recorder().builder as any, withPrinter, options),
+        sessionConfig(recorder().builder as any, partial, { ...options, printer }),
+      ] as { built: [string, unknown][] }[];
+      for (const c of cases) {
+        expect(extensions(c.built)).not.toContainEqual(expect.objectContaining({ ext: expect.stringMatching(/^print/) }));
       }
     });
   });

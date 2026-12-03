@@ -302,16 +302,18 @@ The console's options, with Hangar's defaults:
 - `captureFullscreen` (Capture the mouse in fullscreen): on, **Capture mouse**
   also makes the console fullscreen.
 - `fileTransfer` (File transfer): on.
+- `printer` (Printer): on. The VM gets the printer "Hangar (browser)",
+  whose jobs come to the browser as PDFs (below).
 - `sharedFolder` (Shared folder): off. Chrome and Edge only (below).
 
 The console's **Settings** (toolbar) shows each option at its value for
 you: your own choice, else the VM's default, else Hangar's. Your changes
 are kept for this VM in your browser; **Reset to the VM's defaults**
 forgets them. An option that is agreed with the guest when the session
-opens (H.264, relative mouse, sound, the shared folder) applies from the
-next connection: the menu says so and offers **Reconnect now** (you sign in
-again). At the bottom of the menu, **Diagnostics** (off by default, for this
-browser) shows under the screen
+opens (H.264, relative mouse, sound, file transfer, the printer, the shared
+folder) applies from the next connection: the menu says so and offers
+**Reconnect now** (you sign in again). At the bottom of the menu,
+**Diagnostics** (off by default, for this browser) shows under the screen
 the session's details, the picture's codec (H.264 when the browser decodes
 the VM's H.264 pictures), the video's rate, the throughput each way, the
 VM's address, the remote desktop client's version and a log of the
@@ -422,6 +424,20 @@ folders, the drive shows 1 TB free whatever your disk has, and on Linux
 and other case-sensitive file systems names must match in case. Firefox and Safari
 have no Share folder (the browser cannot give a page a folder). Windows
 turns the drive off with the policy "Do not allow drive redirection".
+
+With **Printer** on (the default), the VM has the printer **Hangar
+(browser)** (Windows lists it as "Hangar (browser) (redirected …)", the
+session's default printer). Windows turns each print job into a PDF with
+its Microsoft Print to PDF driver (there by default in Windows 10 and 11)
+and the job comes to the console's **Files** panel (a dot on the button),
+named after the VM and the time, `<VM> print 2026-12-03 101542.pdf`:
+**Open** shows it in a new tab of the browser, to read it or print it on
+your computer; **Save** keeps it (in Chrome and Edge on https you pick
+where, other browsers put it in their downloads). Up to 128 MiB per job;
+the panel says when a job was larger, or when the session ended before
+it arrived. Jobs stay in the panel, in the browser's memory, until you
+remove them or close the console. Windows turns the printer off with the
+policy "Do not allow client printer redirection".
 
 ### The image library
 

@@ -8,7 +8,8 @@
  * itself (useMouseCapture.tsx), with absolute positions or, where the
  * guest takes them, relative events (relativeMouse.ts). With the File
  * transfer setting on, each session gets IronRDP's file transfer provider
- * (fileProvider.ts).
+ * (fileProvider.ts); with the Printer setting on, the VM gets the printer
+ * "Hangar (browser)", whose jobs come to the console (printJobs.ts).
  */
 
 import type { RdpConsoleSettings } from '../../model/rdpOptions';
@@ -17,6 +18,7 @@ import type { DesktopTarget } from './autoResolution';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
 import type { FileTransferProvider, IronStorage } from './fileProvider';
 import type { PointerGeometry } from './pointer';
+import { PRINTER_DRIVER, PRINTER_NAME, PrintJobStreamCallbacks } from './printJobs';
 import type { DriveReply, DriveRequest } from './sharedFolder';
 import type { DesktopSize } from './signIn';
 
@@ -34,6 +36,9 @@ const AUTH_TOKEN = 'kubernetes';
 
 /** The shared folder's RDPDR device (unique among the session's drives and printers). */
 export const SHARED_FOLDER_DEVICE_ID = 100;
+
+/** The printer's RDPDR device (IronRDP's default for its one printer). */
+export const PRINTER_DEVICE_ID = 2;
 
 /** The shared folder's drive for a session (useSharedFolder.ts). */
 export interface DriveHooks {
@@ -69,6 +74,8 @@ export interface ConnectOptions {
   onPointerPosition?: (x: number, y: number) => void;
   /** The shared folder's drive, where this browser can share a folder; announced when the setting is on. */
   drive?: DriveHooks;
+  /** The console's spooler for the printer's jobs (printJobs.ts); the printer is announced when the setting is on. */
+  printer?: PrintJobStreamCallbacks;
 }
 
 /** The parts of IronRDP's ConfigBuilder the console uses. */
@@ -95,8 +102,15 @@ type Extensions = Partial<
       drives: (list: { deviceId: number; name: string }[]) => unknown;
       driveRequestCallback: (cb: (req: DriveRequest) => void) => unknown;
       driveReply: (reply: DriveReply) => unknown;
+      printJobStreamCallbacks: (callbacks: PrintJobStreamCallbacks) => unknown;
+      printerName: (name: string) => unknown;
+      printerDriverName: (driver: string) => unknown;
+      printerDeviceId: (id: number) => unknown;
     }
 >;
+
+/** IronRDP's extension factories the printer needs (iron-remote-desktop-rdp). */
+export const PRINTER_EXTENSIONS = ['printJobStreamCallbacks', 'printerName', 'printerDriverName', 'printerDeviceId'] as const;
 
 /**
  * The configuration of a session: through Headlamp to the guest bridge, as
@@ -111,8 +125,9 @@ type Extensions = Partial<
  * mouse input is announced while the relative mouse setting is on (the
  * guest says in its input flags whether it takes it). With the shared
  * folder setting on (and a drive to serve it), the drive is announced to
- * the VM. The one place where the settings negotiated at connection time
- * reach IronRDP.
+ * the VM; with the printer setting on, the printer "Hangar (browser)" with
+ * the "Microsoft Print to PDF" driver: the VM makes each job a PDF. The one
+ * place where the settings negotiated at connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -142,6 +157,14 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
     b = b
       .withExtension(backend.drives([{ deviceId: SHARED_FOLDER_DEVICE_ID, name: o.drive.name }]))
       .withExtension(backend.driveRequestCallback(o.drive.request));
+  }
+  if (o.settings.printer && o.printer && PRINTER_EXTENSIONS.every(name => typeof backend[name] === 'function')) {
+    const ext = backend as Required<Extensions>;
+    b = b
+      .withExtension(ext.printJobStreamCallbacks(o.printer))
+      .withExtension(ext.printerName(PRINTER_NAME))
+      .withExtension(ext.printerDriverName(PRINTER_DRIVER))
+      .withExtension(ext.printerDeviceId(PRINTER_DEVICE_ID));
   }
   return b.build();
 }

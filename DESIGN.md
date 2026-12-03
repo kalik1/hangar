@@ -330,6 +330,26 @@ history keeps growing, the tasks keep being followed.
     browser has no API the button is absent and the setting disabled
     ("Chrome and Edge only"). In fullscreen its panel opens inside the
     fullscreen element, like Clipboard, Files and Settings.
+  - Remote desktop printer (`console/rdp/useRdpPrinter.ts`, the model in
+    `printJobs.ts`): with the Printer option on (the default) a session
+    announces one printer, "Hangar (browser)", with the "Microsoft Print
+    to PDF" driver (IronRDP's printer redirection, device 2: the shared
+    folder is 100), so Windows renders each job to a PDF. IronRDP streams
+    each job's bytes to the page (`printJobStreamCallbacks`: start, data,
+    complete, error); one spooler per session collects them and the job
+    becomes a row of the Files panel (ids `print-<n>`, before the file
+    transfer's rows), named `<VM> print <date> <time>.pdf`. IronRDP keeps
+    a job to 128 MiB (and a write to 16 MiB, and the print data waiting
+    for the page to 128 MiB) and calls the error callback for nothing
+    else, so an error is reported as "Larger than 128 MiB"; the spooler
+    also stops collecting past 128 MiB itself. A job whose bytes do not
+    start with `%PDF-` is offered to save as `.prn`, never opened. Open
+    shows a PDF in a new tab from a `blob:` URL of type `application/pdf`
+    (the browser's PDF viewer; the tab's opener is cleared), kept until the
+    row is removed; Save writes to the file the user picks (Chromium on
+    https) or the browser's downloads. Jobs still printing when the session
+    ends are marked as lost. The Files button shows with the printer on
+    even with File transfer off; its dot covers both.
   - Clipboard sharing (Configure → Clipboard sharing, or the wizard's last
     step): a KubeVirt hook sidecar (feature gate `Sidecar`, KubeVirt's
     sidecar-shim image, a script in the ConfigMap `hangar-clipboard-hook`
@@ -884,7 +904,7 @@ plugin/
   src/console/               console kinds (kinds.ts: VNC, serial, RDP), screenshots, console windows;
                              rdp/: the remote desktop (sign-in, IronRDP's element, end reasons, clipboard,
                              sound, settings, Diagnostics, mouse capture, relative mouse and release keys,
-                             shared folder)
+                             shared folder, printer)
   src/api/                   resources, client, data provider, actions, metrics, guest
                              agent, permissions
   src/model/                 pure logic with unit tests: vm, vmspec, edit, vmoptions
@@ -1015,6 +1035,13 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   patch. The page confines paths itself (IronRDP passes what the VM
   sends), refusing every `..` rather than resolving it, since Windows
   sends canonical paths.
+- The printer needs no IronRDP patch either: the pinned web client has
+  printer redirection with its jobs streamed to JavaScript. Its error
+  callback gives no reason; in the pinned sources every cause is a size
+  limit, so the console names it "larger than 128 MiB" rather than
+  carrying a patch for the reason. Print jobs live in the console's
+  memory (a Blob per job), not in the origin's storage: a job is at most
+  128 MiB and goes away with its row or the console.
 - Diagnostics reads the picture's codec from outside IronRDP, which does
   not report the codec the VM chose: it watches the browser's WebCodecs
   `VideoDecoder` (a decoder IronRDP configures means the VM sends H.264
@@ -1169,6 +1196,10 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   attributes the VM sets, and tells nothing of the disk: the drive shows
   a fixed 1 TiB. Names are matched as the computer's file system does
   (case-sensitive on Linux). One folder at a time, for the session.
+- Remote desktop printer: Windows guests with the Microsoft Print to PDF
+  driver; up to 128 MiB per job. Windows gives no document name, so jobs
+  are named after the VM and the time. A job cannot be cancelled from the
+  console (cancel it in the VM's print queue).
 - Clipboard sharing needs spice-vdagent in the guest and an unlocked
   desktop session (a locked screen or the login screen has no agent), the
   KubeVirt `Sidecar` feature gate (cluster-wide: anyone who may edit VMs can
