@@ -55,7 +55,7 @@ function open(pools: Partial<PoolReading>, dvs: Obj[] = []) {
 describe('moving the disk of a powered-off VM to a thin datastore', () => {
   it('refuses a copy larger than what the pool really has free', () => {
     const r = open({ samples: [{ node: 'a', deviceClass: 'default', thinSize: 11.9 * GiB, thinDataPercent: 0 }] });
-    expect(r.text).toContain('The copy takes the full 32 GiB, and no host has that much free: a has the most, 11.9 GiB.');
+    expect(r.text).toContain('The copy takes the full 32 GiB, and no host that accepts it has that much free: a has the most, 11.9 GiB.');
     expect(r.disabled).toBe(true);
   });
 

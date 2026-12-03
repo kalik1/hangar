@@ -146,14 +146,17 @@ export function worstLevel(pools: HostPool[]): PoolLevel {
 /**
  * Whether a copy of `need` bytes fits: a powered-off move writes the disks
  * in full, zeros included, and a thin pool advertises more than it holds.
- * Undefined when no pool could be read.
+ * Only a host that still advertises that much is offered the disk, whatever
+ * its pool has free. Undefined when no pool could be read.
  */
 export function copyRoom(pools: HostPool[], need: number): { fits: boolean; note?: string } | undefined {
   const read = pools.filter(p => p.physFreeBytes !== undefined).sort((a, b) => (b.physFreeBytes as number) - (a.physFreeBytes as number));
   if (!read.length) return undefined;
-  const fit = read.filter(p => (p.physFreeBytes as number) >= need);
+  const offered = read.filter(p => (p.advertisedBytes ?? need) >= need);
+  if (!offered.length) return { fits: false, note: `No host accepts a disk of ${formatBytes(need)} there.` };
+  const fit = offered.filter(p => (p.physFreeBytes as number) >= need);
   const takes = `The copy takes the full ${formatBytes(need)}, and`;
-  if (!fit.length) return { fits: false, note: `${takes} no host has that much free: ${read[0].host} has the most, ${formatBytes(read[0].physFreeBytes as number)}.` };
-  if (fit.length === read.length) return { fits: true };
+  if (!fit.length) return { fits: false, note: `${takes} no host that accepts it has that much free: ${offered[0].host} has the most, ${formatBytes(offered[0].physFreeBytes as number)}.` };
+  if (fit.length === offered.length) return { fits: true };
   return { fits: true, note: `${takes} only ${fit.map(p => p.host).join(', ')} ${fit.length === 1 ? 'has' : 'have'} that much free: on another host it fails.` };
 }
