@@ -24,6 +24,9 @@
  * the top edge), and the mouse can be captured (useMouseCapture.tsx).
  * With the Shared folder option on, in Chrome and Edge, a folder of this
  * computer is shared with the VM for the session (useSharedFolder.ts).
+ * With the Printer option on, the VM has the printer "Hangar (browser)":
+ * its jobs come to the Files panel as PDFs, to open or save
+ * (useRdpPrinter.ts).
  */
 
 import Box from '@mui/material/Box';
@@ -75,6 +78,7 @@ import { useAutoResolution } from './useAutoResolution';
 import { CapturedPointer, CaptureHint, useMouseCapture } from './useMouseCapture';
 import { useRdpClipboard } from './useRdpClipboard';
 import { useRdpFiles } from './useRdpFiles';
+import { isPrintRow, printerUnavailable, useRdpPrinter } from './useRdpPrinter';
 import { useRdpSettings } from './useRdpSettings';
 import { useRdpSound } from './useRdpSound';
 import { useSharedFolder } from './useSharedFolder';
@@ -179,6 +183,7 @@ export function RdpConsole(props: RdpConsoleProps) {
     ownStorage: () => ironStorage(ironrdp.backend),
   });
   const share = useSharedFolder(ironrdp.backend);
+  const printer = useRdpPrinter({ vmName: name });
 
   const active = session.phase === 'connecting' || session.phase === 'connected';
   const connected = session.phase === 'connected';
@@ -233,6 +238,8 @@ export function RdpConsole(props: RdpConsoleProps) {
     clip.session();
     // The shared folder's drive, announced when the session opens with the setting on.
     const drive = options.sharedFolder ? share.session(r => desktop?.driveReply(r) ?? false) : undefined;
+    // The printer's jobs, announced when the session opens with the setting on.
+    const print = options.printer ? printer.session() : undefined;
     const fail = (e: unknown) => {
       if (!disposed) dispatch({ type: 'failed', epoch, message: connectError(e), now: Date.now() });
     };
@@ -282,6 +289,7 @@ export function RdpConsole(props: RdpConsoleProps) {
             audio: sound.player.available ? sound.player.play : undefined,
             onPointerPosition: mouse.onPointerPosition,
             drive,
+            printer: print,
           })
           .finally(() => {
             if (credentials.current === creds) credentials.current = null;
@@ -316,6 +324,7 @@ export function RdpConsole(props: RdpConsoleProps) {
       stopFollowing?.();
       // Before IronRDP disposes the provider: its transfers end with the session.
       files.ended();
+      if (print) printer.ended();
       desktop?.shutdown();
       // A connection that has not opened (stalled, or left) is closed at
       // once; an open session first says goodbye to the guest.
@@ -392,10 +401,13 @@ export function RdpConsole(props: RdpConsoleProps) {
 
   const statusExtra = !connected
     ? undefined
-    : clip.note ?? files.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
-  // File transfer: as the open connection has it, else as the next one will.
+    : clip.note ?? files.note ?? printer.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
+  // File transfer and the printer: as the open connection has them, else as the next one will.
   const filesOn = (sessionSettings ?? settings.values).fileTransfer;
-  const showFiles = filesOn || files.state.items.length > 0;
+  const noPrinter = printerUnavailable(ironrdp.backend);
+  const printerOn = (sessionSettings ?? settings.values).printer && !noPrinter;
+  const showFiles = filesOn || printerOn || files.state.items.length > 0 || printer.state.jobs.length > 0;
+  const filesUnseen = files.state.unseen || printer.state.unseen;
   const saveable = files.rows.filter(r => r.direction === 'from-vm' && r.actions.some(a => a.id === 'save' && a.label === 'Save'));
   const canType = view.interactive;
   const notConnected = 'Available when the remote desktop is connected';
@@ -445,14 +457,23 @@ export function RdpConsole(props: RdpConsoleProps) {
           <ToolTextButton
             icon="mdi:file-arrow-up-down-outline"
             label="Files"
-            dot={files.state.unseen ? '#2FBF71' : undefined}
+            dot={filesUnseen ? '#2FBF71' : undefined}
             onClick={e => {
               setFilesAnchor(e.currentTarget);
               files.seen();
+              printer.seen();
             }}
             aria-haspopup="dialog"
             aria-expanded={!!filesAnchor}
-            tooltip={files.state.unseen ? 'Files: the VM copied files to save' : 'Files: send files to the VM, save files from it'}
+            tooltip={
+              files.state.unseen
+                ? 'Files: the VM copied files to save'
+                : printer.state.unseen
+                ? 'Files: a print job from the VM'
+                : filesOn
+                ? 'Files: send files to the VM, save files from it'
+                : 'Files: print jobs from the VM'
+            }
           />
         )}
         <SharedFolderButton
@@ -612,13 +633,20 @@ export function RdpConsole(props: RdpConsoleProps) {
       <FilesPanel
         anchorEl={filesAnchor}
         onClose={() => setFilesAnchor(null)}
-        rows={files.rows}
-        onAction={files.action}
-        help={
+        rows={[...printer.rows, ...files.rows]}
+        onAction={(rowId, actionId) => (isPrintRow(rowId) ? printer.action(rowId, actionId) : files.action(rowId, actionId))}
+        help={[
           filesOn
             ? 'Drop files or folders on the remote desktop, or send them from here, then paste them in a folder of the VM (Ctrl+V) within 60 s. Files and folders you copy in the VM show here, to save on this computer. Up to 2 GB per file.'
-            : 'File transfer is off: turn it on in Settings, it applies at the next connection.'
-        }
+            : 'File transfer is off: turn it on in Settings, it applies at the next connection.',
+          !printerOn
+            ? ''
+            : printer.state.refused
+            ? 'The VM did not take the “Hangar (browser)” printer in this session.'
+            : 'Print to “Hangar (browser)” in the VM: each print job shows here as a PDF, to open or save. Up to 128 MiB per job.',
+        ]
+          .filter(Boolean)
+          .join(' ')}
         send={
           filesOn
             ? {
@@ -632,7 +660,15 @@ export function RdpConsole(props: RdpConsoleProps) {
             : undefined
         }
         onSaveAll={saveable.length > 1 ? files.saveAll : undefined}
-        onClear={files.state.items.some(t => t.phase === 'done' || t.phase === 'failed' || t.phase === 'cancelled') ? files.clear : undefined}
+        onClear={
+          files.state.items.some(t => t.phase === 'done' || t.phase === 'failed' || t.phase === 'cancelled') ||
+          printer.state.jobs.some(j => j.phase !== 'printing')
+            ? () => {
+                files.clear();
+                printer.clear();
+              }
+            : undefined
+        }
         container={fullscreen.on ? shellRef.current : null}
       />
       <RdpSettingsMenu
@@ -644,7 +680,10 @@ export function RdpConsole(props: RdpConsoleProps) {
         diagnostics={diagnostics}
         onDiagnostics={showDiagnostics}
         container={fullscreen.on ? shellRef.current : null}
-        unavailable={share.unavailable ? { sharedFolder: share.unavailable } : undefined}
+        unavailable={{
+          ...(share.unavailable ? { sharedFolder: share.unavailable } : {}),
+          ...(noPrinter ? { printer: noPrinter } : {}),
+        }}
       />
     </ConsoleShell>
   );
