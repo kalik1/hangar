@@ -17,6 +17,7 @@ behind master (H.264 through WebCodecs, drive redirection).
 | Patch | What |
 | --- | --- |
 | `0001` | EGFX: the version 10 capability sets also with an H.264 decoder that does AVC420 only (WebCodecs), since Windows 10 confirms H.264 only for clients advertising them. `GraphicsPipelineClient::with_v10_sets_for_avc420` in `crates/ironrdp-egfx/src/client/v10_with_avc420.rs` (with its tests), turned on in `crates/ironrdp-web/src/session.rs` |
+| `0002` | Web client: the server's pointer position updates (an application moving the pointer, such as a game centring it) reach JavaScript, so the console's captured mouse stays in step. The `pointer_position` builder extension (`pointerPosition(callback)` in `iron-remote-desktop-rdp`), in `crates/ironrdp-web/src/pointer_position.rs` with its session test; hooks in `session.rs` |
 
 ## Build
 
@@ -67,10 +68,11 @@ git commit -a -m "hangar: <what the patch does>"           # one commit per patc
 
 # regenerate the whole queue from the pin
 rm -f ../hangar/third_party/ironrdp/patches/*.patch
-git format-patch --zero-commit --no-signature --full-index \
+git format-patch -N --zero-commit --no-signature --full-index \
   -o ../hangar/third_party/ironrdp/patches "$IRONRDP_COMMIT"..HEAD
 ```
 
+(`-N` keeps `[PATCH]` in each subject, so the files of the patches already there do not change.)
 Then, in the Hangar repository: `node plugin/scripts/gen-ironrdp.mjs` (the build name changes),
 `third_party/ironrdp/build.sh`, the plugin's checks, and commit the patches with the generated
 file. To change an existing patch, amend its commit (`git rebase -i "$IRONRDP_COMMIT"`) and
