@@ -14,6 +14,8 @@
  * built-in, then the VM's defaults, then the user's choices for this VM in
  * this browser (useRdpSettings.ts): a connection opens with the settings of
  * the moment, and a change it cannot take offers to reconnect.
+ * The guest's sound plays through Web Audio (useRdpSound.ts), started by
+ * the Connect click, with Mute in the toolbar.
  */
 
 import Box from '@mui/material/Box';
@@ -35,6 +37,7 @@ import {
   StatusReadout,
   ToolbarDivider,
   ToolbarSpacer,
+  ToolButton,
   ToolTextButton,
 } from '../parts';
 import { rdpPath } from '../paths';
@@ -58,6 +61,7 @@ import {
 import { headlampSocket, SocketWatch, watchSocket } from './socket';
 import { useRdpClipboard } from './useRdpClipboard';
 import { useRdpSettings } from './useRdpSettings';
+import { useRdpSound } from './useRdpSound';
 
 /** The remote desktop's session options (kinds.ts): cool-down and stall timeout. */
 const SESSION = resolveKind('rdp').session;
@@ -149,6 +153,7 @@ export function RdpConsole(props: RdpConsoleProps) {
   live.current = { autoFocus, settings: settings.values };
   const [clipAnchor, setClipAnchor] = React.useState<HTMLElement | null>(null);
   const clip = useRdpClipboard({ screenRef, desktop: () => desktopRef.current, vmName: name });
+  const sound = useRdpSound();
 
   const active = session.phase === 'connecting' || session.phase === 'connected';
   const connected = session.phase === 'connected';
@@ -232,6 +237,7 @@ export function RdpConsole(props: RdpConsoleProps) {
             password: creds.password,
             desktopSize: connectionDesktopSize(screenOf(host)),
             settings: options,
+            audio: sound.player.available ? sound.player.play : undefined,
           })
           .finally(() => {
             if (credentials.current === creds) credentials.current = null;
@@ -273,6 +279,7 @@ export function RdpConsole(props: RdpConsoleProps) {
       setSessionSettings(null);
       setFocused(false);
       clip.ended();
+      sound.player.stop();
     };
     // A new connection per epoch; the rest is read through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -293,6 +300,8 @@ export function RdpConsole(props: RdpConsoleProps) {
 
   const signIn = (c: Credentials) => {
     credentials.current = c;
+    // Browsers start a page's sound only from a click: this one.
+    if (live.current.settings.audio) sound.player.start();
     dispatch({ type: 'connect' });
   };
 
@@ -336,6 +345,8 @@ export function RdpConsole(props: RdpConsoleProps) {
     : clip.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
   const canType = view.interactive;
   const notConnected = 'Available when the remote desktop is connected';
+  // The session's sound as it opened; before one, as the next one will.
+  const soundOn = sound.player.available && (sessionSettings ?? settings.values).audio;
 
   return (
     <ConsoleShell label={`Remote desktop of ${name}`} minHeight={props.minHeight}>
@@ -367,6 +378,22 @@ export function RdpConsole(props: RdpConsoleProps) {
           aria-haspopup="dialog"
           aria-expanded={!!clipAnchor}
           tooltip={clip.status.tooltip}
+        />
+        <ToolButton
+          icon={sound.muted ? 'mdi:volume-off' : 'mdi:volume-high'}
+          label="Mute"
+          pressed={sound.muted}
+          disabled={!soundOn}
+          tooltip={
+            !sound.player.available
+              ? 'This browser plays no sound'
+              : !soundOn
+              ? 'Sound is off in the settings'
+              : sound.muted
+              ? "The VM's sound is muted. Unmute"
+              : "Mute the VM's sound"
+          }
+          onClick={() => sound.setMuted(!sound.muted)}
         />
         <ToolTextButton
           icon="mdi:cog-outline"

@@ -62,6 +62,29 @@ describe('the IronRDP session configuration', () => {
     expect(r.calls.some(([m]) => m === 'withExtension')).toBe(false);
   });
 
+  describe('sound', () => {
+    const withSound = { ...backend, audioPlayback: (cb: unknown) => ({ ext: 'audio_playback', cb }) };
+    const play = () => undefined;
+
+    it("on (the default): the guest's sound comes to the console's player", () => {
+      const r = recorder();
+      sessionConfig(r.builder as any, withSound, { ...options, audio: play });
+      expect(extensions(r.calls)).toContainEqual({ ext: 'audio_playback', cb: play });
+    });
+
+    it('off in the settings: the session asks the guest for no sound', () => {
+      const r = recorder();
+      sessionConfig(r.builder as any, withSound, { ...options, audio: play, settings: { ...builtInRdpSettings(), audio: false } });
+      expect(extensions(r.calls)).not.toContainEqual(expect.objectContaining({ ext: 'audio_playback' }));
+    });
+
+    it('without a player (no Web Audio in this browser): no sound asked for', () => {
+      const r = recorder();
+      sessionConfig(r.builder as any, withSound, options);
+      expect(extensions(r.calls)).not.toContainEqual(expect.objectContaining({ ext: 'audio_playback' }));
+    });
+  });
+
   it('the subprotocol is the one the guest bridge selects', () => {
     expect(RDP_PROTOCOL).toBe('rdcleanpath.hangar.magesgate.com');
   });

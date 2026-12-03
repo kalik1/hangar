@@ -14,6 +14,7 @@ import { powerState } from '../../model/vm';
 import type { IronRdp } from '../ironrdp';
 import { RdpConsole } from './RdpConsole';
 import { settingsKey } from './settings';
+import { FakeContext, heard, wave } from './webAudio.fixture';
 
 const watch = vi.hoisted(() => ({ vm: null as Obj | null, vmi: null as Obj | null }));
 
@@ -100,8 +101,8 @@ function vmWith(annotations: Record<string, string> = {}) {
   watch.vm = vm;
 }
 
-function show() {
-  return render(<RdpConsole namespace="vms" name={watch.vm!.metadata.name} cluster="main" ironrdp={ironrdp} />);
+function show(rdp: IronRdp = ironrdp) {
+  return render(<RdpConsole namespace="vms" name={watch.vm!.metadata.name} cluster="main" ironrdp={rdp} />);
 }
 
 async function signIn() {
@@ -207,5 +208,105 @@ describe('Diagnostics', () => {
     closeSettings();
     expect(screen.queryByRole('region', { name: 'Diagnostics' })).toBeNull();
     expect(localStorage.getItem('hangar.console.rdp-diagnostics')).toBeNull();
+  });
+});
+
+describe('Sound', () => {
+  /** The audio outputs the console made (Web Audio's AudioContext). */
+  let outputs: FakeContext[] = [];
+  /** IronRDP with its audio extension: the callback ends up in the configuration. */
+  const withSound: IronRdp = {
+    backend: { ...ironrdp.backend, audioPlayback: (play: (m: unknown) => void) => ({ audioPlayback: play }) },
+  };
+  /** The callback the connection gave IronRDP, if any. */
+  const audioCallback = (n = 0) =>
+    (connections[n].extensions.find(e => (e as { audioPlayback?: unknown }).audioPlayback) as
+      | { audioPlayback: (m: unknown) => void }
+      | undefined)?.audioPlayback;
+
+  beforeEach(() => {
+    outputs = [];
+    vi.stubGlobal(
+      'AudioContext',
+      class extends FakeContext {
+        constructor() {
+          super();
+          outputs.push(this);
+        }
+      }
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("on by default: the Connect click starts the browser's sound, and the guest's sound plays", async () => {
+    show(withSound);
+    fireEvent.change(screen.getByLabelText('User name'), { target: { value: 'alice' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    // Within the click: browsers start a page's sound only from one.
+    expect(outputs).toHaveLength(1);
+    expect(outputs[0].calls).toEqual(['resume']);
+    await waitFor(() => expect(connections.length).toBe(1));
+    const play = audioCallback();
+    expect(play).toBeTypeOf('function');
+    act(() => play!(wave(960)));
+    expect(outputs[0].sources).toHaveLength(1);
+    expect(heard(outputs[0].sources[0], 0)!.level).toBe(1);
+  });
+
+  it('Mute in the toolbar silences it at once; pressed again, the sound is back', async () => {
+    show(withSound);
+    await signIn();
+    act(() => audioCallback()!(wave(960)));
+    const mute = screen.getByRole('button', { name: 'Mute' });
+    expect(mute.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(mute);
+    expect(mute.getAttribute('aria-pressed')).toBe('true');
+    expect(heard(outputs[0].sources[0], 0)!.level).toBe(0);
+    fireEvent.click(mute);
+    expect(heard(outputs[0].sources[0], 1)!.level).toBe(1);
+  });
+
+  it('the session that ends stops its sound; closing the console closes the output', async () => {
+    const view = show(withSound);
+    await signIn();
+    act(() => audioCallback()!(wave(960)));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+    });
+    await waitFor(() => expect(outputs[0].calls).toContain('suspend'));
+    expect(outputs[0].sources[0].stopped).toBe(true);
+    view.unmount();
+    expect(outputs[0].calls).toContain('close');
+  });
+
+  it("off by the VM's defaults: no sound asked for, none made, Mute says why it is off", async () => {
+    vmWith({ 'hangar.magesgate.com/rdp-defaults': '{"audio": false}' });
+    show(withSound);
+    await signIn();
+    expect(audioCallback()).toBeUndefined();
+    expect(outputs).toHaveLength(0);
+    const mute = screen.getByRole('button', { name: 'Mute' }) as HTMLButtonElement;
+    expect(mute.disabled).toBe(true);
+    expect(screen.getByLabelText('Sound is off in the settings')).toBeTruthy();
+  });
+
+  it('the settings menu offers Sound; changed during a session, it applies at the next connection', async () => {
+    show(withSound);
+    await signIn();
+    openSettings();
+    fireEvent.click(option('Sound'));
+    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}')).toEqual({ audio: false });
+    expect(screen.getByText('Applies at the next connection')).toBeTruthy();
+  });
+
+  it('in a browser without Web Audio, the session asks for no sound', async () => {
+    vi.stubGlobal('AudioContext', undefined);
+    show(withSound);
+    await signIn();
+    expect(audioCallback()).toBeUndefined();
+    expect((screen.getByRole('button', { name: 'Mute' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

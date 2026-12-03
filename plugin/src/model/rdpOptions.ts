@@ -62,8 +62,8 @@ export const RDP_OPTIONS = {
     default: true,
     applies: 'next-connection',
     label: 'Sound',
-    help: "The VM's sound plays in this browser.",
-    offered: false,
+    help: "The VM's sound plays in this browser (about 1.4 Mbit/s while it plays).",
+    offered: true,
   },
   // #60
   fileTransfer: {

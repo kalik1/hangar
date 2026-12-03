@@ -31,6 +31,8 @@ export interface ConnectOptions {
    * the options negotiated at connection time are read here.
    */
   settings: RdpConsoleSettings;
+  /** The console's sound player (soundPlayer.ts), IronRDP's audio callback; none where the browser plays no sound. */
+  audio?: (message: unknown) => void;
 }
 
 /** The parts of IronRDP's ConfigBuilder the console uses. */
@@ -46,15 +48,18 @@ interface ConfigBuilder {
   build(): unknown;
 }
 
-type Extensions = Partial<Record<'gfxH264', (enable: boolean) => unknown>>;
+type Extensions = Partial<
+  Record<'gfxH264', (enable: boolean) => unknown> & Record<'audioPlayback', (callback: (message: unknown) => void) => unknown>
+>;
 
 /**
  * The configuration of a session: through Headlamp to the guest bridge, as
  * the user (CredSSP runs in the browser with the guest), at a fixed size,
  * asking for H.264 through WebCodecs when the H.264 setting is on. IronRDP
  * offers H.264 only where the browser decodes it, and the graphics
- * pipeline's other codecs otherwise. The one place where the settings
- * negotiated at connection time reach IronRDP.
+ * pipeline's other codecs otherwise. With the sound setting on, the
+ * guest's sound (uncompressed PCM) goes to the console's player. The one
+ * place where the settings negotiated at connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -66,6 +71,10 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
     .withPassword(o.password)
     .withDesktopSize(o.desktopSize);
   if (typeof backend.gfxH264 === 'function') b = b.withExtension(backend.gfxH264(o.settings.h264));
+  // Without it IronRDP asks the guest for no sound at all (RDPSND off).
+  if (o.settings.audio && o.audio && typeof backend.audioPlayback === 'function') {
+    b = b.withExtension(backend.audioPlayback(o.audio));
+  }
   return b.build();
 }
 
