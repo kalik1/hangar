@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RdpConsoleSettings, reconnectNeeded } from '../../model/rdpOptions';
+import { RDP_OPTION_KEYS, RDP_OPTIONS, RdpConsoleSettings, reconnectNeeded } from '../../model/rdpOptions';
 import { RdpSettingsMenu } from './RdpSettingsMenu';
 import { settingsKey } from './settings';
 import { useRdpSettings } from './useRdpSettings';
@@ -52,7 +52,9 @@ describe("the remote desktop's settings menu", () => {
     expect(option('H.264 video').checked).toBe(false);
     expect(screen.getByText("This VM's default")).toBeTruthy();
     // Options the console does not do yet are not listed.
-    expect(screen.queryByRole('checkbox', { name: 'Sound' })).toBeNull();
+    for (const k of RDP_OPTION_KEYS.filter(o => !RDP_OPTIONS[o].offered)) {
+      expect(screen.queryByRole('checkbox', { name: RDP_OPTIONS[k].label })).toBeNull();
+    }
   });
 
   it('keeps a change for this VM in this browser, and says it is the user’s', () => {

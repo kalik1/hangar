@@ -3,6 +3,7 @@ import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { linuxVm, linuxVmi } from '../../model/guestinfo.fixture';
+import { RDP_OPTION_KEYS, RDP_OPTIONS } from '../../model/rdpOptions';
 import { Obj } from '../../model/types';
 import { RdpPanel } from './RdpPanel';
 
@@ -109,7 +110,9 @@ describe("Configure → Remote desktop (RDP): the console's defaults", () => {
     show(vmWith({}));
     expect(option('H.264 video').checked).toBe(true);
     // Options the console does not do yet are not offered.
-    expect(screen.queryByRole('checkbox', { name: 'Sound' })).toBeNull();
+    for (const k of RDP_OPTION_KEYS.filter(o => !RDP_OPTIONS[o].offered)) {
+      expect(screen.queryByRole('checkbox', { name: RDP_OPTIONS[k].label })).toBeNull();
+    }
   });
 
   it("shows the VM's defaults and saves a change as the rdp-defaults annotation, the rest untouched", async () => {
