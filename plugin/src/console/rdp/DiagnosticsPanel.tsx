@@ -127,7 +127,11 @@ export function DiagnosticsPanel(
       role="region"
       aria-label="Diagnostics"
       sx={{
+        // One height whatever its rows and log hold: a panel that grew with
+        // each line shrank the screen, and automatic resolution then asked
+        // the VM for a smaller desktop after every line (its own log line).
         flex: 'none',
+        height: 220,
         maxHeight: '40%',
         display: 'flex',
         flexDirection: 'column',
@@ -154,7 +158,7 @@ export function DiagnosticsPanel(
           <Icon icon="mdi:close" width={16} height={16} />
         </IconButton>
       </Box>
-      <Box sx={{ overflow: 'auto', px: 1.25, pb: 1, minHeight: 0 }}>
+      <Box sx={{ flex: 1, overflow: 'auto', px: 1.25, pb: 1, minHeight: 0 }}>
         <Box
           component="dl"
           sx={{ m: 0, display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: 1.5, rowGap: 0.25 }}

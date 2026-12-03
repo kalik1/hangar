@@ -111,6 +111,19 @@ describe('Diagnostics', () => {
     expect(screen.queryByRole('region', { name: 'Diagnostics' })).toBeNull();
   });
 
+  it('on: keeps one height while its rows and log grow, so the desktop does not shrink with each line', async () => {
+    show();
+    openSettings();
+    fireEvent.click(option('Diagnostics'));
+    closeSettings();
+    const panel = await screen.findByRole('region', { name: 'Diagnostics' });
+    const before = getComputedStyle(panel).height;
+    expect(before).toMatch(/^\d+px$/);
+    await signIn();
+    await waitFor(() => expect(screen.getByRole('log', { name: 'Diagnostics log' }).textContent).toContain('The session opened'));
+    expect(getComputedStyle(panel).height).toBe(before);
+  });
+
   it('on: connection details, the codec, throughput and a log under the screen; off again hides them', async () => {
     show();
     openSettings();
