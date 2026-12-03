@@ -129,7 +129,7 @@ history keeps growing, the tasks keep being followed.
     with the RDP 10 capability sets too, the only ones Windows 10 confirms
     H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
     Windows' AVC 444 policy unset). The toolbar: status (with the desktop's
-    size), Send Ctrl+Alt+Del, Clipboard, Disconnect, the keyboard indicator; the
+    size), Send Ctrl+Alt+Del, Clipboard, Settings, Disconnect, the keyboard indicator; the
     keyboard goes to the guest while the desktop has the focus, the mouse
     with absolute positions. When a session ends or cannot open, an
     overlay says why in plain words ("The VM refused the user name or
@@ -164,6 +164,35 @@ history keeps growing, the tasks keep being followed.
     `hangar.magesgate.com/rdp-port` (`model/rdp.ts`); read-only for users
     who cannot patch the VM. The guest bridge reads them with the same
     rule: both test it on `bridge/internal/rdp/testdata/settings.json`.
+    Below them, "Console defaults": a switch per option the console offers,
+    saved as `hangar.magesgate.com/rdp-defaults` (only the options that
+    differ from Hangar's defaults, plus keys this version does not know;
+    no annotation when nothing is left; written only when the defaults
+    changed, so a mode or port change leaves a hand-written one alone).
+    An annotation that is not a JSON object, or a known key that is not
+    true or false, is called out with what the console uses instead.
+  - Remote desktop settings (toolbar → Settings, `console/rdp/RdpSettingsMenu.tsx`):
+    a switch per option the console offers, at its effective value (the
+    user's choice, else the VM's default, else Hangar's; a line under it
+    says when it is the VM's default or the user's choice), "Reset to the
+    VM's defaults", and Diagnostics. The user's choices are kept per
+    cluster, namespace and VM (`hangar.console.rdp-settings/<cluster>/<namespace>/<vm>`,
+    next to the user name), only where they differ from the VM's
+    defaults, and followed across windows of the browser. A connection
+    opens with the settings of the moment; an option agreed when the
+    session opens (`applies: 'next-connection'`), changed during it, is
+    marked "Applies at the next connection" (a dot on the Settings
+    button) with "Reconnect now", which ends the session and goes straight
+    to the sign-in.
+  - Remote desktop Diagnostics (`console/rdp/DiagnosticsPanel.tsx`): off by
+    default, one switch for the browser (`hangar.console.rdp-diagnostics`).
+    On, a panel under the screen shows the session (state, how long,
+    desktop size, the settings it opened with), the picture's codec, the
+    video's pictures per second and bit rate, the websocket's throughput
+    each way, the VM's address and RDP security (`rdpprobe`), the path
+    through Headlamp, the IronRDP build and log level, and a log (the
+    session's steps and IronRDP's lines), with "Copy report". Off, the
+    console shows none of it and gathers nothing.
   - Remote desktop clipboard (`console/rdp/useRdpClipboard.ts`): text,
     formatted text (HTML) and pictures (PNG) both ways over RDP's clipboard
     channel; IronRDP converts to and from CF_UNICODETEXT, "HTML Format" and
@@ -742,7 +771,8 @@ plugin/
                              delete protection)
   src/wizard/                New VM wizard and its catalog (OS, size profiles, images)
   src/console/               console kinds (kinds.ts: VNC, serial, RDP), screenshots, console windows;
-                             rdp/: the remote desktop (sign-in, IronRDP's element, end reasons, clipboard)
+                             rdp/: the remote desktop (sign-in, IronRDP's element, end reasons, clipboard,
+                             settings, Diagnostics)
   src/api/                   resources, client, data provider, actions, metrics, guest
                              agent, permissions
   src/model/                 pure logic with unit tests: vm, vmspec, edit, vmoptions
@@ -856,6 +886,24 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   carries text, HTML and pictures in every browser without a permission.
   The hook point is the element's own `module` input (a backend module),
   not a patch to IronRDP.
+- The remote desktop's options are one list, `RDP_OPTIONS` in
+  `model/rdpOptions.ts`: each option's built-in default, when a change
+  applies (at once, or at the next connection because it is agreed when
+  the session opens), its label and help, and whether the console offers
+  it. The settings menu and Configure draw from it; the options agreed at
+  connection time reach IronRDP in one place, `sessionConfig`
+  (`console/rdp/client.ts`). The annotation accepts every option of the
+  spec, also those the console does not offer yet. Reconnect now goes
+  back to the sign-in rather than keeping the password in the page.
+- Diagnostics reads the picture's codec from outside IronRDP, which does
+  not report the codec the VM chose: it watches the browser's WebCodecs
+  `VideoDecoder` (a decoder IronRDP configures means the VM sends H.264
+  4:2:0) and IronRDP's log lines in the browser's console, both through
+  one shared, pass-through patch of the page's global while the panel is
+  shown (`console/rdp/taps.ts`), rather than another IronRDP patch.
+  IronRDP's log level is set once per page by its first load, so the page
+  loads it at INFO (not WARN) while Diagnostics is on; DEBUG would log
+  every screen update.
 - IronRDP opens its websocket itself and cannot take Headlamp's. Headlamp
   does not export how it builds stream URLs and protocols (base path,
   desktop backend port, the token protocol of browser-kept kubeconfigs),
@@ -920,7 +968,9 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   and fairness for its whole life, in the level `hangar-remote-desktop`:
   66 seats on each kube-apiserver at its default settings, past which a
   new session waits 15 s and is refused. On Headlamp desktop IronRDP may
-  not load.
+  not load. Diagnostics tells H.264 from RDP's other codecs, not which of
+  those; turned on during a session, it does not know the decoder opened
+  before; IronRDP's own lines start from the next page load.
 - Clipboard sharing needs spice-vdagent in the guest and an unlocked
   desktop session (a locked screen or the login screen has no agent), the
   KubeVirt `Sidecar` feature gate (cluster-wide: anyone who may edit VMs can
