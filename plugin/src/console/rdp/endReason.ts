@@ -24,6 +24,8 @@ export const RDCLEANPATH = {
   NO_ADDRESS: 16384,
   NOT_RDP: 16385,
   NO_TLS: 16386,
+  // 16387 is left to the session limits.
+  DISABLED: 16388,
 } as const;
 
 const WSA_TIMED_OUT = 10060;
@@ -70,6 +72,8 @@ function bridgeRefusal(d: RDCleanPathDetails | undefined): string {
       return 'Something answers on the RDP port of the VM, but it is not a remote desktop server.';
     case RDCLEANPATH.NO_TLS:
       return 'The VM offers only standard RDP security, without TLS, which Hangar does not support. Turn on Network Level Authentication in the guest.';
+    case RDCLEANPATH.DISABLED:
+      return 'Remote desktop is off for this VM. Switch it on in Configure → Remote desktop (RDP).';
     case RDCLEANPATH.TLS_HANDSHAKE_FAILED:
       return d.tlsAlertCode
         ? `The secure connection to the VM failed (TLS alert ${d.tlsAlertCode}).`
