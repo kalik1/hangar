@@ -37,7 +37,7 @@ const AUTH_TOKEN = 'kubernetes';
 
 /**
  * The client's name the VM sees (IronRDP's default is "ironrdp-web"): in
- * the shared folder's name ("Hangar on Hangar", \\tsclient\Hangar) and
+ * the shared folder's name ("Shared on Hangar", \\tsclient\Shared) and
  * Windows' CLIENTNAME. At most 15 characters (MS-RDPBCGR 2.2.1.3.2).
  */
 export const CLIENT_NAME = 'Hangar';

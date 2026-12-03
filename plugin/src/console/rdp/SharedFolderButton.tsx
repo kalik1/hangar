@@ -14,7 +14,7 @@ import { LED } from '../../ui/tokens';
 import { useTokens } from '../../ui/useTokens';
 import { ToolTextButton } from '../parts';
 import type { SharedFolder } from './useSharedFolder';
-import { SHARED_FOLDER_NAME } from './useSharedFolder';
+import { SHARED_FOLDER_LABEL, SHARED_FOLDER_NAME } from './useSharedFolder';
 
 export function SharedFolderButton({
   share,
@@ -93,13 +93,13 @@ export function SharedFolderButton({
         <Box sx={{ fontSize: 13, lineHeight: 1.5 }}>
           {share.folder ? (
             <>
-              “{share.folder.name}” is shared with {vmName} for this session: the drive “{SHARED_FOLDER_NAME}” in This PC,
+              “{share.folder.name}” is shared with {vmName} for this session: the drive “{SHARED_FOLDER_LABEL}” in This PC,
               or \\tsclient\{SHARED_FOLDER_NAME}.
             </>
           ) : (
             <>
-              Share a folder of this computer with {vmName} for this session. It is the drive “{SHARED_FOLDER_NAME}” in
-              the VM's This PC; the VM reaches nothing outside the folder.
+              Share a folder of this computer with {vmName} for this session. It is the drive “{SHARED_FOLDER_LABEL}”
+              in the VM's This PC; the VM reaches nothing outside the folder.
             </>
           )}
         </Box>

@@ -417,9 +417,9 @@ the session ended) or was cancelled. The **File transfer** setting (on by
 default) turns it off from the next connection.
 
 With **Shared folder** on (Settings, or the VM's console defaults), in
-Chrome and Edge on https, a session gets the drive **Hangar** ("Hangar on
+Chrome and Edge on https, a session gets the drive **Shared** ("Shared on
 Hangar" in This PC: Hangar is the client's name in every session,
-`\\tsclient\Hangar`); **Share folder** in the toolbar picks
+`\\tsclient\Shared`); **Share folder** in the toolbar picks
 a folder of your computer for it (the browser asks to let Hangar edit its
 files) until the session ends, or **Stop sharing**. The VM works on the
 files directly and reaches nothing outside that folder. A file the VM
@@ -659,3 +659,9 @@ Design notes: [DESIGN.md](https://github.com/kalik1/hangar/blob/main/DESIGN.md).
 ## License
 
 GPL-3.0-only: see [LICENSE](https://github.com/kalik1/hangar/blob/main/LICENSE).
+
+The plugin folder also carries IronRDP's web client, MIT OR Apache-2.0, in
+`ironrdp/<build>/`: its licenses (`LICENSE-MIT`, `LICENSE-APACHE`), its
+commit and Hangar's patches (`SOURCE.txt`), and `THIRD-PARTY-NOTICES.txt`,
+the name, version, license and license texts of every Rust crate and npm
+package built into it ([third_party/ironrdp](https://github.com/kalik1/hangar/blob/main/third_party/ironrdp/README.md#third-party-notices)).
