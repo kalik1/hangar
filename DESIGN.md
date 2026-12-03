@@ -308,7 +308,9 @@ history keeps growing, the tasks keep being followed.
     `sharedFolder.ts`): with the Shared folder option on (off by default)
     and the File System Access API (Chrome, Edge, on https), a session
     announces the drive "Hangar" through IronRDP's drive redirection
-    (device 100); "Share folder" in the toolbar (a panel: Choose a folder…,
+    (device 100; "Hangar on Hangar" in Windows: every session names its
+    client Hangar, `CLIENT_NAME` in `console/rdp/client.ts`, instead of
+    IronRDP's "ironrdp-web"); "Share folder" in the toolbar (a panel: Choose a folder…,
     Share another folder…, Stop sharing) lets the user pick a folder with
     `showDirectoryPicker` (read and write), shared until the session ends,
     never kept. Until one is chosen the drive answers "not ready". IronRDP

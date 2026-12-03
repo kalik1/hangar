@@ -79,6 +79,12 @@ describe('the IronRDP session configuration', () => {
     expect(extensions(r.calls)).not.toContainEqual({ ext: 'gfx_h264', on: true });
   });
 
+  it('names the client Hangar: the VM shows the shared folder as "Hangar on Hangar"', () => {
+    const r = recorder();
+    sessionConfig(r.builder as any, { ...backend, clientName: (name: string) => ({ ext: 'client_name', name }) }, options);
+    expect(extensions(r.calls)).toContainEqual({ ext: 'client_name', name: 'Hangar' });
+  });
+
   it('works without H.264, Display Control or the scale factor in the build', () => {
     const r = recorder();
     sessionConfig(r.builder as any, {}, options);

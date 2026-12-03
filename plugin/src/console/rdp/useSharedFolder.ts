@@ -12,7 +12,7 @@ import React from 'react';
 import type { DriveHooks } from './client';
 import { DriveReply, DriveServer, driveServer, FolderHandle } from './sharedFolder';
 
-/** The drive's name in the VM: "Hangar on <this computer's name>", \\tsclient\Hangar. */
+/** The drive's name in the VM: "Hangar on Hangar" (the client's name, client.ts CLIENT_NAME), \\tsclient\Hangar. */
 export const SHARED_FOLDER_NAME = 'Hangar';
 
 /** What the browser offers for it. */

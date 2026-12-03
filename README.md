@@ -413,7 +413,8 @@ default) turns it off from the next connection.
 
 With **Shared folder** on (Settings, or the VM's console defaults), in
 Chrome and Edge on https, a session gets the drive **Hangar** ("Hangar on
-…" in This PC, `\\tsclient\Hangar`); **Share folder** in the toolbar picks
+Hangar" in This PC: Hangar is the client's name in every session,
+`\\tsclient\Hangar`); **Share folder** in the toolbar picks
 a folder of your computer for it (the browser asks to let Hangar edit its
 files) until the session ends, or **Stop sharing**. The VM works on the
 files directly and reaches nothing outside that folder. A file the VM

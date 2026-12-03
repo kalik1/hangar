@@ -34,6 +34,13 @@ export const isConsoleMove = (e: Event) => consoleMoves.has(e);
 /** The proxy credential IronRDP requires; the bridge has the API server's and ignores it. */
 const AUTH_TOKEN = 'kubernetes';
 
+/**
+ * The client's name the VM sees (IronRDP's default is "ironrdp-web"): in
+ * the shared folder's name ("Hangar on Hangar", \\tsclient\Hangar) and
+ * Windows' CLIENTNAME. At most 15 characters (MS-RDPBCGR 2.2.1.3.2).
+ */
+export const CLIENT_NAME = 'Hangar';
+
 /** The shared folder's RDPDR device (unique among the session's drives and printers). */
 export const SHARED_FOLDER_DEVICE_ID = 100;
 
@@ -42,7 +49,7 @@ export const PRINTER_DEVICE_ID = 2;
 
 /** The shared folder's drive for a session (useSharedFolder.ts). */
 export interface DriveHooks {
-  /** Its name in the VM ("<name> on <this computer's name>"). */
+  /** Its name in the VM ("<name> on <the client's name>", CLIENT_NAME). */
   name: string;
   /** Each file request of the VM; the replies go back with RemoteDesktop.driveReply. */
   request(req: DriveRequest): void;
@@ -99,6 +106,7 @@ type Extensions = Partial<
     Record<'relativeMouseMove', (dx: number, dy: number) => unknown> &
     Record<'relativeMouseButton', (button: number, pressed: boolean) => unknown> &
     Record<'serverInputFlags', () => unknown> & {
+      clientName: (name: string) => unknown;
       drives: (list: { deviceId: number; name: string }[]) => unknown;
       driveRequestCallback: (cb: (req: DriveRequest) => void) => unknown;
       driveReply: (reply: DriveReply) => unknown;
@@ -126,8 +134,9 @@ export const PRINTER_EXTENSIONS = ['printJobStreamCallbacks', 'printerName', 'pr
  * guest says in its input flags whether it takes it). With the shared
  * folder setting on (and a drive to serve it), the drive is announced to
  * the VM; with the printer setting on, the printer "Hangar (browser)" with
- * the "Microsoft Print to PDF" driver: the VM makes each job a PDF. The one
- * place where the settings negotiated at connection time reach IronRDP.
+ * the "Microsoft Print to PDF" driver: the VM makes each job a PDF. The
+ * client's name is Hangar in every session. The one place where the
+ * settings negotiated at connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -138,6 +147,7 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
     .withUsername(o.username)
     .withPassword(o.password)
     .withDesktopSize({ width: o.desktopSize.width, height: o.desktopSize.height });
+  if (typeof backend.clientName === 'function') b = b.withExtension(backend.clientName(CLIENT_NAME));
   if (typeof backend.gfxH264 === 'function') b = b.withExtension(backend.gfxH264(o.settings.h264));
   if (typeof backend.displayControl === 'function') b = b.withExtension(backend.displayControl(true));
   if (o.scale !== undefined && typeof backend.desktopScaleFactor === 'function') {
