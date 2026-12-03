@@ -8,10 +8,11 @@
 #   - the three bundles apply, the bridge's first;
 #   - a bridge pod gets ready on each node, the control plane's included,
 #     sets the APIService's caBundle, and the APIService becomes Available;
-#   - discovery lists the two subresources, and stays complete;
+#   - discovery lists the three subresources, and stays complete;
 #   - the API server refuses a user without a role (403); a hangar-viewer
-#     reaches the bridge for guestinfo, not for guestfiles; a
-#     hangar-guest-admin reaches it for guestfiles;
+#     reaches the bridge for guestinfo, not for guestfiles or rdp; a
+#     hangar-guest-admin reaches it for guestfiles; a hangar-vm-operator
+#     reaches it for rdp (a websocket: a plain call gets the bridge's 400);
 #   - calls for VMIs on either node never fail in the forwarding between
 #     bridge pods;
 #   - applying the bundle again, client-side or server-side, keeps the
@@ -130,23 +131,26 @@ echo "ok: caBundle set to the bridge's CA"
 endstep
 
 step "discovery"
-k get --raw "$group" | jq -e '[.resources[] | "\(.name) \(.verbs | join(","))"] == ["virtualmachineinstances/guestinfo get", "virtualmachineinstances/guestfiles get,create,update,delete"]' >/dev/null \
+k get --raw "$group" | jq -e '[.resources[] | "\(.name) \(.verbs | join(","))"] == ["virtualmachineinstances/guestinfo get", "virtualmachineinstances/guestfiles get,create,update,delete", "virtualmachineinstances/rdp get"]' >/dev/null \
   || fail "discovery of $group: $(k get --raw "$group")"
 k get --raw /apis | jq -e '.groups[] | select(.name == "subresources.hangar.magesgate.com")' >/dev/null || fail "/apis does not list the group"
 k api-resources >/dev/null 2>"$work/discovery.err" || fail "discovery: $(cat "$work/discovery.err")"
-echo "ok: the two subresources, and complete discovery"
+echo "ok: the three subresources, and complete discovery"
 endstep
 
 step "authorization"
 k create namespace "$vms"
 k -n "$vms" create rolebinding e2e-viewer --clusterrole=hangar-viewer --user=e2e-viewer
 k -n "$vms" create rolebinding e2e-guest-admin --clusterrole=hangar-guest-admin --user=e2e-guest-admin
+k -n "$vms" create rolebinding e2e-operator --clusterrole=hangar-vm-operator --user=e2e-operator
 missing="virtualmachineinstances.kubevirt.io \"missing\" not found"
 expect "no role: guestinfo is forbidden" "$(call e2e-nobody "$group/namespaces/$vms/virtualmachineinstances/missing/guestinfo")" "(Forbidden)"
 expect "hangar-viewer: guestinfo reaches the bridge" "$(call e2e-viewer "$group/namespaces/$vms/virtualmachineinstances/missing/guestinfo")" "$missing"
 expect "hangar-viewer: guestfiles is forbidden" "$(call e2e-viewer "$group/namespaces/$vms/virtualmachineinstances/missing/guestfiles?op=stat&path=/")" "(Forbidden)"
 expect "hangar-guest-admin: guestfiles reaches the bridge" "$(call e2e-guest-admin "$group/namespaces/$vms/virtualmachineinstances/missing/guestfiles?op=stat&path=/")" "$missing"
 expect "hangar-guest-admin: guestinfo is forbidden" "$(call e2e-guest-admin "$group/namespaces/$vms/virtualmachineinstances/missing/guestinfo")" "(Forbidden)"
+expect "hangar-viewer: rdp is forbidden" "$(call e2e-viewer "$group/namespaces/$vms/virtualmachineinstances/missing/rdp")" "(Forbidden)"
+expect "hangar-vm-operator: rdp reaches the bridge" "$(call e2e-operator "$group/namespaces/$vms/virtualmachineinstances/missing/rdp")" "is a websocket"
 endstep
 
 step "calls for VMIs on both nodes"

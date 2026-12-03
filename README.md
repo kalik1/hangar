@@ -16,7 +16,7 @@ names, related objects, YAML).
 | Inventory | Datacenter → folders (namespaces) → VMs and templates; hosts → running VMs; search by name, IP, host, tag, notes |
 | Dashboard | CPU, memory and storage capacity (used, allocated, overcommit), VM states, hosts, alarms, recent tasks |
 | VMs | Power on, shut down (guest), restart (guest), suspend, resume, power off, reset; bulk actions; right-click menu |
-| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails |
+| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264 (below) |
 | Create | Wizard: library image, ISO install, disk image URL, container registry, empty disk; CPU/memory or size profile; firmware, Secure Boot, TPM; disks and datastore; networks; cloud-init |
 | Configure | CPU, memory, size profile, firmware, persistent UEFI variables and TPM; CPU flags, reservation and limits, hot-add of CPUs and memory; add, attach, expand, eject, remove disks and CD/DVDs, also while the VM runs (hot-plug); disk cache, I/O mode, I/O threads, serial, read-only, shareable, error policy, block size; network adapters (network, model, link up/down, multi-queue); devices (headless, video card, audio, RNG, watchdog, crash reports, VSOCK, host metrics); shared folders (virtiofs); boot order; power policy; behaviour on host maintenance; shutdown timeout; host pinning; tags; cloud-init; notes |
 | Options | Delete protection, start paused, guest clock (UTC, time zone, offset), tablet pointer, ACPI, SMBIOS (UUID, serial, chassis), guest OS tuning; machine type (the versions the hosts offer and KubeVirt accepts) |
@@ -48,6 +48,7 @@ names, related objects, YAML).
 | VolumeSnapshot CRDs, a snapshot controller and KubeVirt's `Snapshot` feature gate | Snapshots |
 | Hangar's node agent (below), IOMMU on the hosts | Host devices (PCI, GPU, USB passthrough, host disks) |
 | Hangar's guest bridge (below), the QEMU guest agent in the guest | The guest agent's full report and the files inside a VM |
+| Hangar's guest bridge (below), Remote Desktop on in the guest | The remote desktop (RDP) console (below) |
 | KubeVirt's `Sidecar` feature gate, spice-vdagent in the guest | Clipboard sharing with the console (below) |
 | KubeVirt's `DeclarativeHotplugVolumes` feature gate (not with `HotplugVolumes`) | Disks and CD/DVD media in and out of a running VM |
 | KubeVirt's `ExpandDisks`, `VideoConfig`, `PanicDevices`, `VSOCK`, `DownwardMetrics`, `EnableVirtioFsStorageVolumes`/`EnableVirtioFsConfigVolumes` feature gates | A running guest sees a disk grow; video card choice (VirtIO: the desktop resizes with the console window); crash reports; VSOCK; host metrics; shared folders |
@@ -126,8 +127,9 @@ Controls a user's role does not allow are disabled with the reason.
 `hangar-vm-admin` may create Secrets, only to keep a VM's cloud-init user
 data when it is longer than KubeVirt takes inline (2,048 bytes); no role
 reads, lists or changes Secrets. With the guest bridge (below),
-`hangar-viewer` also reads what a VM's guest agent reports, and
-`hangar-guest-admin` gives the files inside VMs.
+`hangar-viewer` also reads what a VM's guest agent reports,
+`hangar-vm-operator` opens remote desktops, and `hangar-guest-admin` gives
+the files inside VMs.
 
 ```bash
 kubectl apply -f distribution/rbac.yaml
@@ -174,12 +176,13 @@ filesystems). Hangar's guest bridge gives the rest, and the files inside
 the VM, to the users RBAC allows: a DaemonSet in `hangar-system` (image
 `ghcr.io/kalik1/hangar-guest-bridge:<version>`, amd64 and arm64) that
 serves an aggregated API, `subresources.hangar.magesgate.com/v1alpha1`,
-with two subresources of KubeVirt's `virtualmachineinstances`:
+with three subresources of KubeVirt's `virtualmachineinstances`:
 
 | Subresource | Verbs | Role |
 |---|---|---|
 | `guestinfo` | get | `hangar-viewer` (and the roles that include it) |
 | `guestfiles` | get, create, update, delete | `hangar-guest-admin` |
+| `rdp` | get (a websocket) | `hangar-vm-operator` (and `hangar-vm-admin`) |
 
 The API server checks the user's RBAC on the subresource, as for KubeVirt's
 own (`virtualmachineinstances/vnc`); the bridge builds every guest command
@@ -201,7 +204,8 @@ sockets, under the kubelet's `/var/lib/kubelet/pods` (read-only): it runs as
 root with only the `DAC_OVERRIDE` capability, as `spc_t` under SELinux, with
 the runtime's default seccomp filter, not privileged (the namespace's Pod Security level is `privileged`, as the node
 agent needs too). A call for a VM on another host goes to the bridge pod of
-that host. The bridge makes its own CA and serving certificate (the Secret
+that host; the remote desktop (`rdp`) is served by any bridge pod, which
+dials the VM over the cluster network. The bridge makes its own CA and serving certificate (the Secret
 `hangar-guest-bridge-tls`) and sets the APIService's `caBundle`; it needs no
 cert-manager. Each pod requests 10m CPU and 64 MiB of memory (limit
 128 MiB).
@@ -218,6 +222,48 @@ kubectl -n hangar-system delete secret/hangar-guest-bridge-tls lease/hangar-gues
 
 `kubectl delete namespace hangar-system` afterwards only when the node agent
 is gone too.
+
+### Remote desktop (RDP)
+
+The console's third type, **Remote desktop (RDP)**, is a full RDP client in
+the browser (IronRDP's web client, downloaded the first time one opens). It
+reaches the VM through the cluster API only: the guest bridge's `rdp`
+subresource tunnels the session (IronRDP's RDCleanPath protocol) to port
+3389 of the VM's own address, its pod IP with the default NAT (masquerade)
+adapter, or else the first address its guest agent reports. You sign in
+with an account of the guest in a form on the console's screen: the user
+name is remembered per VM in your browser, the password is never stored
+and is typed for each connection. The sign-in (Network Level
+Authentication) runs between your browser and the guest; the bridge never
+sees it. The picture uses H.264 where the browser decodes it (WebCodecs),
+and RDP's other codecs elsewhere. One connection at a time; when a session
+ends the console says why and offers Reconnect.
+
+It needs the guest bridge (above), the role `hangar-vm-operator` (or
+`hangar-vm-admin`), and in a Windows guest (Pro, Enterprise, Education or
+Server; Home has no RDP server):
+
+- **Remote Desktop on**: Settings → System → Remote Desktop, or in an
+  administrator PowerShell:
+  `Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0`;
+- **the firewall open for it** on the profile of the VM's network (the NAT
+  adapter is usually a Public network):
+  `Enable-NetFirewallRule -Group '@FirewallAPI.dll,-28752'` (the Remote
+  Desktop rules, whatever the language of Windows);
+- **Network Level Authentication** may stay on (the default, recommended):
+  Hangar signs in with it. Without it the guest still needs TLS: standard
+  RDP security without TLS is not supported;
+- an account that may sign in remotely: an administrator, or a member of
+  Remote Desktop Users. With a Microsoft account, sign in as its e-mail
+  address and its password (not the PIN).
+
+Windows desktop editions have one interactive session: signing in over RDP
+locks the VM's own screen (the graphical console shows the lock screen),
+and signing in there ends the RDP session. Linux guests work on a best
+effort basis with an RDP server on port 3389 that speaks TLS:
+gnome-remote-desktop (recommended), or xrdp with `security_layer=tls`
+(xrdp opens a session of its own). On Headlamp desktop the remote desktop
+client may not load: the console then says it is unavailable there.
 
 ### The image library
 

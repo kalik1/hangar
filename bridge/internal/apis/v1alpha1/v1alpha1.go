@@ -34,6 +34,9 @@ const (
 	// SubresourceGuestFiles is the subresource of file operations in the
 	// guest.
 	SubresourceGuestFiles = "guestfiles"
+	// SubresourceRDP is the guest's remote desktop: a websocket that
+	// carries IronRDP's RDCleanPath protocol to the guest's RDP server.
+	SubresourceRDP = "rdp"
 )
 
 // SchemeGroupVersion is the group version of the guest bridge's API.
@@ -53,6 +56,10 @@ type Subresource struct {
 	// long-running requests, without the API server's request timeout. It
 	// refuses any other call to it with 400.
 	Websocket bool
+	// AnyNode marks a subresource that any bridge pod serves, whatever
+	// the VMI's node: it reaches the guest over the cluster network, not
+	// through the node's launchers. Its calls are never forwarded.
+	AnyNode bool
 }
 
 // Allows reports whether the subresource accepts the RBAC verb.
@@ -68,6 +75,7 @@ type API []Subresource
 var Subresources = API{
 	{Name: SubresourceGuestInfo, Kind: "GuestInfo", Verbs: []string{"get"}},
 	{Name: SubresourceGuestFiles, Kind: "GuestFiles", Verbs: []string{"get", "create", "update", "delete"}},
+	{Name: SubresourceRDP, Kind: "RDPSession", Verbs: []string{"get"}, Websocket: true, AnyNode: true},
 }
 
 // Lookup returns the subresource with the given name.

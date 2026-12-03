@@ -52,8 +52,17 @@ function LoadFailed({ kind, error, minHeight }: { kind: ConsoleKind; error: unkn
 export function KindConsole({ kind: ref, ...props }: KindConsoleProps) {
   const kind = resolveKind(ref);
   const C = componentOf(kind);
+  const fallback = (
+    <ConsoleShell label={`${kind.label} console`} minHeight={props.minHeight}>
+      {kind.loading ? (
+        <div style={{ position: 'relative', flex: 1 }}>
+          <ScreenNotice message={{ tone: 'busy', title: kind.loading }} actions={{}} />
+        </div>
+      ) : null}
+    </ConsoleShell>
+  );
   return (
-    <React.Suspense fallback={<ConsoleShell label={`${kind.label} console`} minHeight={props.minHeight}>{null}</ConsoleShell>}>
+    <React.Suspense fallback={fallback}>
       <C {...props} />
     </React.Suspense>
   );

@@ -112,7 +112,7 @@ func TestBridgeBehindTheAPIServer(t *testing.T) {
 	bob := c.user(t, "bob")             // guestfiles, all verbs, on vm-b only
 	carol := c.user(t, "carol")         // nothing
 
-	t.Run("discovery lists the two subresources", func(t *testing.T) {
+	t.Run("discovery lists the subresources", func(t *testing.T) {
 		dc := discovery.NewDiscoveryClientForConfigOrDie(alice)
 		list, err := dc.ServerResourcesForGroupVersion(v1alpha1.SchemeGroupVersion.String())
 		if err != nil {
@@ -577,6 +577,7 @@ func checkResources(t *testing.T, what string, got []metav1.APIResource) {
 	want := []string{
 		"virtualmachineinstances/guestinfo:GuestInfo:true:[get]",
 		"virtualmachineinstances/guestfiles:GuestFiles:true:[get create update delete]",
+		"virtualmachineinstances/rdp:RDPSession:true:[get]",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("%s discovery %v, want %v", what, names, want)

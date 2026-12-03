@@ -11,9 +11,9 @@ const kindsShown = () =>
     .map(b => b.textContent?.trim());
 
 describe('the console type toggle', () => {
-  it('offers Graphical and Serial, with the current one pressed', () => {
+  it('offers Graphical, Serial and Remote desktop (RDP), with the current one pressed', () => {
     render(<ConsoleKindToggle value="serial" onChange={() => undefined} />);
-    expect(kindsShown()).toEqual(['Graphical', 'Serial']);
+    expect(kindsShown()).toEqual(['Graphical', 'Serial', 'Remote desktop (RDP)']);
     expect(button('Serial').getAttribute('aria-pressed')).toBe('true');
     expect(button('Graphical').getAttribute('aria-pressed')).toBe('false');
   });
@@ -25,6 +25,12 @@ describe('the console type toggle', () => {
     expect(onChange).toHaveBeenCalledWith(CONSOLE_KINDS[1]);
     fireEvent.click(button('Graphical'));
     expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the remote desktop to a viewer, disabled, with the reason', () => {
+    render(<ConsoleKindToggle value="vnc" onChange={() => undefined} allowed={{ vnc: true, serial: true, rdp: false }} />);
+    expect(button('Remote desktop (RDP)').disabled).toBe(true);
+    expect(screen.getByLabelText('Your role does not allow this')).toBeTruthy();
   });
 
   it('disables the kinds the role does not allow, and says why', () => {

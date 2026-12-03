@@ -1,0 +1,138 @@
+/*
+ * IronRDP's web client for one remote desktop: its <iron-remote-desktop>
+ * element in a host element of the console, and the sessions it opens
+ * through the guest bridge (bridge/internal/rdp). The element draws the
+ * desktop on a canvas, scaled to fit, and sends the keyboard (while it has
+ * the focus) and the mouse (absolute positions).
+ */
+
+import type { IronRdp, IronRdpBackend } from '../ironrdp';
+import type { DesktopSize } from './signIn';
+
+/** The websocket subprotocol of the guest bridge's rdp subresource. */
+export const RDP_PROTOCOL = 'rdcleanpath.hangar.magesgate.com';
+
+/** The proxy credential IronRDP requires; the bridge has the API server's and ignores it. */
+const AUTH_TOKEN = 'kubernetes';
+
+export interface ConnectOptions {
+  /** The rdp websocket, as Headlamp opens it (socket.ts). */
+  url: string;
+  protocols: string[];
+  /** The VM's name; the bridge dials the VM's own address whatever this says. */
+  destination: string;
+  username: string;
+  password: string;
+  desktopSize: DesktopSize;
+}
+
+/** The parts of IronRDP's ConfigBuilder the console uses. */
+interface ConfigBuilder {
+  withDestination(v: string): ConfigBuilder;
+  withProxyAddress(v: string): ConfigBuilder;
+  withWebSocketProtocols(v: readonly string[]): ConfigBuilder;
+  withAuthToken(v: string): ConfigBuilder;
+  withUsername(v: string): ConfigBuilder;
+  withPassword(v: string): ConfigBuilder;
+  withDesktopSize(v: DesktopSize): ConfigBuilder;
+  withExtension(v: unknown): ConfigBuilder;
+  build(): unknown;
+}
+
+type Extensions = Partial<Record<'gfxH264', (enable: boolean) => unknown>>;
+
+/**
+ * The configuration of a session: through Headlamp to the guest bridge, as
+ * the user (CredSSP runs in the browser with the guest), at a fixed size,
+ * asking for H.264 through WebCodecs. IronRDP offers H.264 only where the
+ * browser decodes it, and the graphics pipeline's other codecs otherwise.
+ */
+export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
+  let b = builder
+    .withProxyAddress(o.url)
+    .withWebSocketProtocols(o.protocols)
+    .withDestination(o.destination)
+    .withAuthToken(AUTH_TOKEN)
+    .withUsername(o.username)
+    .withPassword(o.password)
+    .withDesktopSize(o.desktopSize);
+  if (typeof backend.gfxH264 === 'function') b = b.withExtension(backend.gfxH264(true));
+  return b.build();
+}
+
+/** A session that is up. */
+export interface OpenSession {
+  desktopSize: DesktopSize;
+  /** Runs it; resolves with IronRDP's reason when it ends, rejects on an error. */
+  run(): Promise<string>;
+}
+
+/** One <iron-remote-desktop> element. */
+export interface RemoteDesktop {
+  /** Opens a session; rejects with IronRDP's error. */
+  connect(o: ConnectOptions): Promise<OpenSession>;
+  ctrlAltDel(): void;
+  /** Ends the session: its run() resolves. */
+  shutdown(): void;
+  /** Gives it the keyboard. */
+  focus(): void;
+  /** Removes the element. */
+  dispose(): void;
+}
+
+/** IronRDP's UserInteraction, as far as the console uses it. */
+interface UserInteraction {
+  configBuilder(): ConfigBuilder;
+  connect(config: unknown): Promise<{ initialDesktopSize: DesktopSize; run: () => Promise<{ reason(): string }> }>;
+  setVisibility(visible: boolean): void;
+  ctrlAltDel(): void;
+  shutdown(): void;
+}
+
+/**
+ * Puts an <iron-remote-desktop> in host and waits until it is ready to
+ * connect.
+ */
+export function mountRemoteDesktop(host: HTMLElement, ironrdp: IronRdp, timeoutMs = 15000): Promise<RemoteDesktop> {
+  const el = document.createElement('iron-remote-desktop') as HTMLElement & { module?: unknown };
+  el.module = ironrdp.backend.Backend;
+  el.setAttribute('scale', 'fit');
+  el.setAttribute('flexcenter', 'true');
+  el.setAttribute('verbose', 'false');
+  el.style.display = 'block';
+  el.style.width = '100%';
+  el.style.height = '100%';
+  return new Promise<RemoteDesktop>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      el.remove();
+      reject(new Error('the remote desktop client did not start'));
+    }, timeoutMs);
+    el.addEventListener(
+      'ready',
+      e => {
+        clearTimeout(timer);
+        const ui = (e as CustomEvent<{ irgUserInteraction: UserInteraction }>).detail.irgUserInteraction;
+        resolve(remoteDesktop(el, ui, ironrdp.backend));
+      },
+      { once: true }
+    );
+    host.appendChild(el);
+  });
+}
+
+function remoteDesktop(el: HTMLElement, ui: UserInteraction, backend: IronRdpBackend): RemoteDesktop {
+  return {
+    async connect(o) {
+      const info = await ui.connect(sessionConfig(ui.configBuilder(), backend as Extensions, o));
+      ui.setVisibility(true);
+      return {
+        desktopSize: { width: info.initialDesktopSize.width, height: info.initialDesktopSize.height },
+        run: async () => (await info.run()).reason(),
+      };
+    },
+    ctrlAltDel: () => ui.ctrlAltDel(),
+    shutdown: () => ui.shutdown(),
+    focus: () => el.focus({ preventScroll: true }),
+    dispose: () => el.remove(),
+  };
+}

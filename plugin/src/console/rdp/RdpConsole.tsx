@@ -1,0 +1,406 @@
+/*
+ * The remote desktop console: IronRDP's web client (client.ts) on the
+ * guest bridge's rdp subresource, through Headlamp's proxy and auth. The
+ * user signs in with the guest's own account in a form on the screen; the
+ * user name is remembered per VM in this browser, the password is never
+ * stored. One connection at a time, at a fixed size; when a session ends,
+ * an overlay says why and offers Reconnect, which leads back to the
+ * sign-in: nothing reconnects on its own (session.ts, manualConnect).
+ */
+
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import React from 'react';
+import { useTokens } from '../../ui/useTokens';
+import { IronRdp, loadIronRdp } from '../ironrdp';
+import type { ConsoleProps } from '../kinds';
+import {
+  Bezel,
+  CHASSIS_FOCUS,
+  ConsoleShell,
+  ConsoleToolbar,
+  KeyboardIndicator,
+  ScreenNotice,
+  StatusReadout,
+  ToolbarDivider,
+  ToolbarSpacer,
+  ToolTextButton,
+} from '../parts';
+import { rdpPath } from '../paths';
+import { resolveCluster, useConsoleSession } from '../useConsoleSession';
+import { mountRemoteDesktop, RDP_PROTOCOL, RemoteDesktop } from './client';
+import { connectError, sessionEnd } from './endReason';
+import { connectionDesktopSize, DesktopSize, readUserName, userNameKey, writeUserName } from './signIn';
+import { headlampSocket } from './socket';
+
+/** What a connection needs from the sign-in; dropped once IronRDP has it. */
+export interface Credentials {
+  username: string;
+  password: string;
+}
+
+/** The size of the console's screen in CSS pixels; null while hidden. */
+function screenOf(el: HTMLElement | null): DesktopSize | null {
+  const r = el?.getBoundingClientRect();
+  return r && r.width > 0 && r.height > 0 ? { width: r.width, height: r.height } : null;
+}
+
+/**
+ * The RDP console kind's component, once IronRDP is loaded; where it
+ * cannot load (Headlamp desktop, a build without it), a console that says
+ * the remote desktop is unavailable.
+ */
+export async function loadRdpConsole(
+  load: () => Promise<IronRdp> = loadIronRdp
+): Promise<React.ComponentType<ConsoleProps>> {
+  try {
+    const ironrdp = await load();
+    return function RemoteDesktopConsole(props: ConsoleProps) {
+      return <RdpConsole {...props} ironrdp={ironrdp} />;
+    };
+  } catch (err) {
+    return function RemoteDesktopUnavailable(props: ConsoleProps) {
+      return <RdpUnavailable name={props.name} minHeight={props.minHeight} error={err} />;
+    };
+  }
+}
+
+export function RdpUnavailable({ name, minHeight, error }: { name: string; minHeight?: number; error?: unknown }) {
+  const why = String((error as Error)?.message ?? '').trim();
+  return (
+    <ConsoleShell label={`Remote desktop of ${name}`} minHeight={minHeight}>
+      <Box sx={{ position: 'relative', flex: 1 }}>
+        <ScreenNotice
+          message={{
+            tone: 'off',
+            title: 'Remote desktop is unavailable here',
+            detail: `This Headlamp cannot run the remote desktop client${
+              why ? ` (${why})` : ''
+            }. Use the graphical console, or open Hangar in a web browser.`,
+          }}
+          actions={{}}
+        />
+      </Box>
+    </ConsoleShell>
+  );
+}
+
+export interface RdpConsoleProps extends ConsoleProps {
+  ironrdp: IronRdp;
+}
+
+export function RdpConsole(props: RdpConsoleProps) {
+  const { namespace, name, autoFocus = false, onRequestPowerOn, onRequestResume, ironrdp } = props;
+  const cluster = resolveCluster(props.cluster);
+  const { session, dispatch, reconnect, view } = useConsoleSession(namespace, name, cluster, 'rdp');
+
+  const screenRef = React.useRef<HTMLDivElement>(null);
+  const desktopRef = React.useRef<RemoteDesktop | null>(null);
+  const credentials = React.useRef<Credentials | null>(null);
+  /** The user pressed Disconnect on this connection. */
+  const byUser = React.useRef(false);
+  const [focused, setFocused] = React.useState(false);
+  const [resolution, setResolution] = React.useState<DesktopSize | null>(null);
+  const [disconnecting, setDisconnecting] = React.useState(false);
+  /** The sign-in takes the keyboard when the console has it, or after Reconnect. */
+  const [focusSignIn, setFocusSignIn] = React.useState(autoFocus);
+  const live = React.useRef({ autoFocus });
+  live.current = { autoFocus };
+
+  const active = session.phase === 'connecting' || session.phase === 'connected';
+  const connected = session.phase === 'connected';
+
+  // One IronRDP session per connection (epoch), in its own element.
+  React.useEffect(() => {
+    const host = screenRef.current;
+    if (!active || !host) return;
+    const epoch = session.epoch;
+    const creds = credentials.current;
+    let disposed = false;
+    let desktop: RemoteDesktop | null = null;
+    byUser.current = false;
+    setDisconnecting(false);
+    const fail = (e: unknown) => {
+      if (!disposed) dispatch({ type: 'failed', epoch, message: connectError(e) });
+    };
+    (async () => {
+      if (!creds) {
+        fail(new Error('sign in again'));
+        return;
+      }
+      try {
+        desktop = await mountRemoteDesktop(host, ironrdp);
+        if (disposed) {
+          desktop.dispose();
+          return;
+        }
+        desktopRef.current = desktop;
+        const socket = await headlampSocket(rdpPath(namespace, name), cluster, [RDP_PROTOCOL]);
+        if (disposed) return;
+        const open = await desktop
+          .connect({
+            ...socket,
+            destination: name,
+            username: creds.username,
+            password: creds.password,
+            desktopSize: connectionDesktopSize(screenOf(host)),
+          })
+          .finally(() => {
+            if (credentials.current === creds) credentials.current = null;
+          });
+        if (disposed) {
+          // Left while it connected: end it at once.
+          desktop.shutdown();
+          open.run().catch(() => undefined);
+          return;
+        }
+        dispatch({ type: 'opened', epoch });
+        setResolution(open.desktopSize);
+        if (live.current.autoFocus) desktop.focus();
+        let message: string;
+        try {
+          message = sessionEnd(await open.run(), { byUser: byUser.current });
+        } catch (e) {
+          message = sessionEnd(undefined, { byUser: byUser.current, error: e });
+        }
+        if (!disposed) dispatch({ type: 'closed', epoch, opened: true, now: Date.now(), message });
+      } catch (e) {
+        fail(e);
+      }
+    })();
+    return () => {
+      disposed = true;
+      desktop?.shutdown();
+      desktop?.dispose();
+      if (desktopRef.current === desktop) desktopRef.current = null;
+      setResolution(null);
+      setFocused(false);
+    };
+    // A new connection per epoch; the rest is read through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, session.epoch]);
+
+  // Where the keyboard goes: the remote desktop has the focus or not.
+  React.useEffect(() => {
+    const el = screenRef.current;
+    if (!el) return;
+    const update = () => setFocused(!!document.activeElement && el.contains(document.activeElement));
+    el.addEventListener('focusin', update);
+    el.addEventListener('focusout', update);
+    return () => {
+      el.removeEventListener('focusin', update);
+      el.removeEventListener('focusout', update);
+    };
+  }, []);
+
+  const signIn = (c: Credentials) => {
+    credentials.current = c;
+    dispatch({ type: 'connect' });
+  };
+
+  const disconnect = () => {
+    if (!desktopRef.current) return;
+    byUser.current = true;
+    setDisconnecting(true);
+    desktopRef.current.shutdown();
+  };
+
+  const signInAgain = () => {
+    setFocusSignIn(true);
+    reconnect();
+  };
+
+  const statusExtra = connected && resolution ? `${resolution.width}×${resolution.height}` : undefined;
+  const canType = view.interactive;
+  const notConnected = 'Available when the remote desktop is connected';
+
+  return (
+    <ConsoleShell label={`Remote desktop of ${name}`} minHeight={props.minHeight}>
+      <ConsoleToolbar label="Remote desktop controls">
+        <StatusReadout
+          tone={view.status.tone}
+          label={disconnecting && active ? 'Disconnecting' : view.status.label}
+          extra={statusExtra}
+        />
+        <ToolbarSpacer />
+        <ToolTextButton
+          icon="mdi:keyboard-variant"
+          label="Send Ctrl+Alt+Del"
+          onClick={() => {
+            desktopRef.current?.ctrlAltDel();
+            desktopRef.current?.focus();
+          }}
+          disabled={!canType}
+          tooltip={canType ? 'Send Ctrl+Alt+Del' : notConnected}
+        />
+        <ToolTextButton
+          icon="mdi:lan-disconnect"
+          label="Disconnect"
+          onClick={disconnect}
+          disabled={!active || disconnecting}
+          tooltip={active ? 'End the remote desktop session' : notConnected}
+        />
+        <ToolbarDivider />
+        <KeyboardIndicator
+          captured={focused}
+          disabled={!canType}
+          onCapture={() => desktopRef.current?.focus()}
+          onRelease={() => (document.activeElement as HTMLElement | null)?.blur()}
+        />
+      </ConsoleToolbar>
+      <Bezel focused={focused}>
+        <Box ref={screenRef} sx={{ position: 'absolute', inset: 0, display: 'flex' }} />
+        {session.phase === 'ready' && view.message === null && (
+          <SignInForm
+            vm={name}
+            userKey={userNameKey(cluster, namespace, name)}
+            takeFocus={focusSignIn}
+            onSignIn={signIn}
+          />
+        )}
+        {view.message && (
+          <ScreenNotice
+            message={view.message}
+            actions={{
+              'power-on': onRequestPowerOn,
+              resume: onRequestResume,
+              reconnect: signInAgain,
+              'take-over': signInAgain,
+            }}
+          />
+        )}
+      </Bezel>
+    </ConsoleShell>
+  );
+}
+
+/** The sign-in on the console's screen: an account of the guest. */
+export function SignInForm({
+  vm,
+  userKey,
+  takeFocus,
+  onSignIn,
+}: {
+  vm: string;
+  /** Where this browser remembers the user name of this VM. */
+  userKey: string;
+  /** Give the keyboard to the first field to fill in when it appears. */
+  takeFocus?: boolean;
+  onSignIn: (c: Credentials) => void;
+}) {
+  const t = useTokens();
+  const [username, setUsername] = React.useState(() => readUserName(userKey));
+  const [password, setPassword] = React.useState('');
+  const userRef = React.useRef<HTMLInputElement>(null);
+  const passwordRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    if (takeFocus) (username ? passwordRef : userRef).current?.focus({ preventScroll: true });
+    // When it appears only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const user = username.trim();
+    if (!user) return;
+    writeUserName(userKey, user);
+    setPassword('');
+    onSignIn({ username: user, password });
+  };
+
+  const field = {
+    font: 'inherit',
+    fontSize: 14,
+    color: t.chassisText,
+    background: 'rgba(255,255,255,0.06)',
+    border: `1px solid ${t.chassisEdge}`,
+    borderRadius: `${t.radius.small}px`,
+    px: 1.25,
+    py: 0.875,
+    width: '100%',
+    boxSizing: 'border-box',
+    '&:focus': { outline: `2px solid ${CHASSIS_FOCUS}`, outlineOffset: '1px' },
+  } as const;
+  const label = { display: 'flex', flexDirection: 'column', gap: 0.5, fontSize: 12.5, color: t.chassisMuted } as const;
+
+  return (
+    <Box
+      sx={{
+        position: 'absolute',
+        inset: 0,
+        zIndex: 2,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        p: 3,
+        background: t.screen,
+        color: t.chassisText,
+        overflow: 'auto',
+      }}
+    >
+      <Box
+        component="form"
+        aria-label={`Sign in to ${vm}`}
+        onSubmit={submit}
+        autoComplete="off"
+        sx={{ width: '100%', maxWidth: 340, display: 'flex', flexDirection: 'column', gap: 1.5 }}
+      >
+        <Box sx={{ textAlign: 'center' }}>
+          <Box component="span" sx={{ fontSize: 16, fontWeight: 600 }}>
+            Sign in to {vm}
+          </Box>
+          <Box component="p" sx={{ m: 0, mt: 0.75, fontSize: 13, lineHeight: 1.5, color: t.chassisMuted }}>
+            With an account of the VM's operating system. The password goes to the VM only, and is not stored.
+          </Box>
+        </Box>
+        <Box component="label" sx={label}>
+          User name
+          <Box
+            component="input"
+            ref={userRef}
+            name="username"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="user, DOMAIN\user or user@domain"
+            value={username}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setUsername(e.target.value)}
+            sx={field}
+          />
+        </Box>
+        <Box component="label" sx={label}>
+          Password
+          <Box
+            component="input"
+            ref={passwordRef}
+            name="password"
+            type="password"
+            autoComplete="new-password"
+            value={password}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
+            sx={field}
+          />
+        </Box>
+        <Button
+          type="submit"
+          variant="contained"
+          size="small"
+          disableElevation
+          disabled={!username.trim()}
+          sx={{
+            mt: 0.5,
+            textTransform: 'none',
+            fontWeight: 600,
+            color: t.chassis,
+            background: t.chassisText,
+            '&:hover': { background: '#FFFFFF' },
+            '&.Mui-disabled': { color: t.chassisMuted, background: 'rgba(255,255,255,0.12)' },
+            '&.Mui-focusVisible': { outline: `2px solid ${CHASSIS_FOCUS}`, outlineOffset: '2px' },
+          }}
+        >
+          Connect
+        </Button>
+      </Box>
+    </Box>
+  );
+}

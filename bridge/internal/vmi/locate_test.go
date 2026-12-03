@@ -125,3 +125,78 @@ func TestLocate(t *testing.T) {
 		t.Errorf("status %+v", s)
 	}
 }
+
+// A VMI on the pod network, as KubeVirt reports it, with the given
+// binding and the interfaces of its status.
+func networkedVMI(binding string, ifaces ...any) *unstructured.Unstructured {
+	u := vmiObject("vm", map[string]any{
+		"phase": "Running", "nodeName": "node-a", "activePods": map[string]any{"pod-1": "node-a"},
+		"interfaces": ifaces,
+	})
+	u.Object["spec"] = map[string]any{
+		"networks": []any{map[string]any{"name": "default", "pod": map[string]any{}}},
+		"domain": map[string]any{"devices": map[string]any{"interfaces": []any{
+			map[string]any{"name": "default", binding: map[string]any{}},
+		}}},
+	}
+	return u
+}
+
+func TestTargetAddress(t *testing.T) {
+	cases := []struct {
+		name string
+		vmi  *unstructured.Unstructured
+		want string
+	}{
+		{
+			name: "masquerade: the pod IP, which KubeVirt reports for the pod network",
+			vmi: networkedVMI("masquerade",
+				map[string]any{"name": "default", "ipAddress": "10.244.1.23", "ipAddresses": []any{"10.244.1.23", "fd10:244::17"}, "infoSource": "domain, guest-agent"},
+			),
+			want: "10.244.1.23",
+		},
+		{
+			name: "masquerade, IPv6 only",
+			vmi:  networkedVMI("masquerade", map[string]any{"name": "default", "ipAddresses": []any{"fd10:244::17"}, "infoSource": "domain"}),
+			want: "fd10:244::17",
+		},
+		{
+			name: "masquerade, no IP yet: what the guest agent reports elsewhere",
+			vmi: networkedVMI("masquerade",
+				map[string]any{"name": "default", "infoSource": "domain"},
+				map[string]any{"name": "lan", "ipAddress": "192.168.10.7", "infoSource": "domain, guest-agent, multus-status"},
+			),
+			want: "192.168.10.7",
+		},
+		{
+			name: "bridge binding: the first IP the guest agent reports, past loopback and link-local ones",
+			vmi: networkedVMI("bridge",
+				map[string]any{"name": "lan", "ipAddress": "10.20.0.5", "infoSource": "multus-status"},
+				map[string]any{"interfaceName": "lo", "ipAddresses": []any{"127.0.0.1", "::1"}, "infoSource": "guest-agent"},
+				map[string]any{"name": "default", "ipAddress": "fe80::1", "ipAddresses": []any{"fe80::1", "10.244.1.40"}, "infoSource": "domain, guest-agent"},
+			),
+			want: "10.244.1.40",
+		},
+		{
+			name: "no address at all",
+			vmi:  networkedVMI("bridge", map[string]any{"name": "default", "infoSource": "domain"}),
+			want: "",
+		},
+		{
+			name: "garbage",
+			vmi:  networkedVMI("masquerade", map[string]any{"name": "default", "ipAddress": "not-an-ip", "infoSource": "domain, guest-agent"}),
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := TargetOf(tc.vmi)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Address != tc.want {
+				t.Errorf("address %q, want %q", got.Address, tc.want)
+			}
+		})
+	}
+}

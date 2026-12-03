@@ -4,7 +4,9 @@ package vmi
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"slices"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -99,7 +101,79 @@ func TargetOf(obj *unstructured.Unstructured) (guest.Target, error) {
 		return guest.Target{}, notRunning(t, fmt.Sprintf("it has no active pod on its node %s", t.Node))
 	}
 	slices.Sort(t.Pods)
+	t.Address = Address(obj)
 	return t, nil
+}
+
+// Address returns the guest's IP on the cluster network, the only address
+// the bridge dials for it: with masquerade binding on the pod network, the
+// pod IP (KubeVirt reports it as that interface's address; the launcher
+// forwards to the guest); failing that, the first IP the guest agent
+// reports, past loopback and link-local ones. Empty when there is none.
+func Address(obj *unstructured.Unstructured) string {
+	ifaces, _, _ := unstructured.NestedSlice(obj.Object, "status", "interfaces")
+	if pod := masqueradePodNetwork(obj); pod != "" {
+		for _, i := range ifaces {
+			if m, ok := i.(map[string]any); ok && m["name"] == pod {
+				if ip := firstIP(m); ip != "" {
+					return ip
+				}
+			}
+		}
+	}
+	for _, i := range ifaces {
+		m, ok := i.(map[string]any)
+		if !ok {
+			continue
+		}
+		if source, _ := m["infoSource"].(string); !strings.Contains(source, "guest-agent") {
+			continue
+		}
+		if ip := firstIP(m); ip != "" {
+			return ip
+		}
+	}
+	return ""
+}
+
+// masqueradePodNetwork returns the name of the VMI's pod network when its
+// interface uses masquerade binding.
+func masqueradePodNetwork(obj *unstructured.Unstructured) string {
+	networks, _, _ := unstructured.NestedSlice(obj.Object, "spec", "networks")
+	pod := ""
+	for _, n := range networks {
+		if m, ok := n.(map[string]any); ok && m["pod"] != nil {
+			pod, _ = m["name"].(string)
+		}
+	}
+	if pod == "" {
+		return ""
+	}
+	ifaces, _, _ := unstructured.NestedSlice(obj.Object, "spec", "domain", "devices", "interfaces")
+	for _, i := range ifaces {
+		if m, ok := i.(map[string]any); ok && m["name"] == pod && m["masquerade"] != nil {
+			return pod
+		}
+	}
+	return ""
+}
+
+// firstIP returns the first global IP of a status.interfaces entry:
+// ipAddress, then ipAddresses.
+func firstIP(iface map[string]any) string {
+	candidates := []any{iface["ipAddress"]}
+	if list, ok := iface["ipAddresses"].([]any); ok {
+		candidates = append(candidates, list...)
+	}
+	for _, c := range candidates {
+		s, _ := c.(string)
+		ip, err := netip.ParseAddr(s)
+		if err != nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+			continue
+		}
+		return ip.String()
+	}
+	return ""
 }
 
 func notRunning(t guest.Target, why string) error {

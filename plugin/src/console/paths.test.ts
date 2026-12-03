@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   consoleWindowId,
+  rdpPath,
   screenshotFileName,
   screenshotPath,
   serialPath,
@@ -22,6 +23,12 @@ describe('subresource paths', () => {
     expect(vncPath('demo', 'vm1', true)).toBe(`${base}/vnc?preserveSession=true`);
     expect(serialPath('demo', 'vm1')).toBe(`${base}/console`);
     expect(screenshotPath('demo', 'vm1')).toBe(`${base}/vnc/screenshot`);
+  });
+
+  it("builds the guest bridge's remote desktop", () => {
+    expect(rdpPath('demo', 'win 11')).toBe(
+      '/apis/subresources.hangar.magesgate.com/v1alpha1/namespaces/demo/virtualmachineinstances/win%2011/rdp'
+    );
   });
 
   it('adds only the query parameters that are set', () => {

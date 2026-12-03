@@ -258,6 +258,19 @@ describe("the guest bridge's user roles", () => {
       r.apiGroups?.includes('subresources.hangar.magesgate.com')
     );
 
+  it('hangar-vm-operator opens remote desktops (rdp), with get only, and nothing else of the bridge', () => {
+    expect(grants('hangar-vm-operator-rules')).toEqual([
+      { apiGroups: ['subresources.hangar.magesgate.com'], resources: ['virtualmachineinstances/rdp'], verbs: ['get'] },
+    ]);
+    // Through the operator role, not the viewer's or the guest admin's.
+    for (const role of ['hangar-viewer', 'hangar-guest-admin']) {
+      expect(grants(role).flatMap(r => r.resources ?? [])).not.toContain('virtualmachineinstances/rdp');
+    }
+    expect(find(roles, 'ClusterRole', 'hangar-vm-operator').aggregationRule?.clusterRoleSelectors).toContainEqual({
+      matchLabels: { 'hangar.magesgate.com/part': 'operator' },
+    });
+  });
+
   it('hangar-viewer reads guestinfo, nothing else of the bridge', () => {
     expect(grants('hangar-viewer')).toEqual([
       { apiGroups: ['subresources.hangar.magesgate.com'], resources: ['virtualmachineinstances/guestinfo'], verbs: ['get'] },

@@ -131,6 +131,28 @@ describe('screenView', () => {
     });
   });
 
+  it('a remote desktop shows its sign-in while the VM runs and no session is open', () => {
+    const v = screenView(vm(ON, true), session({ phase: 'ready', available: true }), 'rdp');
+    expect(v).toEqual({ status: { tone: 'off', label: 'Not connected' }, message: null, interactive: false });
+    // A VM that is off still says so first.
+    expect(screenView(vm(OFF, false), session({ phase: 'idle' }), 'rdp').message).toMatchObject({ action: 'power-on' });
+  });
+
+  it('says why a remote desktop session ended or could not open, with Reconnect', () => {
+    const ended = screenView(vm(ON, true), session({ phase: 'stopped', reason: 'closed', message: 'You signed out.' }), 'rdp');
+    expect(ended).toMatchObject({
+      status: { tone: 'off', label: 'Disconnected' },
+      message: { tone: 'off', title: 'Session ended', detail: 'You signed out.', action: 'reconnect' },
+    });
+    const quiet = screenView(vm(ON, true), session({ phase: 'stopped', reason: 'closed' }), 'rdp');
+    expect(quiet.message?.detail).toBe('The remote desktop session ended.');
+    const failed = screenView(vm(ON, true), session({ phase: 'stopped', reason: 'failed', message: 'The user name or password is wrong.' }), 'rdp');
+    expect(failed).toMatchObject({
+      status: { tone: 'fault', label: 'Not connected' },
+      message: { tone: 'fault', title: 'Could not connect', detail: 'The user name or password is wrong.', action: 'reconnect' },
+    });
+  });
+
   it('says when the VM does not exist or cannot be read', () => {
     expect(screenView(vm(null, false, { missing: true }), session({}), 'vnc').message?.title).toBe(
       'VM not found'
