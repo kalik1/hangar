@@ -130,6 +130,8 @@ describe('loading IronRDP', () => {
     expect(fake.importModule).toHaveBeenCalledTimes(2);
     expect(fake.init).toHaveBeenCalledTimes(1);
     expect(fake.init).toHaveBeenCalledWith('WARN');
+    // The first call's level stays for the page: IronRDP says which it logs at.
+    expect(c.logLevel).toBe('WARN');
   });
 
   it('says IronRDP is unavailable when the files do not load, and tries again on the next call', async () => {
@@ -144,7 +146,7 @@ describe('loading IronRDP', () => {
     });
     const load = createIronRdpLoader({ page, importModule });
     await expect(load()).rejects.toBeInstanceOf(IronRdpUnavailableError);
-    await expect(load()).resolves.toEqual({ backend: fake.backend });
+    await expect(load()).resolves.toEqual({ backend: fake.backend, logLevel: 'WARN' });
   });
 
   it('refuses files that are not this IronRDP build', async () => {

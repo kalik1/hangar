@@ -43,6 +43,13 @@ export function writeUserChoices(key: string, choices: Partial<RdpConsoleSetting
 /** Diagnostics is one switch for the whole browser: IronRDP's log level is the page's (console/ironrdp.ts). */
 export const DIAGNOSTICS_KEY = 'hangar.console.rdp-diagnostics';
 
+/**
+ * IronRDP's log level while Diagnostics is on, from the page's first remote
+ * desktop: connection steps, H.264 support, warnings. DEBUG would log each
+ * screen update and slow the session down.
+ */
+export const DIAGNOSTICS_LOG_LEVEL = 'INFO';
+
 export function readDiagnostics(s: KeyValue | null = storage()): boolean {
   try {
     return s?.getItem(DIAGNOSTICS_KEY) === 'on';

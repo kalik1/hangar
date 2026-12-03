@@ -40,10 +40,11 @@ import {
 import { rdpPath } from '../paths';
 import { resolveCluster, useConsoleSession } from '../useConsoleSession';
 import { mountRemoteDesktop, RDP_PROTOCOL, RemoteDesktop } from './client';
+import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { connectError, sessionEnd } from './endReason';
 import { pastedPicture } from './hostClipboard';
 import { RdpSettingsMenu } from './RdpSettingsMenu';
-import { readDiagnostics, settingsKey, writeDiagnostics } from './settings';
+import { DIAGNOSTICS_LOG_LEVEL, readDiagnostics, settingsKey, writeDiagnostics } from './settings';
 import {
   connectionDesktopSize,
   coolDownKey,
@@ -81,10 +82,11 @@ function screenOf(el: HTMLElement | null): DesktopSize | null {
  * the remote desktop is unavailable.
  */
 export async function loadRdpConsole(
-  load: () => Promise<IronRdp> = loadIronRdp
+  load: (logLevel?: string) => Promise<IronRdp> = loadIronRdp
 ): Promise<React.ComponentType<ConsoleProps>> {
   try {
-    const ironrdp = await load();
+    // IronRDP's log level is set once per page: Diagnostics on asks for more.
+    const ironrdp = await load(readDiagnostics() ? DIAGNOSTICS_LOG_LEVEL : undefined);
     return function RemoteDesktopConsole(props: ConsoleProps) {
       return <RdpConsole {...props} ironrdp={ironrdp} />;
     };
@@ -130,6 +132,8 @@ export function RdpConsole(props: RdpConsoleProps) {
   const [diagnostics, setDiagnostics] = React.useState(readDiagnostics);
   /** Reconnect now: once this session has ended, back to the sign-in. */
   const reconnectAfter = React.useRef(false);
+  /** The current or last connection's websocket, for Diagnostics. */
+  const socketWatch = React.useRef<SocketWatch | null>(null);
 
   const screenRef = React.useRef<HTMLDivElement>(null);
   const desktopRef = React.useRef<RemoteDesktop | null>(null);
@@ -219,6 +223,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         if (disposed) return;
         progress();
         watch = watchSocket(socket.url, { progress });
+        socketWatch.current = watch;
         const open = await desktop
           .connect({
             ...socket,
@@ -301,6 +306,11 @@ export function RdpConsole(props: RdpConsoleProps) {
   const signInAgain = () => {
     setFocusSignIn(true);
     reconnect();
+  };
+
+  const showDiagnostics = (on: boolean) => {
+    writeDiagnostics(on);
+    setDiagnostics(on);
   };
 
   // Settings negotiated when the session opened, changed since: they need a new connection.
@@ -412,6 +422,19 @@ export function RdpConsole(props: RdpConsoleProps) {
           />
         )}
       </Bezel>
+      {diagnostics && (
+        <DiagnosticsPanel
+          namespace={namespace}
+          name={name}
+          session={session}
+          statusLabel={view.status.label}
+          settings={sessionSettings}
+          resolution={resolution}
+          watch={() => socketWatch.current}
+          logLevel={ironrdp.logLevel ?? 'WARN'}
+          onClose={() => showDiagnostics(false)}
+        />
+      )}
       <ClipboardTray
         anchorEl={clipAnchor}
         onClose={() => setClipAnchor(null)}
@@ -431,10 +454,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         pending={pending}
         onReconnect={reconnectNow}
         diagnostics={diagnostics}
-        onDiagnostics={on => {
-          writeDiagnostics(on);
-          setDiagnostics(on);
-        }}
+        onDiagnostics={showDiagnostics}
       />
     </ConsoleShell>
   );

@@ -33,7 +33,14 @@ vi.mock('../useVmStatus', () => ({
 // Headlamp's websocket URL and IronRDP's socket: not part of these tests.
 vi.mock('./socket', () => ({
   headlampSocket: async (path: string) => ({ url: `wss://headlamp.example/clusters/main${path}`, protocols: ['base64.binary.k8s.io'] }),
-  watchSocket: () => ({ close: () => undefined, closed: () => undefined }),
+  watchSocket: () => ({ close: () => undefined, closed: () => undefined, traffic: () => ({ received: 123_456, sent: 7_890 }) }),
+}));
+// The guest bridge's rdpprobe, which Diagnostics asks.
+vi.mock('./probe', () => ({
+  readRdpProbe: async () => ({
+    kind: 'answer',
+    probe: { available: true, reason: 'ok', address: '10.244.1.7', port: 3389, protocols: ['hybrid_ex'], nla: true, checkedAt: '2026-12-03T07:00:00Z' },
+  }),
 }));
 
 /** What the fake IronRDP was asked: one entry per connection. */
@@ -106,6 +113,7 @@ async function signIn() {
 }
 
 const openSettings = () => fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+const closeSettings = () => fireEvent.keyDown(screen.getByRole('dialog', { name: 'Remote desktop settings' }), { key: 'Escape' });
 const option = (name: string) => screen.getByRole('checkbox', { name }) as HTMLInputElement;
 
 beforeEach(() => {
@@ -143,7 +151,7 @@ describe('H.264 through the settings, end to end', () => {
     openSettings();
     fireEvent.click(option('H.264 video'));
     expect(JSON.parse(localStorage.getItem(KEY) ?? '{}')).toEqual({ h264: true });
-    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Remote desktop settings' }), { key: 'Escape' });
+    closeSettings();
     await signIn();
     expect(connections[0].extensions).toEqual([{ gfxH264: true }]);
   });
@@ -160,5 +168,44 @@ describe('H.264 through the settings, end to end', () => {
     await waitFor(() => expect(screen.getByRole('form', { name: 'Sign in to win' })).toBeTruthy());
     expect(screen.queryByText('Session ended')).toBeNull();
     expect(connections.length).toBe(1);
+  });
+});
+
+describe('Diagnostics', () => {
+  /** Text a user would read: the console's own region (the settings menu is a pop-up elsewhere). */
+  const consoleText = () => screen.getByRole('region', { name: 'Remote desktop of win' }).textContent ?? '';
+  const TECHNICAL = [/rdp\b.*virtualmachineinstances|virtualmachineinstances/, /IronRDP/, /H\.264/, /codec/i, /bit\/s/, /10\.244\.1\.7/, /hybrid/, /websocket/i, /log level/i];
+
+  it('off by default: a connected console shows no technical information', async () => {
+    show();
+    await signIn();
+    const text = consoleText();
+    expect(text).toContain('Connected');
+    for (const t of TECHNICAL) expect(text).not.toMatch(t);
+    expect(screen.queryByRole('region', { name: 'Diagnostics' })).toBeNull();
+  });
+
+  it('on: connection details, the codec, throughput and a log under the screen; off again hides them', async () => {
+    show();
+    openSettings();
+    fireEvent.click(option('Diagnostics'));
+    expect(localStorage.getItem('hangar.console.rdp-diagnostics')).toBe('on');
+    closeSettings();
+    const panel = await screen.findByRole('region', { name: 'Diagnostics' });
+    await signIn();
+    await waitFor(() => expect(panel.textContent).toContain('10.244.1.7:3389, hybrid_ex, NLA'));
+    expect(panel.textContent).toContain('/namespaces/vms/virtualmachineinstances/win/rdp');
+    // jsdom has no WebCodecs.
+    expect(panel.textContent).toContain("RDP's other codecs: this browser does not decode H.264");
+    expect(panel.textContent).toContain('H.264 video on');
+    expect(panel.textContent).toContain('IronRDP 13a0ffaf904e');
+    expect(screen.getByRole('log', { name: 'Diagnostics log' }).textContent).toContain('The session opened');
+    await waitFor(() => expect(panel.textContent).toContain('in all 123.5 kB and 7.9 kB'), { timeout: 2500 });
+
+    openSettings();
+    fireEvent.click(option('Diagnostics'));
+    closeSettings();
+    expect(screen.queryByRole('region', { name: 'Diagnostics' })).toBeNull();
+    expect(localStorage.getItem('hangar.console.rdp-diagnostics')).toBeNull();
   });
 });

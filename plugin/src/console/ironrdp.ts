@@ -70,6 +70,8 @@ export interface IronRdpBackend {
 /** IronRDP, loaded: <iron-remote-desktop> is defined and the WASM is running. */
 export interface IronRdp {
   backend: IronRdpBackend;
+  /** The level IronRDP logs at (to the browser's console) for the page's lifetime; WARN when not said. */
+  logLevel?: string;
 }
 
 /** IronRDP could not be loaded: the RDP console is unavailable in this Headlamp. */
@@ -117,7 +119,7 @@ async function loadOnce(deps: IronRdpLoaderDeps, logLevel: string): Promise<Iron
   } catch (e) {
     throw new IronRdpUnavailableError('IronRDP did not start (WebAssembly)', e);
   }
-  return { backend };
+  return { backend, logLevel };
 }
 
 /**

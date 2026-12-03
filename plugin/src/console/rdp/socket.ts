@@ -149,18 +149,29 @@ export interface SocketWatch {
   close(): void;
   /** How the socket closed, once it has. */
   closed(): SocketClose | undefined;
+  /** The bytes it carried so far, each way (Diagnostics' throughput). */
+  traffic(): { received: number; sent: number };
 }
 
 interface LiveSocket {
   readyState: number;
   close(code?: number): void;
+  send(data: unknown): void;
   addEventListener(type: string, listener: (e: Event) => void): void;
+}
+
+/** The size of a websocket message: binary for RDP, text counted in UTF-16 units. */
+function sizeOf(data: unknown): number {
+  if (data instanceof ArrayBuffer) return data.byteLength;
+  if (ArrayBuffer.isView(data)) return data.byteLength;
+  if (typeof Blob !== 'undefined' && data instanceof Blob) return data.size;
+  return typeof data === 'string' ? data.length : 0;
 }
 
 /**
  * Watches the next websocket the page opens to `url` (IronRDP's, for the
  * session): `progress` runs when it opens and on each message, its close
- * is kept. Only that socket is watched; the page's WebSocket is restored
+ * is kept, the bytes each way are counted. Only that socket is watched; the page's WebSocket is restored
  * as soon as it is opened, or on close().
  */
 export function watchSocket(
@@ -170,6 +181,7 @@ export function watchSocket(
 ): SocketWatch {
   let socket: LiveSocket | null = null;
   let closed: SocketClose | undefined;
+  const traffic = { received: 0, sent: 0 };
   const capture: Capture = {
     wants: u => u === url,
     take: (u, protocols, original) => {
@@ -178,6 +190,15 @@ export function watchSocket(
       const progress = () => on.progress?.();
       ws.addEventListener('open', progress);
       ws.addEventListener('message', progress);
+      ws.addEventListener('message', e => {
+        traffic.received += sizeOf((e as MessageEvent).data);
+      });
+      // IronRDP sends on the socket it constructed: count on the way.
+      const send = ws.send;
+      ws.send = function (data: unknown) {
+        traffic.sent += sizeOf(data);
+        return send.call(this, data);
+      };
       ws.addEventListener('close', e => {
         const c = e as CloseEvent;
         closed = { code: c.code, reason: c.reason };
@@ -195,5 +216,6 @@ export function watchSocket(
       if (socket && socket.readyState < 2) socket.close(1000);
     },
     closed: () => closed,
+    traffic: () => ({ ...traffic }),
   };
 }

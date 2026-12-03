@@ -142,9 +142,13 @@ class LiveSocket extends EventTarget {
   static made: LiveSocket[] = [];
   readyState = 0;
   closedWith?: number;
+  sent: unknown[] = [];
   constructor(readonly url: string, readonly protocols?: string | string[]) {
     super();
     LiveSocket.made.push(this);
+  }
+  send(data: unknown) {
+    this.sent.push(data);
   }
   close(code = 1005) {
     this.readyState = 2;
@@ -202,5 +206,19 @@ describe("the remote desktop's own websocket, as IronRDP opens it", () => {
     socket.readyState = 3;
     again.close();
     expect(socket.closedWith).toBeUndefined();
+  });
+
+  it('counts the bytes each way, for Diagnostics', () => {
+    const scope = { WebSocket: LiveSocket as unknown };
+    const watch = watchSocket(URL, {}, scope);
+    expect(watch.traffic()).toEqual({ received: 0, sent: 0 });
+    const socket = new (scope.WebSocket as new (url: string) => LiveSocket)(URL);
+    socket.dispatchEvent(Object.assign(new Event('message'), { data: new ArrayBuffer(1500) }));
+    socket.dispatchEvent(Object.assign(new Event('message'), { data: new Uint8Array(500).buffer }));
+    // IronRDP's glue sends on the socket it constructed.
+    socket.send(new Uint8Array(40));
+    socket.send(new ArrayBuffer(60));
+    expect(socket.sent.length).toBe(2);
+    expect(watch.traffic()).toEqual({ received: 2000, sent: 100 });
   });
 });
