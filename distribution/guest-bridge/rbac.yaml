@@ -1,11 +1,13 @@
 # The guest bridge's own access (its ServiceAccount hangar-guest-bridge).
 # The users' roles for its API are in ../rbac.yaml: hangar-viewer
-# (guestinfo) and hangar-guest-admin (guestfiles).
+# (guestinfo, rdpprobe), hangar-vm-operator (rdp) and hangar-guest-admin
+# (guestfiles, guestsetup).
 #
-# Cluster-wide: read the VMIs (the node of each call), record Events on
-# them, keep the caBundle of its one APIService, and check the callers
-# (system:auth-delegator: TokenReviews of forwarded calls,
-# SubjectAccessReviews of every call).
+# Cluster-wide: read the VMIs (the node of each call) and the VMs (their
+# remote desktop settings, annotations hangar.magesgate.com/rdp and
+# rdp-port), record Events on the VMIs, keep the caBundle of its one
+# APIService, and check the callers (system:auth-delegator: TokenReviews
+# of forwarded calls, SubjectAccessReviews of every call).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -17,6 +19,9 @@ rules:
   - apiGroups: [kubevirt.io]
     resources: [virtualmachineinstances]
     verbs: [get, list, watch]
+  - apiGroups: [kubevirt.io]
+    resources: [virtualmachines]
+    verbs: [get]
   - apiGroups: ['', events.k8s.io]
     resources: [events]
     verbs: [create, patch]

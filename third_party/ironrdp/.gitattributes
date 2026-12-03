@@ -1,0 +1,2 @@
+# git am applies these byte for byte.
+*.patch -text

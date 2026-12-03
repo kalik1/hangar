@@ -272,3 +272,146 @@ describe('session: serial console', () => {
     expect(s).toMatchObject({ phase: 'connecting', vmiUid: 'u2' });
   });
 });
+
+describe('session: connections the user starts (RDP)', () => {
+  const RDP: SessionOptions = { canPreserve: false, manualConnect: true };
+  const rdp = (events: SessionEvent[], from?: SessionState) => run(events, RDP, from);
+  const signedIn = () => rdp([up(), { type: 'connect' }, { type: 'opened', epoch: 1 }]);
+
+  it('waits for the user to sign in once the VM runs, and connects when asked', () => {
+    expect(rdp([down()]).phase).toBe('idle');
+    const ready = rdp([up()]);
+    expect(ready).toMatchObject({ phase: 'ready', epoch: 0, available: true });
+    expect(rdp([{ type: 'connect' }], ready)).toMatchObject({ phase: 'connecting', epoch: 1 });
+    expect(signedIn()).toMatchObject({ phase: 'connected', wasConnected: true });
+  });
+
+  it('allows one connection at a time', () => {
+    const connecting = rdp([up(), { type: 'connect' }]);
+    expect(rdp([{ type: 'connect' }], connecting)).toBe(connecting);
+    expect(rdp([{ type: 'reconnect' }], connecting)).toBe(connecting);
+    const connected = signedIn();
+    expect(rdp([{ type: 'connect' }], connected)).toBe(connected);
+    expect(rdp([{ type: 'reconnect' }], connected)).toBe(connected);
+    // Not before the VM runs either.
+    const idle = rdp([down()]);
+    expect(rdp([{ type: 'connect' }], idle)).toBe(idle);
+  });
+
+  it('stops with the reason when the session ends, and never reconnects by itself', () => {
+    const ended = rdp([{ type: 'closed', epoch: 1, opened: true, now: 5000, message: 'You signed out.' }], signedIn());
+    expect(ended).toMatchObject({ phase: 'stopped', reason: 'closed', message: 'You signed out.', epoch: 1 });
+    // Nothing the console's timers send brings it back.
+    for (const e of [{ type: 'retry' }, { type: 'poll' }, { type: 'checked', result: 'unreachable' }] as SessionEvent[]) {
+      expect(rdp([e], ended)).toBe(ended);
+    }
+    // The same instance seen again changes nothing.
+    expect(rdp([up('u1', 9000)], ended)).toBe(ended);
+  });
+
+  it('stops with the reason when the connection fails, without trying again', () => {
+    const failed = rdp([up(), { type: 'connect' }, { type: 'failed', epoch: 1, message: 'The user name or password is wrong.' }]);
+    expect(failed).toMatchObject({ phase: 'stopped', reason: 'failed', message: 'The user name or password is wrong.' });
+    const dropped = rdp([up(), { type: 'connect' }, { type: 'closed', epoch: 1, opened: false, now: 10 }]);
+    expect(dropped).toMatchObject({ phase: 'stopped', reason: 'failed', failures: 0 });
+  });
+
+  it('Reconnect leads back to the sign-in, never straight to a connection', () => {
+    const ended = rdp([{ type: 'closed', epoch: 1, opened: true, now: 5000, message: 'bye' }], signedIn());
+    const again = rdp([{ type: 'reconnect' }], ended);
+    expect(again).toMatchObject({ phase: 'ready', epoch: 1, reason: undefined, message: undefined });
+    expect(rdp([{ type: 'connect' }], again)).toMatchObject({ phase: 'connecting', epoch: 2 });
+    // Connect from the ended overlay works too.
+    expect(rdp([{ type: 'connect' }], ended)).toMatchObject({ phase: 'connecting', epoch: 2 });
+  });
+
+  it('a VM that restarts or stops ends the session and waits for the user again', () => {
+    expect(rdp([up('u2', 100)], signedIn())).toMatchObject({ phase: 'ready', vmiUid: 'u2', epoch: 1 });
+    expect(rdp([down(100)], signedIn())).toMatchObject({ phase: 'idle', available: false });
+    expect(rdp([down(100), up('u2', 200)], signedIn())).toMatchObject({ phase: 'ready', vmiUid: 'u2' });
+  });
+
+  it('ignores the end of an older connection', () => {
+    const second = rdp(
+      [{ type: 'closed', epoch: 1, opened: true, now: 1 }, { type: 'connect' }, { type: 'opened', epoch: 2 }],
+      signedIn()
+    );
+    expect(rdp([{ type: 'closed', epoch: 1, opened: true, now: 2 }], second)).toBe(second);
+    expect(rdp([{ type: 'failed', epoch: 1, message: 'late' }], second)).toBe(second);
+  });
+});
+
+describe('session: connect only counts for kinds the user connects', () => {
+  it('a VNC or serial console ignores it', () => {
+    const vnc = run([up(), { type: 'opened', epoch: 1 }]);
+    expect(sessionReducer(vnc, { type: 'connect' }, VNC)).toBe(vnc);
+    const serial = run([up(), { type: 'opened', epoch: 1 }, { type: 'closed', epoch: 1, opened: true, now: 1 }], SERIAL);
+    expect(sessionReducer(serial, { type: 'connect' }, SERIAL)).toBe(serial);
+  });
+});
+
+describe('session: remote desktop cool-down and stalls', () => {
+  const RDP: SessionOptions = { canPreserve: false, manualConnect: true, coolDownMs: 3000, stallMs: 20000 };
+  const rdp = (events: SessionEvent[], from?: SessionState) => run(events, RDP, from);
+  const connecting = () => rdp([up(), { type: 'connect' }]);
+  const signedIn = () => rdp([{ type: 'opened', epoch: 1 }], connecting());
+
+  it('waits 3 s after a session ends before Connect counts again', () => {
+    const ended = rdp([{ type: 'closed', epoch: 1, opened: true, now: 5000, message: 'You disconnected.' }], signedIn());
+    expect(ended).toMatchObject({ phase: 'stopped', reason: 'closed', coolUntil: 8000 });
+    // Connect from the overlay, or from the sign-in after Reconnect: nothing yet.
+    expect(rdp([{ type: 'connect' }], ended)).toBe(ended);
+    const signIn = rdp([{ type: 'reconnect' }], ended);
+    expect(signIn).toMatchObject({ phase: 'ready', coolUntil: 8000 });
+    expect(rdp([{ type: 'connect' }], signIn)).toBe(signIn);
+    // The timer of that cool-down ends it; a stale one does not.
+    expect(rdp([{ type: 'cooled', until: 7000 }], signIn)).toBe(signIn);
+    const cooled = rdp([{ type: 'cooled', until: 8000 }], signIn);
+    expect(cooled.coolUntil).toBeUndefined();
+    expect(rdp([{ type: 'connect' }], cooled)).toMatchObject({ phase: 'connecting', epoch: 2 });
+  });
+
+  it('cools down after a connection that failed too', () => {
+    const failed = rdp([{ type: 'failed', epoch: 1, message: 'The VM refused the user name or password.', now: 100 }], connecting());
+    expect(failed).toMatchObject({ phase: 'stopped', reason: 'failed', coolUntil: 3100 });
+    const dropped = rdp([{ type: 'closed', epoch: 1, opened: false, now: 200 }], connecting());
+    expect(dropped).toMatchObject({ phase: 'stopped', reason: 'failed', coolUntil: 3200 });
+  });
+
+  it('cools down when a session of this VM ended a moment ago elsewhere (a reload, another tab)', () => {
+    const ready = rdp([up()]);
+    const cooling = rdp([{ type: 'cool', until: 4000 }], ready);
+    expect(cooling).toMatchObject({ phase: 'ready', coolUntil: 4000 });
+    expect(rdp([{ type: 'connect' }], cooling)).toBe(cooling);
+    // A later end wins; an earlier one changes nothing.
+    expect(rdp([{ type: 'cool', until: 3000 }], cooling)).toBe(cooling);
+    expect(rdp([{ type: 'cool', until: 5000 }], cooling).coolUntil).toBe(5000);
+    // Not while a connection is open: it is this page's own.
+    const open = signedIn();
+    expect(rdp([{ type: 'cool', until: 9000 }], open)).toBe(open);
+  });
+
+  it('closes a connection that makes no progress, with the reason, and cools down', () => {
+    const stalled = rdp([{ type: 'stalled', epoch: 1, now: 21000 }], connecting());
+    expect(stalled).toMatchObject({ phase: 'stopped', reason: 'stalled', epoch: 1, coolUntil: 24000 });
+    // What the closed connection reports afterwards changes nothing.
+    expect(rdp([{ type: 'failed', epoch: 1, message: 'websocket closed', now: 21001 }], stalled)).toBe(stalled);
+    expect(rdp([{ type: 'closed', epoch: 1, opened: false, now: 21001 }], stalled)).toBe(stalled);
+    // Only the current connection, and only while it connects.
+    const second = rdp([{ type: 'cooled', until: 24000 }, { type: 'reconnect' }, { type: 'connect' }], stalled);
+    expect(second).toMatchObject({ phase: 'connecting', epoch: 2 });
+    expect(rdp([{ type: 'stalled', epoch: 1, now: 30000 }], second)).toBe(second);
+    const open = signedIn();
+    expect(rdp([{ type: 'stalled', epoch: 1, now: 30000 }], open)).toBe(open);
+  });
+
+  it('kinds without these options behave as before', () => {
+    const plain: SessionOptions = { canPreserve: false, manualConnect: true };
+    const ended = run([up(), { type: 'connect' }, { type: 'opened', epoch: 1 }, { type: 'closed', epoch: 1, opened: true, now: 5 }], plain);
+    expect(ended.coolUntil).toBeUndefined();
+    expect(sessionReducer(ended, { type: 'connect' }, plain)).toMatchObject({ phase: 'connecting', epoch: 2 });
+    const vnc = run([up(), { type: 'stalled', epoch: 1, now: 30000 }, { type: 'cool', until: 99 }]);
+    expect(vnc).toMatchObject({ phase: 'connecting', epoch: 1 });
+    expect(vnc.coolUntil).toBeUndefined();
+  });
+});

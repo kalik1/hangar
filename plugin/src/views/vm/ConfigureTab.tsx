@@ -56,6 +56,7 @@ import { CpuFlagsDialog, DiskIoDialog, DiskSettingsDialog, flagsSummary, ioSumma
 import { MoveDiskDialog } from './MoveDiskDialog';
 import { OptionsPanel } from './OptionsPanel';
 import { PortsPanel } from './PortsPanel';
+import { RdpPanel } from './RdpPanel';
 import { SharedFoldersPanel } from './SharedFoldersPanel';
 
 /* ------------------------------------------------------------- dialogs */
@@ -898,6 +899,8 @@ export function ConfigureTab({ vm }: { vm: Obj }) {
         <DnsPanel vm={vm} />
 
         <ClipboardPanel vm={vm} />
+
+        <RdpPanel vm={vm} vmi={vmi} />
 
         <HostDevicesPanel vm={vm} later={<Later running={running} />} />
       </Box>

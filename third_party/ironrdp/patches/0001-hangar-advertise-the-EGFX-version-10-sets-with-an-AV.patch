@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kalik1 <milleniumbug89@hotmail.com>
+Date: Thu, 3 Dec 2026 06:53:41 +0100
+Subject: [PATCH] hangar: advertise the EGFX version 10 sets with an
+ AVC420-only decoder
+
+Windows 10 confirms AVC only for a client that advertises a version 10
+capability set: offered 8.1 with AVC420, it confirms 8.1 and sends no
+H.264 at all (RdpCoreTS event 162, "AVC available: 0"). The graphics
+pipeline leaves the version 10 sets out for a decoder that returns no
+YUV planes, such as WebCodecs in the web client, because they imply
+AVC444 too.
+
+GraphicsPipelineClient::with_v10_sets_for_avc420 keeps them, and the web
+client turns it on, so Windows 10 guests send AVC420 as well. Windows
+sends AVC444 only under its policy "Prioritize H.264/AVC 444 graphics
+mode for Remote Desktop connections"; such updates still go to
+on_unhandled_pdu. Without a decoder nothing changes, and the default of
+the builder keeps upstream's behaviour.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/ironrdp-egfx/src/client/mod.rs         |  6 +-
+ .../src/client/v10_with_avc420.rs             | 88 +++++++++++++++++++
+ crates/ironrdp-web/src/session.rs             |  2 +
+ 3 files changed, 95 insertions(+), 1 deletion(-)
+ create mode 100644 crates/ironrdp-egfx/src/client/v10_with_avc420.rs
+
+diff --git a/crates/ironrdp-egfx/src/client/mod.rs b/crates/ironrdp-egfx/src/client/mod.rs
+index 1d2813b045bd8dd761ba4541b48b672cfd177c1b..3c77ca88931df20a8dfbf0fc1a324da1c2c884c5 100644
+--- a/crates/ironrdp-egfx/src/client/mod.rs
++++ b/crates/ironrdp-egfx/src/client/mod.rs
+@@ -74,6 +74,7 @@ use ironrdp_pdu::{PduResult, decode_cursor, decode_err, pdu_other_err};
+ use tracing::{debug, trace, warn};
+ 
+ mod held;
++mod v10_with_avc420;
+ 
+ pub use self::held::DecodeTimeouts;
+ use self::held::{DecoderKey, Held, HeldPicture, HeldQueue};
+@@ -510,6 +511,8 @@ pub struct GraphicsPipelineClient {
+     /// A held command is being applied, so an AVC420 picture it submits is held ahead of the others.
+     releasing: bool,
+     decode_timeouts: DecodeTimeouts,
++    /// Hangar: see [`Self::with_v10_sets_for_avc420`].
++    v10_sets_for_avc420: bool,
+ }
+ 
+ impl GraphicsPipelineClient {
+@@ -550,6 +553,7 @@ impl GraphicsPipelineClient {
+             held: HeldQueue::default(),
+             releasing: false,
+             decode_timeouts: DecodeTimeouts::default(),
++            v10_sets_for_avc420: false,
+         }
+     }
+ 
+@@ -2341,7 +2345,7 @@ impl DvcProcessor for GraphicsPipelineClient {
+             .into_iter()
+             .filter(|cap| {
+                 let codecs = CodecCapabilities::from_capability_set(cap);
+-                (avc420 || !codecs.avc420) && (avc444 || !codecs.avc444)
++                (avc420 || !codecs.avc420) && (avc444 || self.v10_sets_for_avc420 || !codecs.avc444)
+             })
+             .collect();
+         debug!(avc420, avc444, "Advertising EGFX capabilities");
+diff --git a/crates/ironrdp-egfx/src/client/v10_with_avc420.rs b/crates/ironrdp-egfx/src/client/v10_with_avc420.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b443c5f3be6f19e70c90f51341de1de8633b2dc5
+--- /dev/null
++++ b/crates/ironrdp-egfx/src/client/v10_with_avc420.rs
+@@ -0,0 +1,88 @@
++//! Hangar: the version 10 capability sets with an H.264 decoder that does AVC420 only.
++//!
++//! The start-time filter leaves the version 10 sets out for a decoder that returns no YUV planes, because
++//! they imply AVC444 too. Windows 10, though, confirms AVC only for a client that advertises one of them:
++//! offered version 8.1 with AVC420, it confirms 8.1 and sends no H.264 at all (RdpCoreTS event 162,
++//! "AVC available: 0").
++
++use super::GraphicsPipelineClient;
++
++#[expect(clippy::multiple_inherent_impl, reason = "Hangar keeps its patch apart from the upstream code")]
++impl GraphicsPipelineClient {
++    /// Advertise the version 10 sets with an H.264 decoder that does AVC420 only
++    /// ([`H264Decoder::supports_yuv420`] is `false`), so Windows 10 sends H.264 too.
++    ///
++    /// Those sets imply AVC444, which such a decoder cannot paint: AVC444 updates go to
++    /// [`GraphicsPipelineHandler::on_unhandled_pdu`]. Windows sends AVC444 only under its policy
++    /// "Prioritize H.264/AVC 444 graphics mode for Remote Desktop connections", and AVC420 otherwise.
++    /// Without a decoder, every set that implies AVC still stays out.
++    ///
++    /// [`H264Decoder::supports_yuv420`]: crate::decode::H264Decoder::supports_yuv420
++    /// [`GraphicsPipelineHandler::on_unhandled_pdu`]: super::GraphicsPipelineHandler::on_unhandled_pdu
++    #[must_use]
++    pub fn with_v10_sets_for_avc420(mut self, enabled: bool) -> Self {
++        self.v10_sets_for_avc420 = enabled;
++        self
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use ironrdp_core::{Decode as _, ReadCursor, encode_vec};
++    use ironrdp_dvc::{DvcMessage, DvcProcessor as _};
++
++    use crate::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
++    use crate::decode::{DecodedFrame, DecoderResult, H264Decoder};
++    use crate::pdu::{CapabilityVersion, GfxPdu};
++
++    /// The handler's default sets, from 10.7 down to 8.
++    struct DefaultSets;
++    impl GraphicsPipelineHandler for DefaultSets {}
++
++    /// Returns RGB pictures, not YUV planes: AVC420 only, like WebCodecs.
++    struct Avc420Only;
++    impl H264Decoder for Avc420Only {
++        fn decode(&mut self, _data: &[u8]) -> DecoderResult<DecodedFrame> {
++            Ok(DecodedFrame::new(vec![0; 16 * 16 * 4], 16, 16))
++        }
++    }
++
++    fn advertised(mut client: GraphicsPipelineClient) -> Vec<CapabilityVersion> {
++        let messages: Vec<DvcMessage> = client.start(0).expect("start");
++        assert_eq!(messages.len(), 1);
++        let bytes = encode_vec(messages[0].as_ref()).expect("encode");
++        match GfxPdu::decode(&mut ReadCursor::new(&bytes)).expect("decode") {
++            GfxPdu::CapabilitiesAdvertise(caps) => caps.0.iter().map(|cap| cap.version).collect(),
++            other => panic!("expected CapabilitiesAdvertise, got {other:?}"),
++        }
++    }
++
++    // Windows 10 confirms AVC only for clients advertising a version 10 set.
++    #[test]
++    fn an_avc420_only_decoder_keeps_the_version_10_sets() {
++        let client = GraphicsPipelineClient::new(Box::new(DefaultSets), Some(Box::new(Avc420Only)))
++            .with_v10_sets_for_avc420(true);
++        assert_eq!(
++            advertised(client),
++            [
++                CapabilityVersion::V10_7,
++                CapabilityVersion::V10_6,
++                CapabilityVersion::V10_5,
++                CapabilityVersion::V10_4,
++                CapabilityVersion::V10_3,
++                CapabilityVersion::V10_2,
++                CapabilityVersion::V10_1,
++                CapabilityVersion::V10,
++                CapabilityVersion::V8_1,
++                CapabilityVersion::V8,
++            ]
++        );
++    }
++
++    // oracle: mutant advertising AVC without a decoder once the version 10 sets are asked for.
++    #[test]
++    fn without_a_decoder_the_version_10_sets_stay_out() {
++        let client = GraphicsPipelineClient::new(Box::new(DefaultSets), None).with_v10_sets_for_avc420(true);
++        assert_eq!(advertised(client), [CapabilityVersion::V8]);
++    }
++}
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index afb62bb9685049eb991e30122fbb55f299769c21..6a785497cef164dffc2812410f9663e7b453cf06 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -2467,6 +2467,8 @@ async fn connect(
+                 };
+                 GraphicsPipelineClient::new(Box::new(NoopGraphicsPipelineHandler), Some(h264_decoder()))
+                     .with_h264_decoder_factory(Box::new(move || Some(h264_decoder())))
++                    // Hangar: Windows 10 confirms AVC only for clients advertising the version 10 sets.
++                    .with_v10_sets_for_avc420(true)
+             }
+             None => GraphicsPipelineClient::new(Box::new(NoopGraphicsPipelineHandler), None),
+         };

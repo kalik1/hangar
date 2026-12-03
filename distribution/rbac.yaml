@@ -5,15 +5,19 @@
 #                       ServiceAccounts (the wizard's pick for k4all's metadata service),
 #                       published ports (Services, EndpointSlices, address pools,
 #                       Ingresses and their classes, cert-manager Certificates and issuers),
-#                       what a VM's guest agent reports (guestinfo, with the guest bridge)
-#   hangar-vm-operator  + power operations, consoles, migrations, snapshots,
-#                       publishing a VM's ports (Services, Ingresses)
+#                       what a VM's guest agent reports and whether it answers remote
+#                       desktop (guestinfo and rdpprobe, with the guest bridge)
+#   hangar-vm-operator  + power operations, consoles (graphical, serial, and
+#                       remote desktop with the guest bridge), migrations,
+#                       snapshots, publishing a VM's ports (Services, Ingresses)
 #   hangar-vm-admin     + creates, edits, clones and deletes VMs, disks, images;
 #                       creates the Secret of a VM whose cloud-init user data is
 #                       longer than KubeVirt takes inline (create only: no role
 #                       here reads, lists or changes Secrets)
-#   hangar-guest-admin  the files inside VMs (guestfiles, with the guest bridge):
-#                       not part of hangar-vm-admin; bind it on its own
+#   hangar-guest-admin  the files inside VMs (guestfiles, with the guest bridge),
+#                       and turning on Windows' Remote Desktop from Hangar
+#                       (guestsetup): not part of hangar-vm-admin; bind it on
+#                       its own
 #
 # They complement KubeVirt's and CDI's own aggregated roles
 # (kubevirt.io:view/edit/admin, cdi.kubevirt.io:view/edit/admin).
@@ -31,9 +35,11 @@ rules:
   - apiGroups: [subresources.kubevirt.io]
     resources: [virtualmachineinstances/guestosinfo, virtualmachineinstances/userlist, virtualmachineinstances/filesystemlist]
     verbs: [get]
-  # The guest bridge (distribution/guest-bridge): what the guest agent reports.
+  # The guest bridge (distribution/guest-bridge): what the guest agent
+  # reports, and whether the VM answers remote desktop (RDP), without
+  # connecting to it.
   - apiGroups: [subresources.hangar.magesgate.com]
-    resources: [virtualmachineinstances/guestinfo]
+    resources: [virtualmachineinstances/guestinfo, virtualmachineinstances/rdpprobe]
     verbs: [get]
   - apiGroups: [snapshot.kubevirt.io, clone.kubevirt.io, export.kubevirt.io, pool.kubevirt.io]
     resources: ['*']
@@ -117,6 +123,12 @@ rules:
       - virtualmachineinstances/vnc/screenshot
       - virtualmachineinstances/console
     verbs: [get, update]
+  # The guest bridge (distribution/guest-bridge): the remote desktop (RDP)
+  # console, a websocket (get). The user signs in with the guest's own
+  # account; no role reads any credential.
+  - apiGroups: [subresources.hangar.magesgate.com]
+    resources: [virtualmachineinstances/rdp]
+    verbs: [get]
   - apiGroups: [kubevirt.io]
     resources: [virtualmachineinstancemigrations]
     verbs: [create, delete]
@@ -179,6 +191,9 @@ rules:
 # The files inside VMs, through their guest agent and the guest bridge
 # (distribution/guest-bridge): list, read, write, create, rename, change
 # owners and delete, with the guest agent's rights (root on most guests).
+# And what Hangar sets up in Windows guests for the remote desktop
+# (guestsetup): its state (get), apply (update), undo (delete), of two fixed
+# actions; whoever writes every file can do as much.
 # It is not part of hangar-vm-admin on purpose: bind it per folder with a
 # RoleBinding, or for some VMs only with a Role of your own that lists them
 # in resourceNames.
@@ -190,6 +205,9 @@ rules:
   - apiGroups: [subresources.hangar.magesgate.com]
     resources: [virtualmachineinstances/guestfiles]
     verbs: [get, create, update, delete]
+  - apiGroups: [subresources.hangar.magesgate.com]
+    resources: [virtualmachineinstances/guestsetup]
+    verbs: [get, update, delete]
 ---
 # Host hardware and device passthrough (host > Hardware, Hosts > Device
 # mappings). Bind it cluster-wide to the people who decide which host

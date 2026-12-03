@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/gorilla/websocket"
 	apidiscoveryv2 "k8s.io/api/apidiscovery/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/apiserver/pkg/endpoints"
 	"k8s.io/apiserver/pkg/endpoints/discovery"
+	apirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/apiserver/pkg/server/dynamiccertificates"
 	"k8s.io/apiserver/pkg/server/healthz"
@@ -61,8 +63,8 @@ type Config struct {
 	Peer authenticator.Request
 	// Authorizer authorizes every call (NewAuthorizer).
 	Authorizer authorizer.Authorizer
-	// Dispatcher serves the subresource calls.
-	Dispatcher http.Handler
+	// Dispatcher serves the subresource calls; discovery lists its API.
+	Dispatcher *Dispatcher
 	// Informers are started with the server; /readyz waits for their sync.
 	Informers informers.SharedInformerFactory
 	// ReadyzChecks are added to /readyz, which gates the Service.
@@ -70,6 +72,9 @@ type Config struct {
 	// ShutdownDelay keeps serving for that long after SIGTERM, with /readyz
 	// failing, so that the endpoints drop the pod first.
 	ShutdownDelay time.Duration
+	// RequestTimeout bounds every call but the websocket ones; zero is the
+	// API server's 60 s.
+	RequestTimeout time.Duration
 }
 
 // New returns the server. Run it with PrepareRun().RunWithContext.
@@ -81,6 +86,9 @@ func New(cfg Config) (*genericapiserver.GenericAPIServer, error) {
 	c.LoopbackClientConfig = &rest.Config{}
 	c.EnableProfiling = false
 	c.ShutdownDelayDuration = cfg.ShutdownDelay
+	if cfg.RequestTimeout > 0 {
+		c.RequestTimeout = cfg.RequestTimeout
+	}
 	c.SecureServing = &genericapiserver.SecureServingInfo{
 		Listener:      cfg.Listener,
 		Cert:          cfg.ServingCert,
@@ -95,6 +103,7 @@ func New(cfg Config) (*genericapiserver.GenericAPIServer, error) {
 		return nil, err
 	}
 	c.Authorization.Authorizer = cfg.Authorizer
+	c.LongRunningFunc = longRunning(cfg.Dispatcher.api())
 	c.ReadyzChecks = append(c.ReadyzChecks,
 		healthz.NamedCheck("front-proxy-ca", FrontProxyLoaded(cfg.FrontProxy)))
 	c.ReadyzChecks = append(c.ReadyzChecks, cfg.ReadyzChecks...)
@@ -112,16 +121,17 @@ func New(cfg Config) (*genericapiserver.GenericAPIServer, error) {
 // installAPI adds the group to discovery and serves its paths:
 //
 //	/apis/{group}                 the APIGroup
-//	/apis/{group}/{version}       the APIResourceList: the two subresources
+//	/apis/{group}/{version}       the APIResourceList: the dispatcher's subresources
 //	/apis/{group}/{version}/...   the calls, to the dispatcher
 //
 // /apis lists the group in both the legacy and the aggregated discovery
 // formats; the aggregated form is derived from the legacy list as the API
 // server does it for servers that serve only the legacy one.
-func installAPI(s *genericapiserver.GenericAPIServer, dispatcher http.Handler) error {
+func installAPI(s *genericapiserver.GenericAPIServer, dispatcher *Dispatcher) error {
 	group := v1alpha1.APIGroup()
 	s.DiscoveryGroupManager.AddGroup(group)
-	resources, err := endpoints.ConvertGroupVersionIntoToDiscovery(v1alpha1.APIResources())
+	api := dispatcher.api()
+	resources, err := endpoints.ConvertGroupVersionIntoToDiscovery(api.APIResources())
 	if err != nil {
 		return fmt.Errorf("aggregated discovery: %w", err)
 	}
@@ -135,11 +145,35 @@ func installAPI(s *genericapiserver.GenericAPIServer, dispatcher http.Handler) e
 	versionPath := groupPath + "/" + v1alpha1.Version
 	groupHandler := discovery.NewAPIGroupHandler(Codecs, group)
 	versionHandler := discovery.NewAPIVersionHandler(Codecs, v1alpha1.SchemeGroupVersion,
-		discovery.APIResourceListerFunc(v1alpha1.APIResources))
+		discovery.APIResourceListerFunc(api.APIResources))
 	mux := s.Handler.NonGoRestfulMux
 	mux.Handle(groupPath, groupHandler)
 	mux.Handle(groupPath+"/", groupHandler)
 	mux.Handle(versionPath, versionHandler)
 	mux.HandlePrefix(versionPath+"/", dispatcher)
 	return nil
+}
+
+// longRunning tells the server's filters which calls are long-running: the
+// websocket handshakes to a websocket subresource. They get no deadline
+// and no request timeout, take no in-flight slot, and a shutdown does not
+// wait for them. Every other call, a handshake to a plain subresource
+// included, keeps the request timeout.
+//
+// Through the aggregation layer, the API server decides on its own: it
+// counts only watch, proxy, exec, attach, log and portforward as
+// long-running, so a websocket subresource is not one to it. Its proxy
+// copies the upgraded connection in a goroutine its request timeout does
+// not stop: at 60 s it logs "Timeout or abort while handling" and counts a
+// 504, and the session goes on, holding one of its priority-and-fairness
+// seats until it ends (as KubeVirt's vnc and console do).
+func longRunning(api v1alpha1.API) apirequest.LongRunningRequestCheck {
+	return func(r *http.Request, info *apirequest.RequestInfo) bool {
+		if !info.IsResourceRequest || info.APIGroup != v1alpha1.GroupName || info.APIVersion != v1alpha1.Version ||
+			info.Resource != v1alpha1.Resource {
+			return false
+		}
+		sub, ok := api.Lookup(info.Subresource)
+		return ok && sub.Websocket && websocket.IsWebSocketUpgrade(r)
+	}
 }

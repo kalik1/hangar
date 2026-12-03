@@ -3,10 +3,12 @@
 //
 // The server authenticates and authorizes each call, finds the node the VMI
 // runs on, and forwards the call to the bridge on that node when it is not
-// its own. A Handler is called only on the bridge of the VMI's node, with the
-// VMI resolved into a Target, and only with a verb its subresource accepts
-// (see v1alpha1.Subresources). It builds every guest command itself from
-// typed parameters.
+// its own. A Handler is called only on the bridge of the VMI's node (any
+// bridge for a subresource marked AnyNode, which reaches the guest over the
+// cluster network), with the VMI resolved into a Target, and only with a
+// verb its subresource accepts (see v1alpha1.Subresources). A subresource
+// marked ServesStopped gets calls for VMIs that do not run, too. A Handler
+// builds every guest command itself from typed parameters.
 package guest
 
 import (
@@ -32,12 +34,22 @@ type Target struct {
 	UID       types.UID
 	// Phase is the VMI's status.phase, such as "Running".
 	Phase string
-	// Node is the node the VMI runs on. A Handler always runs on it.
+	// Node is the node the VMI runs on. A Handler runs on it, unless its
+	// subresource is AnyNode. Empty when the VMI does not run (see
+	// Running).
 	Node string
 	// Pods are the UIDs of the VMI's virt-launcher pods on Node, from
 	// status.activePods, sorted. There is one, except around a migration.
 	Pods []types.UID
+	// Address is the guest's IP on the cluster network: the pod IP with
+	// masquerade binding on the pod network, or else the first IP the
+	// guest agent reports. Empty when the VMI reports none.
+	Address string
 }
+
+// Running reports whether the VMI runs on a node. A Handler gets a Target
+// that does not run only for a subresource marked ServesStopped.
+func (t Target) Running() bool { return t.Node != "" }
 
 // String returns "namespace/name".
 func (t Target) String() string { return t.Namespace + "/" + t.Name }
@@ -58,7 +70,10 @@ type Call struct {
 // Handler serves one subresource for the VMIs of this bridge's node.
 //
 // The request's body is capped at MaxBodyBytes; its context ends when the
-// caller goes away or the API server's request timeout (60 s) passes.
+// caller goes away or the API server's request timeout (60 s) passes. A
+// websocket subresource's handler gets websocket handshakes only, with no
+// timeout: it upgrades with UpgradeWebsocket and serves the session until
+// it returns.
 type Handler interface {
 	ServeGuest(w http.ResponseWriter, r *http.Request, call Call)
 }

@@ -1,6 +1,6 @@
 {
   "name": "hangar-headlamp-plugin",
-  "version": "0.2.0",
+  "version": "0.3.0-rc.1",
   "description": "Hangar: a virtualization console for KubeVirt and CDI, as a Headlamp plugin",
   "license": "GPL-3.0-only",
   "private": true,
@@ -15,8 +15,8 @@
     "test": "headlamp-plugin test",
     "i18n": "headlamp-plugin i18n",
     "icons": "node scripts/gen-icons.mjs",
-    "prebuild": "node scripts/gen-icons.mjs",
-    "prestart": "node scripts/gen-icons.mjs"
+    "prebuild": "node scripts/gen-icons.mjs && node scripts/gen-ironrdp.mjs",
+    "prestart": "node scripts/gen-icons.mjs && node scripts/gen-ironrdp.mjs"
   },
   "keywords": [
     "headlamp",
@@ -33,6 +33,11 @@
       "prettier",
       "plugin:jsx-a11y/recommended"
     ]
+  },
+  "headlamp": {
+    "extraDist": {
+      "ironrdp": "vendor/ironrdp"
+    }
   },
   "overrides": {
     "typescript": "5.6.2"

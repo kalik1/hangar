@@ -8,18 +8,18 @@ import { Icon } from '@iconify/react';
 import { Activity } from '@kinvolk/headlamp-plugin/lib';
 import Box from '@mui/material/Box';
 import React from 'react';
-import { ConsoleKind, consoleWindowId } from './paths';
-import { SerialConsole } from './SerialConsole';
-import { resolveCluster } from './useConsoleSession';
-import { VncConsole } from './VncConsole';
+import { resolveCluster } from './cluster';
+import { KindConsole } from './KindConsole';
+import { ConsoleKind, ConsoleKindRef, resolveKind } from './kinds';
+import { consoleWindowId } from './paths';
 
 export interface OpenConsoleWindowOptions {
   namespace: string;
   name: string;
   /** Defaults to the cluster of the current route; the window keeps it when the route changes. */
   cluster?: string;
-  /** Graphical (default) or serial console. */
-  kind?: ConsoleKind;
+  /** The console kind (or its id); graphical by default. */
+  kind?: ConsoleKindRef;
   /** Shown as "Power on" when the VM is off. */
   onRequestPowerOn?: () => void;
   /** Shown as "Resume" when the VM is paused. */
@@ -29,8 +29,8 @@ export interface OpenConsoleWindowOptions {
 }
 
 function ConsoleWindowBody(
-  props: Required<Pick<OpenConsoleWindowOptions, 'namespace' | 'name' | 'cluster' | 'kind'>> &
-    Pick<OpenConsoleWindowOptions, 'onRequestPowerOn' | 'onRequestResume' | 'notice'>
+  props: Required<Pick<OpenConsoleWindowOptions, 'namespace' | 'name' | 'cluster'>> &
+    Pick<OpenConsoleWindowOptions, 'onRequestPowerOn' | 'onRequestResume' | 'notice'> & { kind: ConsoleKind }
 ) {
   const { kind, notice, ...rest } = props;
   // A window is opened to be used: the keyboard goes to the console.
@@ -53,30 +53,20 @@ function ConsoleWindowBody(
           {notice}
         </Box>
       )}
-      {kind === 'serial' ? (
-        <SerialConsole {...rest} {...focus} />
-      ) : (
-        <VncConsole {...rest} {...focus} />
-      )}
+      <KindConsole kind={kind} {...rest} {...focus} />
     </Box>
   );
 }
 
 /** Opens (or brings back) the console window of a VM. Returns the window id. */
 export function openConsoleWindow(opts: OpenConsoleWindowOptions): string {
-  const kind = opts.kind ?? 'vnc';
+  const kind = resolveKind(opts.kind);
   const cluster = resolveCluster(opts.cluster);
-  const id = consoleWindowId(cluster, opts.namespace, opts.name, kind);
+  const id = consoleWindowId(cluster, opts.namespace, opts.name, kind.id);
   Activity.launch({
     id,
-    title: kind === 'serial' ? `${opts.name} (serial)` : opts.name,
-    icon: (
-      <Icon
-        icon={kind === 'serial' ? 'mdi:console-line' : 'mdi:monitor'}
-        width="100%"
-        height="100%"
-      />
-    ),
+    title: kind.activityTitle(opts.name),
+    icon: <Icon icon={kind.icon} width="100%" height="100%" />,
     location: 'window',
     cluster,
     content: (
@@ -99,6 +89,6 @@ export function closeConsoleWindow(
   opts: Pick<OpenConsoleWindowOptions, 'namespace' | 'name' | 'cluster' | 'kind'>
 ) {
   Activity.close(
-    consoleWindowId(resolveCluster(opts.cluster), opts.namespace, opts.name, opts.kind ?? 'vnc')
+    consoleWindowId(resolveCluster(opts.cluster), opts.namespace, opts.name, resolveKind(opts.kind).id)
   );
 }

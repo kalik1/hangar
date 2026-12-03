@@ -112,7 +112,7 @@ func TestBridgeBehindTheAPIServer(t *testing.T) {
 	bob := c.user(t, "bob")             // guestfiles, all verbs, on vm-b only
 	carol := c.user(t, "carol")         // nothing
 
-	t.Run("discovery lists the two subresources", func(t *testing.T) {
+	t.Run("discovery lists the subresources", func(t *testing.T) {
 		dc := discovery.NewDiscoveryClientForConfigOrDie(alice)
 		list, err := dc.ServerResourcesForGroupVersion(v1alpha1.SchemeGroupVersion.String())
 		if err != nil {
@@ -353,22 +353,8 @@ func (c *cluster) install(ctx context.Context, t *testing.T) {
 	}, metav1.CreateOptions{}))
 
 	// The users' roles.
-	userRole := func(name, sub string, verbs []string, vms []string, who string) {
-		must(c.kube.RbacV1().Roles(vmsNS).Create(ctx, &rbacv1.Role{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Rules: []rbacv1.PolicyRule{{
-				APIGroups: []string{v1alpha1.GroupName}, Resources: []string{"virtualmachineinstances/" + sub},
-				Verbs: verbs, ResourceNames: vms,
-			}},
-		}, metav1.CreateOptions{}))
-		must(c.kube.RbacV1().RoleBindings(vmsNS).Create(ctx, &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
-			RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: name},
-			Subjects:   []rbacv1.Subject{{APIGroup: "rbac.authorization.k8s.io", Kind: "User", Name: who}},
-		}, metav1.CreateOptions{}))
-	}
-	userRole("guest-viewer", "guestinfo", []string{"get"}, []string{"vm-a", "vm-b"}, "alice")
-	userRole("guest-admin-vm-b", "guestfiles", []string{"get", "create", "update", "delete"}, []string{"vm-b"}, "bob")
+	c.grant(ctx, t, "guest-viewer", "guestinfo", []string{"get"}, []string{"vm-a", "vm-b"}, "alice")
+	c.grant(ctx, t, "guest-admin-vm-b", "guestfiles", []string{"get", "create", "update", "delete"}, []string{"vm-b"}, "bob")
 
 	// The Service and the APIService. The aggregator reaches node-a's bridge
 	// through an ExternalName (envtest has no kube-proxy), with the TLS name
@@ -427,9 +413,32 @@ func (c *cluster) install(ctx context.Context, t *testing.T) {
 	}
 }
 
+// grant gives the user who the verbs on the subresource sub of the VMIs
+// vms, with a Role and a RoleBinding called name.
+func (c *cluster) grant(ctx context.Context, t *testing.T, name, sub string, verbs []string, vms []string, who string) {
+	t.Helper()
+	if _, err := c.kube.RbacV1().Roles(vmsNS).Create(ctx, &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{v1alpha1.GroupName}, Resources: []string{"virtualmachineinstances/" + sub},
+			Verbs: verbs, ResourceNames: vms,
+		}},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.kube.RbacV1().RoleBindings(vmsNS).Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: name},
+		Subjects:   []rbacv1.Subject{{APIGroup: "rbac.authorization.k8s.io", Kind: "User", Name: who}},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // runBridges starts the two bridges with ServiceAccount tokens, as their
-// pods would have them.
-func (c *cluster) runBridges(ctx context.Context, t *testing.T) <-chan error {
+// pods would have them, serving the approved API with echoHandler; opts
+// change each bridge's Options before it starts.
+func (c *cluster) runBridges(ctx context.Context, t *testing.T, opts ...func(node string, o *app.Options)) <-chan error {
 	t.Helper()
 	stopped := make(chan error, len(bridges))
 	apiToken := c.token(ctx, t, nil)
@@ -437,7 +446,7 @@ func (c *cluster) runBridges(ctx context.Context, t *testing.T) <-chan error {
 		cfg := rest.AnonymousClientConfig(c.admin)
 		cfg.BearerToken = apiToken
 		cfg.QPS, cfg.Burst = 50, 100
-		opts := app.Options{
+		bo := app.Options{
 			RESTConfig:    cfg,
 			BindAddress:   b.ip,
 			SecurePort:    c.port,
@@ -453,7 +462,10 @@ func (c *cluster) runBridges(ctx context.Context, t *testing.T) <-chan error {
 			RenewDeadline: 3 * time.Second,
 			RetryPeriod:   time.Second,
 		}
-		go func() { stopped <- app.Run(ctx, opts) }()
+		for _, o := range opts {
+			o(b.node, &bo)
+		}
+		go func() { stopped <- app.Run(ctx, bo) }()
 	}
 	return stopped
 }
@@ -565,6 +577,9 @@ func checkResources(t *testing.T, what string, got []metav1.APIResource) {
 	want := []string{
 		"virtualmachineinstances/guestinfo:GuestInfo:true:[get]",
 		"virtualmachineinstances/guestfiles:GuestFiles:true:[get create update delete]",
+		"virtualmachineinstances/guestsetup:GuestSetup:true:[get update delete]",
+		"virtualmachineinstances/rdp:RDPSession:true:[get]",
+		"virtualmachineinstances/rdpprobe:RDPProbe:true:[get]",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("%s discovery %v, want %v", what, names, want)

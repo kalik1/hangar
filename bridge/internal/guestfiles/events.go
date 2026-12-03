@@ -1,16 +1,11 @@
 package guestfiles
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
-	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 
 	"github.com/kalik1/hangar/bridge/internal/guest"
@@ -28,63 +23,6 @@ const (
 	ReasonDeleted          = "GuestFileDeleted"
 )
 
-// Recorder records a change in a VM's guest.
-type Recorder interface {
-	Record(t guest.Target, reason, message string)
-}
-
-// EventComponent is the Events' source.
-const EventComponent = "hangar-guest-bridge"
-
-// maxEventMessage bounds an Event's message, as events.k8s.io bounds its
-// note.
-const maxEventMessage = 1024
-
-// KubeRecorder writes each change as a core/v1 Event on the VMI, Normal,
-// with the bridge's node as its source host. It writes them one by one,
-// never aggregated: the trail is one Event per file.
-type KubeRecorder struct {
-	Events corev1client.EventsGetter
-	Node   string
-	Clock  clock.PassiveClock
-}
-
-// Record implements Recorder. A failure is logged: the change is made.
-func (r *KubeRecorder) Record(t guest.Target, reason, message string) {
-	c := r.Clock
-	if c == nil {
-		c = clock.RealClock{}
-	}
-	if len(message) > maxEventMessage {
-		message = message[:maxEventMessage-3] + "..."
-	}
-	now := metav1.NewTime(c.Now())
-	ev := &corev1.Event{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: t.Name + ".", Namespace: t.Namespace},
-		InvolvedObject: corev1.ObjectReference{
-			APIVersion: "kubevirt.io/v1",
-			Kind:       "VirtualMachineInstance",
-			Namespace:  t.Namespace,
-			Name:       t.Name,
-			UID:        t.UID,
-		},
-		Reason:              reason,
-		Message:             message,
-		Type:                corev1.EventTypeNormal,
-		Source:              corev1.EventSource{Component: EventComponent, Host: r.Node},
-		FirstTimestamp:      now,
-		LastTimestamp:       now,
-		Count:               1,
-		ReportingController: EventComponent,
-		ReportingInstance:   r.Node,
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := r.Events.Events(t.Namespace).Create(ctx, ev, metav1.CreateOptions{}); err != nil {
-		klog.ErrorS(err, "Recording a guest file change", "vmi", t.String(), "reason", reason, "message", message)
-	}
-}
-
 // DefaultWriteIdle is how long after its last write call an upload's Event
 // is recorded: a file goes up in many calls of 1 MiB, and gets one Event.
 const DefaultWriteIdle = 10 * time.Second
@@ -95,7 +33,7 @@ const DefaultWriteIdle = 10 * time.Second
 // the idle time, when the file is renamed or deleted, or when the bridge
 // stops.
 type uploads struct {
-	rec   Recorder
+	rec   guest.Recorder
 	idle  time.Duration
 	clock clock.WithDelayedExecution
 
@@ -122,7 +60,7 @@ type upload struct {
 	gen int
 }
 
-func newUploads(rec Recorder, idle time.Duration, c clock.WithDelayedExecution) *uploads {
+func newUploads(rec guest.Recorder, idle time.Duration, c clock.WithDelayedExecution) *uploads {
 	if idle <= 0 {
 		idle = DefaultWriteIdle
 	}
@@ -235,12 +173,4 @@ func bytesText(n int64) string {
 		return "1 byte"
 	}
 	return fmt.Sprintf("%d bytes", n)
-}
-
-// userName is the caller's name for an Event.
-func userName(call guest.Call) string {
-	if call.User == nil || call.User.GetName() == "" {
-		return "an unknown user"
-	}
-	return fmt.Sprintf("user %q", call.User.GetName())
 }

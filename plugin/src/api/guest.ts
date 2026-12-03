@@ -71,9 +71,33 @@ const GROUP_PATH = `/apis/${BRIDGE_GROUP}/${BRIDGE_VERSION}`;
 export const guestInfoPath = (namespace: string, name: string) =>
   `${GROUP_PATH}/namespaces/${encodeURIComponent(namespace)}/virtualmachineinstances/${encodeURIComponent(name)}/${GUESTINFO}`;
 
-const discoveries = new Map<string, { at: number; p: Promise<Discovery>; v?: Discovery }>();
+/** The bridge's group as discovery lists it: whether it is there, and its resources (`virtualmachineinstances/<subresource>`). */
+interface GroupDiscovery {
+  discovery: Discovery;
+  resources: string[];
+}
+
+const discoveries = new Map<string, { at: number; p: Promise<GroupDiscovery>; v?: Discovery }>();
 /** A cluster without the bridge is asked again after 5 minutes; one with it, after a minute. */
 const DISCOVERY_TTL = { absent: 5 * 60 * 1000, other: 60 * 1000 };
+
+/** The bridge's group discovery, cached per cluster; `fresh` asks again (after a call failed). */
+function groupDiscovery(fresh = false): Promise<GroupDiscovery> {
+  const k = currentCluster();
+  const hit = discoveries.get(k);
+  const ttl = hit?.v === 'absent' ? DISCOVERY_TTL.absent : DISCOVERY_TTL.other;
+  if (!fresh && hit && Date.now() - hit.at < ttl) return hit.p;
+  const entry: { at: number; p: Promise<GroupDiscovery>; v?: Discovery } = { at: Date.now(), p: Promise.resolve({ discovery: 'unknown', resources: [] }) };
+  entry.p = kreq(GROUP_PATH)
+    .then((r): GroupDiscovery => {
+      const resources: string[] = (r?.resources ?? []).map((x: any) => String(x?.name ?? ''));
+      return { discovery: resources.includes(`virtualmachineinstances/${GUESTINFO}`) ? 'present' : 'absent', resources };
+    })
+    .catch((e): GroupDiscovery => ({ discovery: e?.status === 404 ? 'absent' : e?.status === 503 ? 'unavailable' : 'unknown', resources: [] }))
+    .then(g => ((entry.v = g.discovery), g));
+  discoveries.set(k, entry);
+  return entry.p;
+}
 
 /**
  * Whether the cluster serves the bridge's group: 404 is no APIService, 503
@@ -81,17 +105,20 @@ const DISCOVERY_TTL = { absent: 5 * 60 * 1000, other: 60 * 1000 };
  * again (after a call failed).
  */
 export function bridgeDiscovery(fresh = false): Promise<Discovery> {
-  const k = currentCluster();
-  const hit = discoveries.get(k);
-  const ttl = hit?.v === 'absent' ? DISCOVERY_TTL.absent : DISCOVERY_TTL.other;
-  if (!fresh && hit && Date.now() - hit.at < ttl) return hit.p;
-  const entry: { at: number; p: Promise<Discovery>; v?: Discovery } = { at: Date.now(), p: Promise.resolve('unknown' as Discovery) };
-  entry.p = kreq(GROUP_PATH)
-    .then(r => ((r?.resources ?? []).some((x: any) => x?.name === `virtualmachineinstances/${GUESTINFO}`) ? 'present' : 'absent') as Discovery)
-    .catch((e): Discovery => (e?.status === 404 ? 'absent' : e?.status === 503 ? 'unavailable' : 'unknown'))
-    .then(v => (entry.v = v));
-  discoveries.set(k, entry);
-  return entry.p;
+  return groupDiscovery(fresh).then(g => g.discovery);
+}
+
+/**
+ * Whether the cluster's guest bridge serves all these subresources of
+ * virtualmachineinstances (the remote desktop: rdp and rdpprobe): false
+ * without the bridge or with one older than them, null when it cannot
+ * tell (the bridge's pods do not answer). From the same cached discovery.
+ */
+export async function bridgeServes(subresources: string[]): Promise<boolean | null> {
+  const g = await groupDiscovery();
+  if (g.discovery === 'absent') return false;
+  if (g.discovery !== 'present') return null;
+  return subresources.every(s => g.resources.includes(`virtualmachineinstances/${s}`));
 }
 
 export interface BridgeOptions {

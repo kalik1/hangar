@@ -46,6 +46,14 @@ const (
 	longWait = 50 * time.Second
 )
 
+// The agent commands of the operations that use files, besides
+// agent.ExecCommands.
+var (
+	readCommands  = []string{agent.CmdFileOpen, agent.CmdFileSeek, agent.CmdFileRead, agent.CmdFileClose}
+	writeCommands = []string{agent.CmdFileOpen, agent.CmdFileSeek, agent.CmdFileWrite, agent.CmdFileClose}
+	pageCommands  = []string{agent.CmdExec, agent.CmdExecStatus, agent.CmdFileOpen, agent.CmdFileSeek, agent.CmdFileRead, agent.CmdFileClose}
+)
+
 // listInlineMax bounds the bytes of entries a listing's reply carries; a
 // longer listing is paged from a temporary file. 1.5 MiB is 2 MiB of base64,
 // under the 2.9 MB measured to be safe for a guest-exec-status reply.
@@ -60,7 +68,7 @@ type VMSource interface {
 type Handler struct {
 	VMs VMSource
 	// Events records the changes; nil records none.
-	Events Recorder
+	Events guest.Recorder
 	// Clock is the bridge's clock, for the Events' grouping and the
 	// guest-info cache. Nil is the real clock.
 	Clock clock.WithDelayedExecution
@@ -76,7 +84,7 @@ type Handler struct {
 	once    sync.Once
 	clock   clock.WithDelayedExecution
 	uploads *uploads
-	states  states
+	guests  agent.Guests
 }
 
 var _ guest.Handler = (*Handler)(nil)
@@ -146,15 +154,15 @@ func (h *Handler) ServeGuest(w http.ResponseWriter, r *http.Request, call guest.
 		h.fail(w, r, err)
 		return
 	}
-	st, err := h.state(ctx, vm)
+	st, err := h.guests.Get(ctx, vm, h.clock)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	s := &session{h: h, ctx: ctx, vm: vm, st: st, call: call, user: userName(call)}
+	s := &session{h: h, ctx: ctx, vm: vm, st: st, call: call, user: call.UserName()}
 	if err := s.serve(w, r, op, q); err != nil {
 		if agent.ReasonOf(err) == agent.Blocked {
-			h.forget(vm)
+			h.guests.Forget(vm)
 		}
 		h.fail(w, r, err)
 	}
@@ -232,7 +240,7 @@ type session struct {
 	h    *Handler
 	ctx  context.Context
 	vm   *agent.VM
-	st   *vmState
+	st   *agent.Guest
 	call guest.Call
 	user string
 }
@@ -240,8 +248,8 @@ type session struct {
 // windows is the guest's OS: the agent's word, or the path's form when the
 // agent did not say.
 func (s *session) windows(path string) bool {
-	if s.st.osKnown {
-		return s.st.windows
+	if s.st.OSKnown {
+		return s.st.Windows
 	}
 	return looksWindows(path)
 }

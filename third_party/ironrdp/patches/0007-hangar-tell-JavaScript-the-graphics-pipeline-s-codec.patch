@@ -1,0 +1,621 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kalik1 <milleniumbug89@hotmail.com>
+Date: Thu, 3 Dec 2026 09:47:53 +0100
+Subject: [PATCH] hangar: tell JavaScript the graphics pipeline's codecs
+
+The graphics pipeline starts with the server confirming one of the
+capability sets the client advertised (MS-RDPEGFX 2.2.2.19); its version
+and flags say whether the server may send H.264 (AVC420, AVC444), and
+each update then names its codec (2.2.2.1, 2.2.2.2). The web client kept
+both to itself, so a page could only guess the codec from whether the
+browser opened an H.264 decoder.
+
+The session's graphics pipeline handler now records the confirmed set
+and counts the updates of each codec, and the new graphics_codecs
+session extension returns them: null until the server confirms a set
+(and without the graphics pipeline), else { version, avc420, avc444,
+updates } with the version as text ("10.7") and updates by codec since
+the connection (avc420, avc444, clearCodec, planar, remoteFx,
+progressive, alpha). AVC444 updates, which the AVC420-only WebCodecs
+decoder cannot draw, are counted too, so a page can say why the picture
+stays blank. graphicsCodecs() in iron-remote-desktop-rdp.
+
+The Hangar code is in crates/ironrdp-web/src/graphics_codecs.rs, with
+tests: a graphics pipeline with the handler processing a confirm and
+updates, and the session extension's answer. The handler replaces the
+web client's no-op handler; hooks in session.rs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/ironrdp-web/src/graphics_codecs.rs     | 338 ++++++++++++++++++
+ .../ironrdp-web/src/monitor_layout_tests.rs   |   1 +
+ crates/ironrdp-web/src/pointer_position.rs    |   1 +
+ crates/ironrdp-web/src/relative_mouse.rs      |   1 +
+ crates/ironrdp-web/src/session.rs             |  27 +-
+ .../src/graphicsCodecs.test.ts                |  35 ++
+ .../src/graphicsCodecs.ts                     |  30 ++
+ .../iron-remote-desktop-rdp/src/main.ts       |   2 +
+ 8 files changed, 429 insertions(+), 6 deletions(-)
+ create mode 100644 crates/ironrdp-web/src/graphics_codecs.rs
+ create mode 100644 web-client/iron-remote-desktop-rdp/src/graphicsCodecs.test.ts
+ create mode 100644 web-client/iron-remote-desktop-rdp/src/graphicsCodecs.ts
+
+diff --git a/crates/ironrdp-web/src/graphics_codecs.rs b/crates/ironrdp-web/src/graphics_codecs.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef4453bdb27a730b39b64411d000e0726b550b46
+--- /dev/null
++++ b/crates/ironrdp-web/src/graphics_codecs.rs
+@@ -0,0 +1,338 @@
++//! Hangar: the graphics codecs of the session, told to JavaScript.
++//!
++//! The graphics pipeline ([MS-RDPEGFX]) starts with the server confirming one of the capability sets the client
++//! advertised (2.2.2.19 RDPGFX_CAPS_CONFIRM_PDU). Its version and flags say whether the server may send H.264: AVC420
++//! from version 8.1 with `AVC420_ENABLED`, AVC420 and AVC444 from version 10 unless `AVC_DISABLED`. Each update then
++//! names its codec (2.2.2.1 RDPGFX_WIRE_TO_SURFACE_PDU_1; 2.2.2.2 RDPGFX_WIRE_TO_SURFACE_PDU_2 for the progressive
++//! codec). The web client kept both to itself, so a page could only guess which codec the server chose.
++//!
++//! The `graphics_codecs` session extension returns what the session saw: `null` until the server confirms a set (and
++//! in a session without the graphics pipeline), else `{ version, avc420, avc444, updates }`: the confirmed version as
++//! text (`"10.7"`), whether that set lets the server send AVC420 and AVC444, and the updates of each codec since the
++//! connection (`avc420`, `avc444`, `clearCodec`, `planar`, `remoteFx`, `progressive`, `alpha`). AVC444 updates are
++//! counted but not drawn: the web client's H.264 decoder does AVC420 only. Uncompressed updates are not counted: the
++//! progressive codec's tiles reach the handler as uncompressed updates too.
++
++use std::collections::BTreeMap;
++use std::sync::{Arc, Mutex};
++
++use ironrdp_egfx::client::{BitmapUpdate, GraphicsPipelineHandler};
++use ironrdp_egfx::pdu::{
++    CapabilitiesV10Flags, CapabilitiesV81Flags, CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags,
++    CapabilitySet, Codec1Type, GfxPdu, WireToSurface2Pdu,
++};
++use wasm_bindgen::JsValue;
++
++/// What the session saw of the graphics pipeline, shared by its handler and the session extension.
++#[derive(Clone, Default)]
++pub(crate) struct GraphicsCodecs(Arc<Mutex<Seen>>);
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub(crate) struct Seen {
++    /// The capability set the server confirmed last.
++    pub(crate) confirmed: Option<Confirmed>,
++    /// Updates by codec since the connection.
++    pub(crate) updates: BTreeMap<&'static str, u32>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) struct Confirmed {
++    pub(crate) version: &'static str,
++    pub(crate) avc420: bool,
++    pub(crate) avc444: bool,
++}
++
++impl GraphicsCodecs {
++    /// A graphics pipeline handler that records into this report (and draws nothing: the session paints from the
++    /// pipeline's surfaces).
++    pub(crate) fn handler(&self) -> Box<dyn GraphicsPipelineHandler> {
++        Box::new(Recorder(self.clone()))
++    }
++
++    fn with<T>(&self, f: impl FnOnce(&mut Seen) -> T) -> Option<T> {
++        self.0.lock().ok().map(|mut seen| f(&mut seen))
++    }
++
++    #[cfg(test)]
++    pub(crate) fn seen(&self) -> Seen {
++        self.with(|seen| seen.clone()).unwrap_or_default()
++    }
++
++    /// What the `graphics_codecs` extension returns.
++    pub(crate) fn to_js(&self) -> JsValue {
++        self.with(|seen| {
++            let Some(confirmed) = &seen.confirmed else {
++                return JsValue::NULL;
++            };
++            let object = js_sys::Object::new();
++            let set = |target: &js_sys::Object, key: &str, value: JsValue| {
++                let _ = js_sys::Reflect::set(target, &JsValue::from_str(key), &value);
++            };
++            set(&object, "version", JsValue::from_str(confirmed.version));
++            set(&object, "avc420", JsValue::from_bool(confirmed.avc420));
++            set(&object, "avc444", JsValue::from_bool(confirmed.avc444));
++            let updates = js_sys::Object::new();
++            for (codec, count) in &seen.updates {
++                set(&updates, codec, JsValue::from(*count));
++            }
++            set(&object, "updates", updates.into());
++            object.into()
++        })
++        .unwrap_or(JsValue::NULL)
++    }
++
++    fn count(&self, codec: &'static str) {
++        self.with(|seen| {
++            let count = seen.updates.entry(codec).or_default();
++            *count = count.saturating_add(1);
++        });
++    }
++}
++
++struct Recorder(GraphicsCodecs);
++
++impl GraphicsPipelineHandler for Recorder {
++    fn on_capabilities_confirmed(&mut self, caps: &CapabilitySet) {
++        let confirmed = confirmed(caps);
++        self.0.with(|seen| seen.confirmed = Some(confirmed));
++    }
++
++    fn on_bitmap_updated(&mut self, update: &BitmapUpdate) {
++        let codec = match update.codec_id {
++            Codec1Type::Avc420 => "avc420",
++            Codec1Type::ClearCodec => "clearCodec",
++            Codec1Type::Planar => "planar",
++            Codec1Type::RemoteFx => "remoteFx",
++            Codec1Type::Alpha => "alpha",
++            // The progressive codec's tiles too: counted in on_wire_to_surface2.
++            Codec1Type::Uncompressed | Codec1Type::Avc444 | Codec1Type::Avc444v2 => return,
++        };
++        self.0.count(codec);
++    }
++
++    fn on_wire_to_surface2(&mut self, _pdu: &WireToSurface2Pdu) {
++        self.0.count("progressive");
++    }
++
++    fn on_unhandled_pdu(&mut self, pdu: &GfxPdu) {
++        // An AVC444 update the AVC420-only decoder cannot draw.
++        if let GfxPdu::WireToSurface1(wire) = pdu
++            && matches!(wire.codec_id, Codec1Type::Avc444 | Codec1Type::Avc444v2)
++        {
++            self.0.count("avc444");
++        }
++    }
++}
++
++/// The confirmed set's version, and whether it lets the server send H.264 (as `ironrdp_egfx`'s client reads it).
++fn confirmed(caps: &CapabilitySet) -> Confirmed {
++    let (version, avc_disabled) = match caps {
++        CapabilitySet::V8 { .. } => {
++            return Confirmed {
++                version: "8",
++                avc420: false,
++                avc444: false,
++            };
++        }
++        CapabilitySet::V8_1 { flags } => {
++            return Confirmed {
++                version: "8.1",
++                avc420: flags.contains(CapabilitiesV81Flags::AVC420_ENABLED),
++                avc444: false,
++            };
++        }
++        CapabilitySet::V10 { flags } => ("10", flags.contains(CapabilitiesV10Flags::AVC_DISABLED)),
++        CapabilitySet::V10_1 => ("10.1", false),
++        CapabilitySet::V10_2 { flags } => ("10.2", flags.contains(CapabilitiesV10Flags::AVC_DISABLED)),
++        CapabilitySet::V10_3 { flags } => ("10.3", flags.contains(CapabilitiesV103Flags::AVC_DISABLED)),
++        CapabilitySet::V10_4 { flags } => ("10.4", flags.contains(CapabilitiesV104Flags::AVC_DISABLED)),
++        CapabilitySet::V10_5 { flags } => ("10.5", flags.contains(CapabilitiesV104Flags::AVC_DISABLED)),
++        CapabilitySet::V10_6 { flags } | CapabilitySet::V10_6Err { flags } => {
++            ("10.6", flags.contains(CapabilitiesV104Flags::AVC_DISABLED))
++        }
++        CapabilitySet::V10_7 { flags } => ("10.7", flags.contains(CapabilitiesV107Flags::AVC_DISABLED)),
++    };
++    // From version 10, AVC420 and AVC444 together, unless AVC_DISABLED.
++    Confirmed {
++        version,
++        avc420: !avc_disabled,
++        avc444: !avc_disabled,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use ironrdp::dvc::DvcProcessor as _;
++    use ironrdp::graphics::rdp6::{BitmapStreamEncoder, RgbChannels};
++    use ironrdp::graphics::zgfx;
++    use ironrdp_egfx::client::GraphicsPipelineClient;
++    use ironrdp_egfx::pdu::{
++        CapabilitiesConfirmPdu, CapabilitiesV81Flags, CapabilitiesV107Flags, CapabilitySet, Codec1Type,
++        CreateSurfacePdu, GfxPdu, PixelFormat, WireToSurface1Pdu,
++    };
++    use ironrdp_pdu::geometry::ExclusiveRectangle;
++
++    use super::{Confirmed, GraphicsCodecs, Seen};
++
++    /// A graphics pipeline with the Hangar handler, as the web session builds it without an H.264 decoder.
++    fn pipeline(codecs: &GraphicsCodecs) -> GraphicsPipelineClient {
++        let mut client = GraphicsPipelineClient::new(codecs.handler(), None);
++        client.start(1).expect("start the graphics pipeline");
++        client
++    }
++
++    fn server_sends(client: &mut GraphicsPipelineClient, pdu: GfxPdu) {
++        let bytes = ironrdp_core::encode_vec(&pdu).expect("encode the PDU");
++        client
++            .process(1, &zgfx::wrap_uncompressed(&bytes))
++            .expect("process the PDU");
++    }
++
++    fn confirm(caps: CapabilitySet) -> GfxPdu {
++        GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(&caps))
++    }
++
++    fn wire(codec_id: Codec1Type, bitmap_data: Vec<u8>) -> GfxPdu {
++        GfxPdu::WireToSurface1(WireToSurface1Pdu {
++            surface_id: 1,
++            codec_id,
++            pixel_format: PixelFormat::XRgb,
++            destination_rectangle: ExclusiveRectangle {
++                left: 0,
++                top: 0,
++                right: 1,
++                bottom: 1,
++            },
++            bitmap_data,
++        })
++    }
++
++    #[test]
++    fn nothing_before_the_server_confirms_a_set() {
++        let codecs = GraphicsCodecs::default();
++        let _client = pipeline(&codecs);
++        assert_eq!(codecs.seen(), Seen::default());
++    }
++
++    #[test]
++    fn the_confirmed_version_and_whether_it_allows_h264() {
++        // oracle: spec MS-RDPEGFX 2.2.3.10 (RDPGFX_CAPSET_VERSION107: AVC_DISABLED 0x20 turns AVC420 and AVC444
++        // off), 2.2.3.2 (RDPGFX_CAPSET_VERSION81: AVC420 only with AVC420_ENABLED 0x10).
++        for (caps, version, avc) in [
++            (
++                CapabilitySet::V10_7 {
++                    flags: CapabilitiesV107Flags::empty(),
++                },
++                "10.7",
++                true,
++            ),
++            (
++                CapabilitySet::V10_7 {
++                    flags: CapabilitiesV107Flags::AVC_DISABLED,
++                },
++                "10.7",
++                false,
++            ),
++            (
++                CapabilitySet::V8_1 {
++                    flags: CapabilitiesV81Flags::AVC420_ENABLED,
++                },
++                "8.1",
++                true,
++            ),
++        ] {
++            let codecs = GraphicsCodecs::default();
++            let mut client = pipeline(&codecs);
++            server_sends(&mut client, confirm(caps));
++            assert_eq!(
++                codecs.seen().confirmed,
++                Some(Confirmed {
++                    version,
++                    avc420: avc,
++                    avc444: avc && version != "8.1",
++                }),
++                "{version} {avc}"
++            );
++        }
++    }
++
++    #[test]
++    fn the_updates_of_each_codec_and_the_avc444_ones_it_cannot_draw() {
++        // oracle: spec MS-RDPEGFX 2.2.2.1 (RDPGFX_WIRE_TO_SURFACE_PDU_1 names its codec: 0x000A planar, 0x000E AVC444);
++        // lab finding (Hangar #57): the WebCodecs decoder does AVC420 only, so AVC444 is not drawn.
++        let codecs = GraphicsCodecs::default();
++        let mut client = pipeline(&codecs);
++        server_sends(
++            &mut client,
++            confirm(CapabilitySet::V10_7 {
++                flags: CapabilitiesV107Flags::empty(),
++            }),
++        );
++        server_sends(
++            &mut client,
++            GfxPdu::CreateSurface(CreateSurfacePdu {
++                surface_id: 1,
++                width: 64,
++                height: 64,
++                pixel_format: PixelFormat::XRgb,
++            }),
++        );
++        let mut planar = vec![0; 64];
++        let length = BitmapStreamEncoder::new(1, 1)
++            .encode_bitmap::<RgbChannels>(&[0x11, 0x22, 0x33], &mut planar, false)
++            .expect("encode a planar bitmap");
++        planar.truncate(length);
++        server_sends(&mut client, wire(Codec1Type::Planar, planar.clone()));
++        server_sends(&mut client, wire(Codec1Type::Planar, planar));
++        server_sends(&mut client, wire(Codec1Type::Avc444, vec![0; 8]));
++
++        let seen = codecs.seen();
++        assert_eq!(
++            seen.updates.into_iter().collect::<Vec<_>>(),
++            [("avc444", 1), ("planar", 2)]
++        );
++    }
++}
++
++#[cfg(all(test, target_arch = "wasm32"))]
++mod session_tests {
++    use iron_remote_desktop::{Extension, IronError as _, Session as _};
++    use ironrdp::pdu::rdp::capability_sets::InputFlags;
++    use ironrdp_egfx::client::GraphicsPipelineHandler as _;
++    use ironrdp_egfx::pdu::{CapabilitiesV107Flags, CapabilitySet, Codec2Type, PixelFormat, WireToSurface2Pdu};
++    use wasm_bindgen::JsValue;
++    use wasm_bindgen_test::wasm_bindgen_test;
++
++    use crate::session::relative_mouse::tests::TestSession;
++
++    fn graphics_codecs(test: &TestSession) -> JsValue {
++        test.session
++            .invoke_extension(Extension::create("graphics_codecs".to_owned(), JsValue::NULL))
++            .unwrap_or_else(|error| panic!("graphics_codecs: {}", error.backtrace()))
++    }
++
++    #[wasm_bindgen_test]
++    fn the_session_tells_the_confirmed_set_and_the_updates() {
++        // oracle: spec MS-RDPEGFX 2.2.3.10 (version 10.7 without AVC_DISABLED allows AVC420 and AVC444).
++        let test = TestSession::new(InputFlags::SCANCODES);
++        assert_eq!(graphics_codecs(&test), JsValue::NULL);
++
++        let mut handler = test.session.graphics_codecs.handler();
++        handler.on_capabilities_confirmed(&CapabilitySet::V10_7 {
++            flags: CapabilitiesV107Flags::empty(),
++        });
++        handler.on_wire_to_surface2(&WireToSurface2Pdu {
++            surface_id: 1,
++            codec_id: Codec2Type::RemoteFxProgressive,
++            codec_context_id: 1,
++            pixel_format: PixelFormat::XRgb,
++            bitmap_data: Vec::new(),
++        });
++
++        let report = graphics_codecs(&test);
++        assert_eq!(
++            js_sys::JSON::stringify(&report).map(String::from).ok(),
++            Some(r#"{"version":"10.7","avc420":true,"avc444":true,"updates":{"progressive":1}}"#.to_owned())
++        );
++    }
++}
+diff --git a/crates/ironrdp-web/src/monitor_layout_tests.rs b/crates/ironrdp-web/src/monitor_layout_tests.rs
+index 98f8377031acd5b02655329c00a2c9568062564b..a118069f9bfbf5815ef725fb520aa17ae0e63b53 100644
+--- a/crates/ironrdp-web/src/monitor_layout_tests.rs
++++ b/crates/ironrdp-web/src/monitor_layout_tests.rs
+@@ -170,6 +170,7 @@ async fn callback_receives_initial_changed_and_reactivated_layouts() {
+         monitor_layout_callback: Some(callback),
+         pointer_position_callback: None,
+         server_input_flags: core::cell::Cell::new(InputFlags::empty()),
++        graphics_codecs: Default::default(),
+         input_events_rx: RefCell::new(Some(input_events_rx)),
+         // The connection sequence already read the first frame, so the session must read it before the socket.
+         rdp_reader: RefCell::new(Some((reader, BytesMut::from(leftover.as_slice())))),
+diff --git a/crates/ironrdp-web/src/pointer_position.rs b/crates/ironrdp-web/src/pointer_position.rs
+index f9e2ae33408634dfa704096cd6283af102985b6f..2ecaf5c8afb5509fba0e901d0a5e37145201460e 100644
+--- a/crates/ironrdp-web/src/pointer_position.rs
++++ b/crates/ironrdp-web/src/pointer_position.rs
+@@ -165,6 +165,7 @@ mod tests {
+             monitor_layout_callback: None,
+             pointer_position_callback: Some(get("callback").unchecked_into()),
+             server_input_flags: core::cell::Cell::new(InputFlags::empty()),
++            graphics_codecs: Default::default(),
+             input_events_rx: RefCell::new(Some(input_events_rx)),
+             // The connection sequence already read the first frame, so the session must read it before the socket.
+             rdp_reader: RefCell::new(Some((reader, BytesMut::from(first.as_slice())))),
+diff --git a/crates/ironrdp-web/src/relative_mouse.rs b/crates/ironrdp-web/src/relative_mouse.rs
+index 80adb39d73826cde967c37d8885d2aae77214af5..5285e710da80434e745ce279568b1f6de88a49d0 100644
+--- a/crates/ironrdp-web/src/relative_mouse.rs
++++ b/crates/ironrdp-web/src/relative_mouse.rs
+@@ -193,6 +193,7 @@ pub(crate) mod tests {
+                 monitor_layout_callback: None,
+                 pointer_position_callback: None,
+                 server_input_flags: core::cell::Cell::new(input_flags),
++                graphics_codecs: Default::default(),
+                 input_events_rx: RefCell::new(Some(input_events_rx)),
+                 rdp_reader: RefCell::new(Some((reader, BytesMut::new()))),
+                 clipboard: RefCell::new(Some(None)),
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index c479747a2d0ab05186b386bda11a67836cb61b93..a2d12e3b1f52b2bde3280fe37a22aed44a01a55a 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -42,7 +42,7 @@ use ironrdp::rdpsnd::client::{NoopRdpsndBackend, Rdpsnd};
+ use ironrdp::session::image::DecodedImage;
+ use ironrdp::session::{ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason};
+ use ironrdp_core::WriteBuf;
+-use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
++use ironrdp_egfx::client::GraphicsPipelineClient;
+ use ironrdp_egfx::decode::H264Decoder;
+ use ironrdp_futures::bytes::BytesMut;
+ use ironrdp_futures::{FramedWrite, single_sequence_step_read};
+@@ -807,6 +807,9 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             None
+         };
+ 
++        // Hangar: what the graphics pipeline confirms and sends (graphics_codecs.rs).
++        let graphics_codecs = graphics_codecs::GraphicsCodecs::default();
++
+         let (connection_result, ws, leftover) = connect(ConnectParams {
+             ws,
+             config,
+@@ -828,6 +831,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             camera_channels,
+             legacy_graphics,
+             h264: h264.map(|codec| (codec, input_events_tx.clone())),
++            graphics_codecs: graphics_codecs.clone(),
+         })
+         .await?;
+ 
+@@ -855,6 +859,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             drive_request_callback,
+             pointer_position_callback,
+             server_input_flags: core::cell::Cell::new(connection_result.input_flags),
++            graphics_codecs,
+ 
+             input_events_rx: RefCell::new(Some(input_events_rx)),
+             rdp_reader: RefCell::new(Some((rdp_reader, leftover))),
+@@ -1021,6 +1026,8 @@ pub(crate) struct Session {
+     pointer_position_callback: Option<js_sys::Function>,
+     /// Hangar: the input flags of the current activation (server_input_flags.rs).
+     server_input_flags: core::cell::Cell<ironrdp::pdu::rdp::capability_sets::InputFlags>,
++    /// Hangar: what the graphics pipeline confirmed and sent (graphics_codecs.rs).
++    graphics_codecs: graphics_codecs::GraphicsCodecs,
+ 
+     // Consumed when `run` is called
+     input_events_rx: RefCell<Option<mpsc::UnboundedReceiver<RdpInputEvent>>>,
+@@ -1817,6 +1824,11 @@ impl iron_remote_desktop::Session for Session {
+                 drop(server_input_flags);
+                 return Ok(server_input_flags::to_js(self.server_input_flags.get()));
+             };
++            // Hangar: the graphics pipeline's confirmed capability set and codecs (graphics_codecs.rs).
++            |graphics_codecs: JsValue| {
++                drop(graphics_codecs);
++                return Ok(self.graphics_codecs.to_js());
++            };
+             |drive_reply: JsValue| {
+                 let reply = DriveReply::from_js(drive_reply).map_err(IronError::from)?;
+                 self.input_events_tx
+@@ -2342,6 +2354,8 @@ struct ConnectParams {
+     legacy_graphics: bool,
+     /// The WebCodecs codec string to decode H.264 with, and where to announce finished pictures.
+     h264: Option<(&'static str, mpsc::UnboundedSender<RdpInputEvent>)>,
++    /// Hangar: records the graphics pipeline's codecs (graphics_codecs.rs).
++    graphics_codecs: graphics_codecs::GraphicsCodecs,
+ }
+ 
+ fn default_printer_driver_name() -> String {
+@@ -2376,9 +2390,6 @@ fn macos_major_version_from_user_agent(user_agent: &str) -> Option<u32> {
+         .and_then(|major| major.parse().ok())
+ }
+ 
+-struct NoopGraphicsPipelineHandler;
+-impl GraphicsPipelineHandler for NoopGraphicsPipelineHandler {}
+-
+ fn attach_audio_and_printer_channels(
+     connector: &mut ClientConnector,
+     audio_backend: Option<crate::audio::WasmAudioBackend>,
+@@ -2459,6 +2470,7 @@ async fn connect(
+         camera_channels,
+         legacy_graphics,
+         h264,
++        graphics_codecs,
+     }: ConnectParams,
+ ) -> Result<(connector::ConnectionResult, WebSocket, BytesMut), IronError> {
+     let mut framed = ironrdp_futures::LocalFuturesFramed::new(ws);
+@@ -2500,12 +2512,12 @@ async fn connect(
+                     });
+                     Box::new(crate::h264::WebCodecsDecoder::new(codec, &budget, notify))
+                 };
+-                GraphicsPipelineClient::new(Box::new(NoopGraphicsPipelineHandler), Some(h264_decoder()))
++                GraphicsPipelineClient::new(graphics_codecs.handler(), Some(h264_decoder()))
+                     .with_h264_decoder_factory(Box::new(move || Some(h264_decoder())))
+                     // Hangar: Windows 10 confirms AVC only for clients advertising the version 10 sets.
+                     .with_v10_sets_for_avc420(true)
+             }
+-            None => GraphicsPipelineClient::new(Box::new(NoopGraphicsPipelineHandler), None),
++            None => GraphicsPipelineClient::new(graphics_codecs.handler(), None),
+         };
+         dynamic_channels = dynamic_channels.with_dynamic_channel(gfx);
+     }
+@@ -4018,3 +4030,6 @@ mod relative_mouse;
+ 
+ #[path = "server_input_flags.rs"]
+ mod server_input_flags;
++
++#[path = "graphics_codecs.rs"]
++mod graphics_codecs;
+diff --git a/web-client/iron-remote-desktop-rdp/src/graphicsCodecs.test.ts b/web-client/iron-remote-desktop-rdp/src/graphicsCodecs.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9cab6d7f87fd93b3f0edb9efc0d71d031b2a6eaa
+--- /dev/null
++++ b/web-client/iron-remote-desktop-rdp/src/graphicsCodecs.test.ts
+@@ -0,0 +1,35 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++
++const captured = vi.hoisted(() => ({
++    extensions: [] as Array<{ name: string; value: unknown }>,
++}));
++
++vi.mock('../../../crates/ironrdp-web/pkg/ironrdp_web', () => ({
++    default: vi.fn(),
++    setup: vi.fn(),
++    DesktopSize: class {},
++    DeviceEvent: class {},
++    InputTransaction: class {},
++    SessionBuilder: class {},
++    ClipboardData: class {},
++    RdpFile: class {},
++    Extension: class {
++        constructor(name: string, value: unknown) {
++            captured.extensions.push({ name, value });
++        }
++    },
++}));
++
++import { graphicsCodecs } from './main';
++
++describe('graphics codecs extension', () => {
++    beforeEach(() => {
++        captured.extensions.length = 0;
++    });
++
++    it('asks the session for the graphics pipeline it negotiated', () => {
++        // oracle: crates/ironrdp-web/src/graphics_codecs.rs, session extension `graphics_codecs`.
++        graphicsCodecs();
++        expect(captured.extensions).toEqual([{ name: 'graphics_codecs', value: null }]);
++    });
++});
+diff --git a/web-client/iron-remote-desktop-rdp/src/graphicsCodecs.ts b/web-client/iron-remote-desktop-rdp/src/graphicsCodecs.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..843e49e53c4b7b8877982aa2293bd2b9ba76a1de
+--- /dev/null
++++ b/web-client/iron-remote-desktop-rdp/src/graphicsCodecs.ts
+@@ -0,0 +1,30 @@
++// Hangar: the graphics pipeline's codecs (crates/ironrdp-web/src/graphics_codecs.rs).
++
++import { Extension } from '../../../crates/ironrdp-web/pkg/ironrdp_web';
++
++/**
++ * What `invokeExtension(graphicsCodecs())` returns once the server confirmed a capability set of the graphics
++ * pipeline ([MS-RDPEGFX] 2.2.2.19); `null` before, and in a session without the graphics pipeline.
++ */
++export interface GraphicsCodecs {
++    /** The confirmed capability set's version: `'8'`, `'8.1'`, `'10'` … `'10.7'`. */
++    version: string;
++    /** Whether that set lets the server send H.264 4:2:0 (AVC420) and 4:4:4 (AVC444). */
++    avc420: boolean;
++    avc444: boolean;
++    /**
++     * Updates by codec since the connection: `avc420`, `avc444` (not drawn: the H.264 decoder does AVC420 only),
++     * `clearCodec`, `planar`, `remoteFx`, `progressive`, `alpha`. A codec the server has not used is absent.
++     */
++    updates: Partial<
++        Record<'avc420' | 'avc444' | 'clearCodec' | 'planar' | 'remoteFx' | 'progressive' | 'alpha', number>
++    >;
++}
++
++/**
++ * Asks the session which capability set of the graphics pipeline the server confirmed, and which codecs it has
++ * sent since the connection (`GraphicsCodecs`, or `null`). A session extension.
++ */
++export function graphicsCodecs(): Extension {
++    return new Extension('graphics_codecs', null);
++}
+diff --git a/web-client/iron-remote-desktop-rdp/src/main.ts b/web-client/iron-remote-desktop-rdp/src/main.ts
+index b7f1f2b1aad331b873b39da3f303bec7342b35b1..809b9d16d7cfdd1b11eb5893543311267eab88dd 100644
+--- a/web-client/iron-remote-desktop-rdp/src/main.ts
++++ b/web-client/iron-remote-desktop-rdp/src/main.ts
+@@ -252,6 +252,8 @@ export function displayUpdates(allow: boolean): Extension {
+ export { pointerPosition } from './pointerPosition';
+ export { relativeMouse, relativeMouseButton, relativeMouseMove } from './relativeMouse';
+ export { INPUT_FLAG_MOUSE_RELATIVE, serverInputFlags } from './serverInputFlags';
++export { graphicsCodecs } from './graphicsCodecs';
++export type { GraphicsCodecs } from './graphicsCodecs';
+ 
+ // --- RDCleanPath ---
+ 

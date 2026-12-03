@@ -426,16 +426,6 @@ func (p *psEntries) UnmarshalJSON(b []byte) error {
 	return err
 }
 
-// parsePS reads a PowerShell script's JSON output; PowerShell may start it
-// with a byte order mark.
-func parsePS(out []byte, v any) error {
-	out = bytes.TrimPrefix(bytes.TrimSpace(out), []byte("\xef\xbb\xbf"))
-	if err := json.Unmarshal(out, v); err != nil {
-		return fmt.Errorf("the PowerShell output is not what the script prints: %w (%q)", err, short(string(out)))
-	}
-	return nil
-}
-
 func short(s string) string {
 	if len(s) > 160 {
 		return s[:160] + "..."

@@ -1,0 +1,161 @@
+{
+  "about": "A VM's RDP settings from its annotations and Hangar's guest OS detection. The bridge (internal/rdp/settings_test.go) and the plugin (src/model/rdp.test.ts) both check every case: the two must decide alike.",
+  "cases": [
+    {
+      "name": "no annotation, no OS: automatic, off",
+      "vm": {},
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "Hangar's OS annotation says Windows: automatic, on",
+      "vm": { "annotations": { "hangar.magesgate.com/os": "windows" } },
+      "want": { "mode": "auto", "windows": true, "enabled": true, "port": 3389 }
+    },
+    {
+      "name": "KubeVirt's OS annotation names a Windows version",
+      "vm": { "annotations": { "vm.kubevirt.io/os": "windows2k22" } },
+      "want": { "mode": "auto", "windows": true, "enabled": true, "port": 3389 }
+    },
+    {
+      "name": "Hangar's OS annotation wins over KubeVirt's",
+      "vm": { "annotations": { "hangar.magesgate.com/os": "fedora", "vm.kubevirt.io/os": "windows2k22" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "a Windows preference",
+      "vm": { "preference": "windows.11.virtio" },
+      "want": { "mode": "auto", "windows": true, "enabled": true, "port": 3389 }
+    },
+    {
+      "name": "a common-templates OS label",
+      "vm": { "labels": { "os.template.kubevirt.io/win2k22": "true" } },
+      "want": { "mode": "auto", "windows": true, "enabled": true, "port": 3389 }
+    },
+    {
+      "name": "several OS labels: the first by name",
+      "vm": { "labels": { "os.template.kubevirt.io/win10": "true", "os.template.kubevirt.io/fedora39": "true" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "the guest agent wins over the VM's annotation: Windows",
+      "vm": { "annotations": { "hangar.magesgate.com/os": "fedora" } },
+      "guestOSInfo": { "id": "mswindows", "name": "Microsoft Windows", "prettyName": "Windows 11 Pro" },
+      "want": { "mode": "auto", "windows": true, "enabled": true, "port": 3389 }
+    },
+    {
+      "name": "the guest agent wins over the VM's annotation: Linux",
+      "vm": { "annotations": { "hangar.magesgate.com/os": "windows" } },
+      "guestOSInfo": { "id": "fedora", "name": "Fedora Linux", "prettyName": "Fedora Linux 43 (Workstation Edition)" },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "an agent report without a name does not count",
+      "vm": { "annotations": { "hangar.magesgate.com/os": "fedora" } },
+      "guestOSInfo": { "id": "mswindows" },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "an agent report without an id: its name",
+      "vm": {},
+      "guestOSInfo": { "name": "Microsoft Windows" },
+      "want": { "mode": "auto", "windows": true, "enabled": true, "port": 3389 }
+    },
+    {
+      "name": "Red Hat is not Windows",
+      "vm": {},
+      "guestOSInfo": { "name": "Red Hat Enterprise Linux", "prettyName": "Red Hat Enterprise Linux 10.1" },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "on, for a Linux guest",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp": "on", "hangar.magesgate.com/os": "fedora" } },
+      "want": { "mode": "on", "windows": false, "enabled": true, "port": 3389 }
+    },
+    {
+      "name": "off, for a Windows guest",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp": "off", "hangar.magesgate.com/os": "windows" } },
+      "want": { "mode": "off", "windows": true, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "auto, written out",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp": "auto", "hangar.magesgate.com/os": "windows" } },
+      "want": { "mode": "auto", "windows": true, "enabled": true, "port": 3389 }
+    },
+    {
+      "name": "the mode in capitals, with spaces",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp": " On " } },
+      "want": { "mode": "on", "windows": false, "enabled": true, "port": 3389 }
+    },
+    {
+      "name": "an unknown mode is automatic",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp": "yes", "hangar.magesgate.com/os": "fedora" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "an empty mode is automatic",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp": "", "hangar.magesgate.com/os": "windows" } },
+      "want": { "mode": "auto", "windows": true, "enabled": true, "port": 3389 }
+    },
+    {
+      "name": "a port",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp": "on", "hangar.magesgate.com/rdp-port": "3390" } },
+      "want": { "mode": "on", "windows": false, "enabled": true, "port": 3390 }
+    },
+    {
+      "name": "the lowest port",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp-port": "1" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 1 }
+    },
+    {
+      "name": "the highest port",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp-port": "65535" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 65535 }
+    },
+    {
+      "name": "a port with spaces and a leading zero",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp-port": " 03390 " } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3390 }
+    },
+    {
+      "name": "port 0 is 3389",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp-port": "0" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "a port above 65535 is 3389",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp-port": "65536" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "a negative port is 3389",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp-port": "-3390" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "a signed port is 3389",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp-port": "+3390" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "a port that is not a whole number is 3389",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp-port": "3390.5" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "a port with too many digits is 3389",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp-port": "000003390" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "a named port is 3389",
+      "vm": { "annotations": { "hangar.magesgate.com/rdp-port": "rdp" } },
+      "want": { "mode": "auto", "windows": false, "enabled": false, "port": 3389 }
+    },
+    {
+      "name": "no VirtualMachine (a VMI of its own): the agent decides",
+      "noVM": true,
+      "guestOSInfo": { "id": "mswindows", "name": "Microsoft Windows" },
+      "want": { "mode": "auto", "windows": true, "enabled": true, "port": 3389 }
+    }
+  ]
+}
