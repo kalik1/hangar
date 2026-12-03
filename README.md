@@ -282,6 +282,15 @@ The console's options, with Hangar's defaults:
   fails on quick successive changes). Off, the desktop keeps the size it
   connected with, scaled to fit. Applies at once.
 - `h264` (H.264 video): on.
+- `relativeMouse` (Relative mouse): on. With the mouse captured, 3D
+  applications and games turn their camera with the mouse's movement,
+  without the pointer stopping at the edge of the screen: while the VM
+  hides its pointer (a game's camera), the movement and the buttons go to
+  the VM as relative mouse input; while it shows its pointer, the captured
+  mouse moves it as usual. Windows 11 24H2 and later support it; on other
+  guests (Windows 10, older Windows 11) the captured mouse keeps moving the
+  pointer, and the console says relative mouse is not supported by this
+  guest.
 - `audio` (Sound): on. The VM's sound plays in your browser, at the VM's
   own volume (its volume slider), uncompressed: about 1.4 Mbit/s while
   sound plays, nothing when the VM is silent. It starts with your Connect
@@ -297,7 +306,7 @@ The console's **Settings** (toolbar) shows each option at its value for
 you: your own choice, else the VM's default, else Hangar's. Your changes
 are kept for this VM in your browser; **Reset to the VM's defaults**
 forgets them. An option that is agreed with the guest when the session
-opens (H.264, sound) applies from the next connection: the menu says so and
+opens (H.264, relative mouse, sound) applies from the next connection: the menu says so and
 offers **Reconnect now** (you sign in again). At the bottom of the menu,
 **Diagnostics** (off by default, for this browser) shows under the screen
 the session's details, the picture's codec (H.264 when the browser decodes
@@ -324,6 +333,9 @@ Server; Home has no RDP server):
 - an account that may sign in remotely: an administrator, or a member of
   Remote Desktop Users. With a Microsoft account, sign in as its e-mail
   address and its password (not the PIN);
+- relative mouse (3D applications and games with the mouse captured)
+  needs Windows 11 24H2 or later, nothing more; other guests get the
+  emulated capture;
 - H.264 needs nothing in the guest. Leave the policy "Prioritize H.264/AVC
   444 graphics mode for Remote Desktop connections" unset: the browser
   decodes H.264 4:2:0 only, and with that policy Windows sends 4:4:4
@@ -344,7 +356,9 @@ Edge, Esc, the Windows key and system shortcuts such as Alt+Tab go to the
 VM too; hold Esc, or use the toolbar, to leave fullscreen. **Capture
 mouse** keeps the pointer in the console, so every movement goes to the VM,
 also at the edge of the screen (3D applications and games): the pointer
-you see is the VM's, and it follows the VM when an application moves it.
+you see is the VM's, and it follows the VM when an application moves it;
+with relative mouse (the option above), a game's camera gets the mouse's
+movement itself.
 **Right Ctrl + Right Alt** releases the mouse; these keys never reach the
 VM, and AltGr (Left Ctrl + Right Alt on Windows) still types. A short note
 on the screen says so when the mouse is captured. Fullscreen and capture

@@ -263,6 +263,13 @@ history keeps growing, the tasks keep being followed.
     Fullscreen button. In fullscreen, a capture the browser ended (the
     window lost the focus) comes back with a click on the desktop, which
     the guest does not get. The session ending releases the mouse too.
+    With the `relativeMouse` option (default on), a guest that announces
+    relative mouse input (Windows 11 24H2 and later) gets the captured
+    mouse's movement and buttons as RDP relative events while it hides its
+    pointer (`console/rdp/relativeMouse.ts`, Hangar's IronRDP patches 0003
+    and 0004); elsewhere the capture stays emulated and the capture's note
+    and the settings menu say relative mouse is not supported by this
+    guest.
   - Clipboard sharing (Configure → Clipboard sharing, or the wizard's last
     step): a KubeVirt hook sidecar (feature gate `Sidecar`, KubeVirt's
     sidecar-shim image, a script in the ConfigMap `hangar-clipboard-hook`
@@ -816,7 +823,7 @@ plugin/
   src/wizard/                New VM wizard and its catalog (OS, size profiles, images)
   src/console/               console kinds (kinds.ts: VNC, serial, RDP), screenshots, console windows;
                              rdp/: the remote desktop (sign-in, IronRDP's element, end reasons, clipboard,
-                             sound, settings, Diagnostics, mouse capture and release keys)
+                             sound, settings, Diagnostics, mouse capture, relative mouse and release keys)
   src/api/                   resources, client, data provider, actions, metrics, guest
                              agent, permissions
   src/model/                 pure logic with unit tests: vm, vmspec, edit, vmoptions
@@ -973,6 +980,51 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   hidden (GLFW 3.4 hides the cursor over RDP with a one-pixel alpha 1
   image). Pointer Lock asks for no raw movement here, so the movement
   keeps the system's pointer acceleration and feels like the pointer.
+- Relative mouse (`console/rdp/relativeMouse.ts`, in
+  `console/rdp/useMouseCapture.tsx`): with the `relativeMouse` option on,
+  the session announces relative mouse input (RDP 10.12, IronRDP patch
+  0003) and the console reads the guest's input flags (patch 0004,
+  `serverInputFlags`) when the session opens and at each capture (a
+  reactivation, such as a new desktop size, brings new flags). Relative
+  events go out only when the flags include `INPUT_FLAG_MOUSE_RELATIVE`:
+  Windows 10 22H2 does not announce it and ends the session on one, so
+  there the capture stays emulated, the capture's note adds "Relative
+  mouse is not supported by this guest" and the settings menu shows the
+  option disabled with the reason. The patch also drops a relative event
+  the flags of the moment leave out, so no console bug can end such a
+  session. With the option off, nothing is announced or said.
+- Relative events only while the VM hides its pointer (the empty CSS
+  cursor, or an image under the hidden-pointer rule above); absolute
+  positions while it shows it, also on a guest that takes relative mouse.
+  The stories that need relative movement (a 3D application's or a game's
+  camera, user stories 26–27) are the moments the application hides the
+  pointer (games, GLFW's disabled cursor), and with the pointer hidden
+  nothing drawn depends on where it is. With the pointer shown (a
+  desktop, a game's menu: story 26's "every movement goes to the guest"
+  with a visible pointer), Windows treats relative input like a physical
+  mouse's, with its own pointer speed and acceleration, and does not tell
+  the client where the pointer went (a pointer position update reports an
+  application moving it, not the user's input): the console could no
+  longer draw the VM's pointer where it is, and clicks would land
+  elsewhere than shown. Absolute positions keep it exact. A 3D
+  application that keeps its pointer shown while turning the camera
+  centres it after each move, which the emulated capture follows (patch
+  0002), as on Windows 10 (story 28). While relative, the buttons go as
+  relative events too (an absolute button event carries IronRDP's last
+  absolute position, and the pointer would jump there); a button's
+  release goes the way its press went (IronRDP releases only the buttons
+  it pressed, the VM would keep the others down), and the buttons still
+  down when the capture ends are released. The wheel stays with IronRDP:
+  the server ignores a wheel event's position ([MS-RDPBCGR]
+  2.2.8.1.2.2.3). Relative events carry whole units: the fractions wait
+  for the next move. The emulated position keeps following the movement,
+  so the pointer reappears about where the camera left it (or where the
+  application puts it). Pointer Lock asks for raw movement
+  (`unadjustedMovement`) in a session with relative mouse, since games
+  apply their own sensitivity; the pointer shown while captured then
+  moves without the system's acceleration. The choice is made when the
+  capture starts: changing it during a capture is not something every
+  browser supports.
 - IronRDP opens its websocket itself and cannot take Headlamp's. Headlamp
   does not export how it builds stream URLs and protocols (base path,
   desktop backend port, the token protocol of browser-kept kubeconfigs),
