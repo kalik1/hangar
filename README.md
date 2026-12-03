@@ -242,17 +242,17 @@ name is remembered per VM in your browser, the password is never stored
 and is typed for each connection. The sign-in (Network Level
 Authentication) runs between your browser and the guest; the bridge never
 sees it. The picture uses H.264 where the browser decodes it (WebCodecs),
-and RDP's other codecs elsewhere. One connection at a time; when a session
-ends the console says why (you signed out, another connection took it
-over, the network, the guest refused the account, an error in the guest)
-and offers Reconnect. Connect waits 3 s after a session ended, the time
-the guest takes to close it (after a reload or in another tab of the same
-browser too), and a connection that gets no answer for 20 s is closed
-with a message. Each guest bridge pod serves up to 64 sessions at once;
-past that the console says the bridge is busy. Each session leaves two
-Events on the VM instance, `RDPSessionStarted` and `RDPSessionEnded`
-(who, how long, why it ended, the bytes each way); what is typed or
-shown is never logged.
+on Windows 10 as on Windows 11, and RDP's other codecs elsewhere. One
+connection at a time; when a session ends the console says why (you
+signed out, another connection took it over, the network, the guest
+refused the account, an error in the guest) and offers Reconnect. Connect
+waits 3 s after a session ended, the time the guest takes to close it
+(after a reload or in another tab of the same browser too), and a
+connection that gets no answer for 20 s is closed with a message. Each
+guest bridge pod serves up to 64 sessions at once; past that the console
+says the bridge is busy. Each session leaves two Events on the VM
+instance, `RDPSessionStarted` and `RDPSessionEnded` (who, how long, why
+it ended, the bytes each way); what is typed or shown is never logged.
 
 It needs the guest bridge (above), the role `hangar-vm-operator` (or
 `hangar-vm-admin`), and in a Windows guest (Pro, Enterprise, Education or
@@ -270,7 +270,11 @@ Server; Home has no RDP server):
   RDP security without TLS is not supported;
 - an account that may sign in remotely: an administrator, or a member of
   Remote Desktop Users. With a Microsoft account, sign in as its e-mail
-  address and its password (not the PIN).
+  address and its password (not the PIN);
+- H.264 needs nothing in the guest. Leave the policy "Prioritize H.264/AVC
+  444 graphics mode for Remote Desktop connections" unset: the browser
+  decodes H.264 4:2:0 only, and with that policy Windows sends 4:4:4
+  pictures the console cannot show.
 
 Windows desktop editions have one interactive session: signing in over RDP
 locks the VM's own screen (the graphical console shows the lock screen),

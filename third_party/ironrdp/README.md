@@ -9,8 +9,14 @@ behind master (H.264 through WebCodecs, drive redirection).
 | File | What |
 | --- | --- |
 | `upstream.env` | `IRONRDP_REPO` and the pinned `IRONRDP_COMMIT` |
-| `patches/NNNN-*.patch` | Hangar's patches, `git format-patch` files applied in name order with `git am` (none yet) |
+| `patches/NNNN-*.patch` | Hangar's patches, `git format-patch` files applied in name order with `git am` (below) |
 | `build.sh` | fetch, apply, build, check; `--help` lists the options |
+
+## Patches
+
+| Patch | What |
+| --- | --- |
+| `0001` | EGFX: the version 10 capability sets also with an H.264 decoder that does AVC420 only (WebCodecs), since Windows 10 confirms H.264 only for clients advertising them. `GraphicsPipelineClient::with_v10_sets_for_avc420` in `crates/ironrdp-egfx/src/client/v10_with_avc420.rs` (with its tests), turned on in `crates/ironrdp-web/src/session.rs` |
 
 ## Build
 
