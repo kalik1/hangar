@@ -1,0 +1,721 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kalik1 <milleniumbug89@hotmail.com>
+Date: Thu, 3 Dec 2026 17:47:37 +0100
+Subject: [PATCH] hangar: tell JavaScript how fast H.264 video is shown
+
+A server sends the next frame once the client acknowledged the earlier
+ones (MS-RDPEGFX 2.2.2.13), and the web client does that after it decoded
+and painted them. When a video is slow, Windows' own counters only say
+that frames were skipped for insufficient client resources: nothing says
+where the client's time goes.
+
+The video_stats session extension turns a measurement on or off and
+returns what it saw since the last call: H.264 pictures received, decoded
+and painted; flushes of the browser's decoder, pictures replayed after
+them, decoders opened; and the median and longest time to decode, copy,
+convert and paint, with the format of the decoded pictures (NV12 usually
+means a hardware decoder, which browsers do not tell). videoStats() in
+iron-remote-desktop-rdp. While off it costs one check per step.
+
+The Hangar code is in crates/ironrdp-web/src/video_stats.rs with its
+tests; hooks in h264/mod.rs and session.rs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/ironrdp-web/src/h264/mod.rs            |  21 +-
+ .../ironrdp-web/src/monitor_layout_tests.rs   |   1 +
+ crates/ironrdp-web/src/pointer_position.rs    |   1 +
+ crates/ironrdp-web/src/relative_mouse.rs      |   1 +
+ crates/ironrdp-web/src/session.rs             |  24 +-
+ crates/ironrdp-web/src/video_stats.rs         | 313 ++++++++++++++++++
+ .../iron-remote-desktop-rdp/src/main.ts       |   2 +
+ .../src/videoStats.test.ts                    |  39 +++
+ .../iron-remote-desktop-rdp/src/videoStats.ts |  39 +++
+ 9 files changed, 437 insertions(+), 4 deletions(-)
+ create mode 100644 crates/ironrdp-web/src/video_stats.rs
+ create mode 100644 web-client/iron-remote-desktop-rdp/src/videoStats.test.ts
+ create mode 100644 web-client/iron-remote-desktop-rdp/src/videoStats.ts
+
+diff --git a/crates/ironrdp-web/src/h264/mod.rs b/crates/ironrdp-web/src/h264/mod.rs
+index 76c11444288c4fa6a7eedced2bd753452020620a..2e20f59502514b8f1a4aff6ec2f5ffabe113945a 100644
+--- a/crates/ironrdp-web/src/h264/mod.rs
++++ b/crates/ironrdp-web/src/h264/mod.rs
+@@ -24,6 +24,7 @@ use wasm_bindgen::prelude::*;
+ use wasm_bindgen_futures::{JsFuture, spawn_local};
+ 
+ use self::stream::{Budget, Config, Failure, Pictures, Reservation, Sink, Stream};
++use crate::session::video_stats::{Event, Step, VideoStats};
+ 
+ #[wasm_bindgen]
+ extern "C" {
+@@ -187,6 +188,8 @@ struct JsSink {
+     decoder: Option<OpenDecoder>,
+     /// Bumped by each open, so callbacks of a replaced `VideoDecoder` are ignored.
+     opened: u64,
++    /// Hangar: how fast it goes (video_stats.rs).
++    stats: VideoStats,
+ }
+ 
+ impl Sink for JsSink {
+@@ -213,12 +216,17 @@ impl Sink for JsSink {
+             return Err(Failure::Unsupported);
+         }
+         debug!(codec = config.codec, size = ?config.size, "Opened a WebCodecs H.264 decoder");
++        self.stats.count(Event::Opened);
+         self.decoder = Some(decoder);
+         Ok(())
+     }
+ 
+     fn decode(&mut self, chunk: &[u8], key: bool, timestamp: f64) -> Result<(), Failure> {
+         let decoder = self.decoder.as_ref().ok_or(Failure::Corrupt)?;
++        match stream::picture_number(timestamp) {
++            Some(number) => self.stats.given(self.id, number),
++            None => self.stats.count(Event::Replayed),
++        }
+         let init = Object::new();
+         set(&init, "type", &JsValue::from_str(if key { "key" } else { "delta" }));
+         set(&init, "timestamp", &JsValue::from_f64(timestamp));
+@@ -233,6 +241,7 @@ impl Sink for JsSink {
+     fn flush(&mut self) -> Result<(), Failure> {
+         let decoder = self.decoder.as_ref().ok_or(Failure::Corrupt)?;
+         let promise = decoder.decoder.flush().map_err(|error| failure_of(&error))?;
++        self.stats.count(Event::Flushed);
+         spawn_local(async move {
+             if let Err(error) = JsFuture::from(promise).await {
+                 debug!(?error, "The WebCodecs flush ended early");
+@@ -283,6 +292,7 @@ impl Registered {
+     }
+ 
+     fn submit(&mut self, data: &[u8]) -> DecoderResult<DecodeStatus> {
++        self.sink.stats.count(Event::Received);
+         let annex_b;
+         let data = if ironrdp_egfx::pdu::is_avc_format(data) {
+             annex_b = ironrdp_egfx::pdu::avc_to_annex_b(data);
+@@ -319,6 +329,9 @@ impl Registered {
+     /// Handles a picture the `VideoDecoder` output: starts copying its planes, or drops it.
+     fn output(&mut self, frame: JsVideoFrame) {
+         self.stream.on_output();
++        if let Some(number) = stream::picture_number(frame.timestamp()) {
++            self.sink.stats.returned(self.sink.id, number, || frame.format());
++        }
+         match stream::picture_number(frame.timestamp()) {
+             Some(number) if self.pictures.awaits(self.pictures.generation, number) => self.start_copy(frame, number),
+             _ => frame.close_frame(),
+@@ -358,6 +371,7 @@ impl Registered {
+             height: rect.height,
+             expand_range,
+             reservation,
++            started: self.sink.stats.start(),
+         })
+     }
+ 
+@@ -487,6 +501,8 @@ struct PlaneCopy {
+     height: u16,
+     expand_range: bool,
+     reservation: Reservation,
++    /// Hangar: when the copy started, while its time is measured (video_stats.rs).
++    started: Option<f64>,
+ }
+ 
+ impl PlaneCopy {
+@@ -505,6 +521,7 @@ impl PlaneCopy {
+             height,
+             expand_range,
+             reservation,
++            started,
+         } = self;
+         let copy = frame.copy_to(&buffer, &options);
+         spawn_local(async move {
+@@ -534,6 +551,7 @@ impl PlaneCopy {
+                         }?;
+                         Ok((picture, converted_reservation))
+                     });
++                registered.sink.stats.took(Step::Copy, started);
+                 drop(buffer);
+                 drop(reservation);
+                 let (picture, reservation) = match converted {
+@@ -656,7 +674,7 @@ impl WebCodecsDecoder {
+     /// Decodes with the stream's own configuration, falling back on `probed_codec`, a string
+     /// [`supported_codec`] returned, charges decoded pictures to `budget`, and calls `notify`
+     /// whenever a picture is ready for [`H264Decoder::poll_decoded`].
+-    pub(crate) fn new(probed_codec: &str, budget: &SessionBudget, notify: Rc<dyn Fn()>) -> Self {
++    pub(crate) fn new(probed_codec: &str, budget: &SessionBudget, stats: &VideoStats, notify: Rc<dyn Fn()>) -> Self {
+         let id = next_id();
+         let budget = BUDGETS
+             .with(|budgets| budgets.borrow().get(&budget.id).map(Rc::clone))
+@@ -669,6 +687,7 @@ impl WebCodecsDecoder {
+                         id,
+                         decoder: None,
+                         opened: 0,
++                        stats: stats.clone(),
+                     },
+                     stream: Stream::new(probed_codec),
+                     pictures: Pictures::default(),
+diff --git a/crates/ironrdp-web/src/monitor_layout_tests.rs b/crates/ironrdp-web/src/monitor_layout_tests.rs
+index a118069f9bfbf5815ef725fb520aa17ae0e63b53..4dd531f40cdcb2e5c26f08e76f5141616756e632 100644
+--- a/crates/ironrdp-web/src/monitor_layout_tests.rs
++++ b/crates/ironrdp-web/src/monitor_layout_tests.rs
+@@ -171,6 +171,7 @@ async fn callback_receives_initial_changed_and_reactivated_layouts() {
+         pointer_position_callback: None,
+         server_input_flags: core::cell::Cell::new(InputFlags::empty()),
+         graphics_codecs: Default::default(),
++        video_stats: Default::default(),
+         input_events_rx: RefCell::new(Some(input_events_rx)),
+         // The connection sequence already read the first frame, so the session must read it before the socket.
+         rdp_reader: RefCell::new(Some((reader, BytesMut::from(leftover.as_slice())))),
+diff --git a/crates/ironrdp-web/src/pointer_position.rs b/crates/ironrdp-web/src/pointer_position.rs
+index 2ecaf5c8afb5509fba0e901d0a5e37145201460e..707bb43b109378169b61346a5148e2f51649c9b9 100644
+--- a/crates/ironrdp-web/src/pointer_position.rs
++++ b/crates/ironrdp-web/src/pointer_position.rs
+@@ -166,6 +166,7 @@ mod tests {
+             pointer_position_callback: Some(get("callback").unchecked_into()),
+             server_input_flags: core::cell::Cell::new(InputFlags::empty()),
+             graphics_codecs: Default::default(),
++            video_stats: Default::default(),
+             input_events_rx: RefCell::new(Some(input_events_rx)),
+             // The connection sequence already read the first frame, so the session must read it before the socket.
+             rdp_reader: RefCell::new(Some((reader, BytesMut::from(first.as_slice())))),
+diff --git a/crates/ironrdp-web/src/relative_mouse.rs b/crates/ironrdp-web/src/relative_mouse.rs
+index 5285e710da80434e745ce279568b1f6de88a49d0..191a6e110925950a3d37c0f4edf960aa35ea42f7 100644
+--- a/crates/ironrdp-web/src/relative_mouse.rs
++++ b/crates/ironrdp-web/src/relative_mouse.rs
+@@ -194,6 +194,7 @@ pub(crate) mod tests {
+                 pointer_position_callback: None,
+                 server_input_flags: core::cell::Cell::new(input_flags),
+                 graphics_codecs: Default::default(),
++                video_stats: Default::default(),
+                 input_events_rx: RefCell::new(Some(input_events_rx)),
+                 rdp_reader: RefCell::new(Some((reader, BytesMut::new()))),
+                 clipboard: RefCell::new(Some(None)),
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index a2d12e3b1f52b2bde3280fe37a22aed44a01a55a..dadafce49bdac9ecf92e1c581f9a4fe047b5e970 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -809,6 +809,8 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+ 
+         // Hangar: what the graphics pipeline confirms and sends (graphics_codecs.rs).
+         let graphics_codecs = graphics_codecs::GraphicsCodecs::default();
++        // Hangar: how fast the session shows H.264 video (video_stats.rs).
++        let video_stats = video_stats::VideoStats::default();
+ 
+         let (connection_result, ws, leftover) = connect(ConnectParams {
+             ws,
+@@ -832,6 +834,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             legacy_graphics,
+             h264: h264.map(|codec| (codec, input_events_tx.clone())),
+             graphics_codecs: graphics_codecs.clone(),
++            video_stats: video_stats.clone(),
+         })
+         .await?;
+ 
+@@ -860,6 +863,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             pointer_position_callback,
+             server_input_flags: core::cell::Cell::new(connection_result.input_flags),
+             graphics_codecs,
++            video_stats,
+ 
+             input_events_rx: RefCell::new(Some(input_events_rx)),
+             rdp_reader: RefCell::new(Some((rdp_reader, leftover))),
+@@ -1028,6 +1032,8 @@ pub(crate) struct Session {
+     server_input_flags: core::cell::Cell<ironrdp::pdu::rdp::capability_sets::InputFlags>,
+     /// Hangar: what the graphics pipeline confirmed and sent (graphics_codecs.rs).
+     graphics_codecs: graphics_codecs::GraphicsCodecs,
++    /// Hangar: how fast the session shows H.264 video (video_stats.rs).
++    video_stats: video_stats::VideoStats,
+ 
+     // Consumed when `run` is called
+     input_events_rx: RefCell<Option<mpsc::UnboundedReceiver<RdpInputEvent>>>,
+@@ -1443,12 +1449,12 @@ impl iron_remote_desktop::Session for Session {
+                                 .context("graceful shutdown")?
+                         }
+                         RdpInputEvent::GraphicsDecoded => {
+-                            active_stage.poll_graphics_pipeline(&mut image, crate::h264::now())?
++                            self.video_stats.converting(|| active_stage.poll_graphics_pipeline(&mut image, crate::h264::now()))?
+                         }
+                     }
+                 }
+                 _ = decode_tick => {
+-                    active_stage.poll_graphics_pipeline(&mut image, crate::h264::now())?
++                    self.video_stats.converting(|| active_stage.poll_graphics_pipeline(&mut image, crate::h264::now()))?
+                 }
+                 _ = cleanup_interval.next() => {
+                     // Drive clipboard lock timeout cleanup
+@@ -1488,10 +1494,12 @@ impl iron_remote_desktop::Session for Session {
+                             .context("Send frame to writer task")?;
+                     }
+                     ActiveStageOutput::GraphicsUpdate(region) => {
++                        let started = self.video_stats.start();
+                         let region = extract_partial_image(&image, region, &mut draw_buffer);
+                         gui.draw(draw_buffer.filled_mut(), region)
+                             .context("draw updated region")?;
+                         draw_buffer.clear();
++                        self.video_stats.took(video_stats::Step::Paint, started);
+                     }
+                     ActiveStageOutput::PointerDefault => {
+                         self.set_cursor_style(CursorStyle::Default)?;
+@@ -1829,6 +1837,10 @@ impl iron_remote_desktop::Session for Session {
+                 drop(graphics_codecs);
+                 return Ok(self.graphics_codecs.to_js());
+             };
++            // Hangar: turns the measurement of H.264 video on or off, and returns it so far (video_stats.rs).
++            |video_stats: JsValue| {
++                return Ok(self.video_stats.take(video_stats.is_truthy()));
++            };
+             |drive_reply: JsValue| {
+                 let reply = DriveReply::from_js(drive_reply).map_err(IronError::from)?;
+                 self.input_events_tx
+@@ -2356,6 +2368,8 @@ struct ConnectParams {
+     h264: Option<(&'static str, mpsc::UnboundedSender<RdpInputEvent>)>,
+     /// Hangar: records the graphics pipeline's codecs (graphics_codecs.rs).
+     graphics_codecs: graphics_codecs::GraphicsCodecs,
++    /// Hangar: measures the H.264 decoders (video_stats.rs).
++    video_stats: video_stats::VideoStats,
+ }
+ 
+ fn default_printer_driver_name() -> String {
+@@ -2471,6 +2485,7 @@ async fn connect(
+         legacy_graphics,
+         h264,
+         graphics_codecs,
++        video_stats,
+     }: ConnectParams,
+ ) -> Result<(connector::ConnectionResult, WebSocket, BytesMut), IronError> {
+     let mut framed = ironrdp_futures::LocalFuturesFramed::new(ws);
+@@ -2510,7 +2525,7 @@ async fn connect(
+                     let notify: Rc<dyn Fn()> = Rc::new(move || {
+                         let _ = tx.unbounded_send(RdpInputEvent::GraphicsDecoded);
+                     });
+-                    Box::new(crate::h264::WebCodecsDecoder::new(codec, &budget, notify))
++                    Box::new(crate::h264::WebCodecsDecoder::new(codec, &budget, &video_stats, notify))
+                 };
+                 GraphicsPipelineClient::new(graphics_codecs.handler(), Some(h264_decoder()))
+                     .with_h264_decoder_factory(Box::new(move || Some(h264_decoder())))
+@@ -4033,3 +4048,6 @@ mod server_input_flags;
+ 
+ #[path = "graphics_codecs.rs"]
+ mod graphics_codecs;
++
++#[path = "video_stats.rs"]
++pub(crate) mod video_stats;
+diff --git a/crates/ironrdp-web/src/video_stats.rs b/crates/ironrdp-web/src/video_stats.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fc134f39087aedc71113f2fe8ea745a64dd7b71
+--- /dev/null
++++ b/crates/ironrdp-web/src/video_stats.rs
+@@ -0,0 +1,313 @@
++//! Hangar: how fast the session shows H.264 video, told to JavaScript.
++//!
++//! A server sends the next frame once the client acknowledged the earlier ones ([MS-RDPEGFX] 2.2.2.13), which the web
++//! client does after it decoded and painted them. When a video is slow, the server's counters only say that it waited
++//! for the client. This says where the client's time goes.
++//!
++//! The `video_stats` session extension turns the measurement on (`true`) or off (`false`) and returns what it measured
++//! since the last call, or `null` when it was off:
++//!
++//! - `seconds`: how long that was;
++//! - `received`, `decoded`, `painted`: H.264 pictures the server sent, pictures the `VideoDecoder` returned for them,
++//!   and times the desktop was painted;
++//! - `flushes`, `replayed`, `opened`: times a `VideoDecoder` was asked for the pictures it held back, the access units
++//!   given again after that, and `VideoDecoder`s opened;
++//! - `decode`, `copy`, `convert`, `paint`: the median and longest time, in milliseconds, from a chunk given to its
++//!   picture returned, of the copy of a picture out of its `VideoFrame`, of its conversion to RGB and composition into
++//!   the desktop, and of painting the desktop on the canvas; `null` when there was none;
++//! - `format`: the last picture's format. Browsers do not say whether they decode in hardware, but a software decoder
++//!   usually returns I420 and a hardware one NV12.
++//!
++//! While it is off, it costs one check per step.
++
++use core::sync::atomic::{AtomicBool, Ordering};
++use std::collections::BTreeMap;
++use std::sync::{Arc, Mutex};
++
++use ironrdp::session::{ActiveStageOutput, SessionResult};
++use wasm_bindgen::JsValue;
++
++/// Upper bound on the kept times of a step, for a page that stops asking.
++const MAX_TIMES: usize = 1024;
++
++/// Upper bound on the chunks whose pictures are awaited, so lost pictures do not pile up.
++const MAX_AWAITED: usize = 64;
++
++/// The measurement of one session, shared by its decoders, its loop and the session extension.
++#[derive(Clone, Default)]
++pub(crate) struct VideoStats(Arc<Shared>);
++
++#[derive(Default)]
++struct Shared {
++    on: AtomicBool,
++    seen: Mutex<Seen>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub(crate) enum Step {
++    Decode,
++    Copy,
++    Convert,
++    Paint,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub(crate) enum Event {
++    Received,
++    Flushed,
++    Replayed,
++    Opened,
++}
++
++#[derive(Debug, Default)]
++struct Seen {
++    since: f64,
++    events: BTreeMap<Event, u32>,
++    times: BTreeMap<Step, Vec<f64>>,
++    /// When each live chunk was given to its `VideoDecoder`, by decoder and picture number.
++    awaited: BTreeMap<(u32, u64), f64>,
++    format: String,
++}
++
++/// What [`VideoStats::take`] returns, as the module says.
++#[derive(Debug, PartialEq)]
++pub(crate) struct Report {
++    pub(crate) seconds: f64,
++    pub(crate) events: BTreeMap<Event, u32>,
++    /// How many times each step ran, and its median and longest time in milliseconds.
++    pub(crate) steps: BTreeMap<Step, (usize, f64, f64)>,
++    pub(crate) format: String,
++}
++
++/// The browser's clock in milliseconds, with its fractions.
++fn clock() -> f64 {
++    web_sys::window()
++        .and_then(|window| window.performance())
++        .map_or(0.0, |performance| performance.now())
++}
++
++impl VideoStats {
++    fn with(&self, f: impl FnOnce(&mut Seen)) {
++        if self.0.on.load(Ordering::Relaxed)
++            && let Ok(mut seen) = self.0.seen.lock()
++        {
++            f(&mut seen);
++        }
++    }
++
++    pub(crate) fn count(&self, event: Event) {
++        self.with(|seen| *seen.events.entry(event).or_default() += 1);
++    }
++
++    /// The time, to pass to [`Self::took`]; `None` while the measurement is off.
++    pub(crate) fn start(&self) -> Option<f64> {
++        self.0.on.load(Ordering::Relaxed).then(clock)
++    }
++
++    /// Records that `step` took from `start` until now.
++    pub(crate) fn took(&self, step: Step, start: Option<f64>) {
++        if let Some(start) = start {
++            self.with(|seen| seen.took(step, clock() - start));
++        }
++    }
++
++    /// Records that the chunk of picture `number` went to the `VideoDecoder` of `decoder`.
++    pub(crate) fn given(&self, decoder: u32, number: u64) {
++        self.with(|seen| seen.given(decoder, number, clock()));
++    }
++
++    /// Records that the `VideoDecoder` of `decoder` returned picture `number`.
++    pub(crate) fn returned(&self, decoder: u32, number: u64, format: impl FnOnce() -> Option<String>) {
++        self.with(|seen| seen.returned(decoder, number, clock(), format().unwrap_or_default()));
++    }
++
++    /// Runs a poll of the graphics pipeline, and records how long it took when it changed the desktop.
++    pub(crate) fn converting(
++        &self,
++        poll: impl FnOnce() -> SessionResult<Vec<ActiveStageOutput>>,
++    ) -> SessionResult<Vec<ActiveStageOutput>> {
++        let start = self.start();
++        let outputs = poll()?;
++        if outputs
++            .iter()
++            .any(|output| matches!(output, ActiveStageOutput::GraphicsUpdate(_)))
++        {
++            self.took(Step::Convert, start);
++        }
++        Ok(outputs)
++    }
++
++    /// What the `video_stats` extension returns: what was measured since the last call, and goes on if `on`.
++    pub(crate) fn take(&self, on: bool) -> JsValue {
++        self.report(on, clock()).map_or(JsValue::NULL, |report| report.to_js())
++    }
++
++    fn report(&self, on: bool, now: f64) -> Option<Report> {
++        let was_on = self.0.on.swap(on, Ordering::Relaxed);
++        let mut seen = self.0.seen.lock().ok()?;
++        let mut last = core::mem::take(&mut *seen);
++        seen.since = now;
++        if !was_on {
++            return None;
++        }
++        if on {
++            seen.awaited = core::mem::take(&mut last.awaited);
++        }
++        Some(Report {
++            seconds: (now - last.since) / 1000.0,
++            events: last.events,
++            steps: last
++                .times
++                .into_iter()
++                .filter_map(|(step, times)| Some((step, summary(times)?)))
++                .collect(),
++            format: last.format,
++        })
++    }
++}
++
++impl Seen {
++    fn took(&mut self, step: Step, milliseconds: f64) {
++        let times = self.times.entry(step).or_default();
++        if times.len() < MAX_TIMES {
++            times.push(milliseconds);
++        }
++    }
++
++    fn given(&mut self, decoder: u32, number: u64, now: f64) {
++        if MAX_AWAITED <= self.awaited.len() {
++            self.awaited.pop_first();
++        }
++        self.awaited.insert((decoder, number), now);
++    }
++
++    fn returned(&mut self, decoder: u32, number: u64, now: f64, format: String) {
++        if let Some(given) = self.awaited.remove(&(decoder, number)) {
++            self.took(Step::Decode, now - given);
++            self.format = format;
++        }
++    }
++}
++
++/// How many `times` there are, with their median and the longest.
++fn summary(mut times: Vec<f64>) -> Option<(usize, f64, f64)> {
++    times.sort_by(f64::total_cmp);
++    Some((times.len(), *times.get(times.len() / 2)?, *times.last()?))
++}
++
++impl Report {
++    fn to_js(&self) -> JsValue {
++        let object = js_sys::Object::new();
++        let set = |target: &js_sys::Object, key: &str, value: JsValue| {
++            let _ = js_sys::Reflect::set(target, &JsValue::from_str(key), &value);
++        };
++        let times = |step: Step| self.steps.get(&step).map_or(0, |&(count, _, _)| count);
++        let events = |event: Event| JsValue::from(self.events.get(&event).copied().unwrap_or_default());
++        set(&object, "seconds", JsValue::from_f64(self.seconds));
++        set(&object, "received", events(Event::Received));
++        set(&object, "decoded", JsValue::from(times(Step::Decode)));
++        set(&object, "painted", JsValue::from(times(Step::Paint)));
++        set(&object, "flushes", events(Event::Flushed));
++        set(&object, "replayed", events(Event::Replayed));
++        set(&object, "opened", events(Event::Opened));
++        for (key, step) in [
++            ("decode", Step::Decode),
++            ("copy", Step::Copy),
++            ("convert", Step::Convert),
++            ("paint", Step::Paint),
++        ] {
++            let value = self.steps.get(&step).map_or(JsValue::NULL, |&(_, median, longest)| {
++                let times = js_sys::Object::new();
++                set(&times, "median", JsValue::from_f64(median));
++                set(&times, "longest", JsValue::from_f64(longest));
++                times.into()
++            });
++            set(&object, key, value);
++        }
++        set(&object, "format", JsValue::from_str(&self.format));
++        object.into()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{Event, Report, Step, VideoStats};
++
++    #[test]
++    fn each_report_is_what_happened_since_the_last_one() {
++        // oracle: this module's documentation (counts, medians and longest times since the last call).
++        let stats = VideoStats::default();
++        stats.count(Event::Received);
++        assert_eq!(stats.report(true, 1000.0), None, "it was off");
++
++        stats.count(Event::Received);
++        stats.count(Event::Received);
++        stats.count(Event::Flushed);
++        stats.with(|seen| {
++            seen.given(7, 0, 1010.0);
++            seen.given(7, 1, 1020.0);
++            seen.returned(7, 0, 1050.0, "NV12".to_owned());
++            for milliseconds in [3.0, 1.0, 9.0] {
++                seen.took(Step::Paint, milliseconds);
++            }
++        });
++        assert_eq!(
++            stats.report(true, 3000.0),
++            Some(Report {
++                seconds: 2.0,
++                events: [(Event::Received, 2), (Event::Flushed, 1)].into(),
++                steps: [(Step::Decode, (1, 40.0, 40.0)), (Step::Paint, (3, 3.0, 9.0))].into(),
++                format: "NV12".to_owned(),
++            })
++        );
++
++        // A picture given before the last report counts where it is returned.
++        stats.with(|seen| seen.returned(7, 1, 3100.0, "NV12".to_owned()));
++        let report = stats.report(false, 4000.0).expect("it was on");
++        assert_eq!(report.events.len(), 0);
++        assert_eq!(report.steps, [(Step::Decode, (1, 2080.0, 2080.0))].into());
++        assert_eq!(stats.report(false, 5000.0), None, "it was turned off");
++    }
++}
++
++#[cfg(all(test, target_arch = "wasm32"))]
++mod session_tests {
++    use iron_remote_desktop::{Extension, IronError as _, Session as _};
++    use ironrdp::pdu::rdp::capability_sets::InputFlags;
++    use wasm_bindgen::JsValue;
++    use wasm_bindgen_test::wasm_bindgen_test;
++
++    use super::{Event, Step};
++    use crate::session::relative_mouse::tests::TestSession;
++
++    #[wasm_bindgen_test]
++    fn the_session_tells_what_it_measured_since_the_last_call() {
++        // oracle: this module's documentation.
++        let test = TestSession::new(InputFlags::SCANCODES);
++        let video_stats = |on: bool| {
++            test.session
++                .invoke_extension(Extension::create("video_stats".to_owned(), JsValue::from_bool(on)))
++                .unwrap_or_else(|error| panic!("video_stats: {}", error.backtrace()))
++        };
++        assert_eq!(video_stats(true), JsValue::NULL);
++
++        test.session.video_stats.count(Event::Received);
++        test.session.video_stats.with(|seen| {
++            seen.took(Step::Convert, 12.5);
++            seen.took(Step::Paint, 2.0);
++        });
++        let report = video_stats(false);
++        let _ = js_sys::Reflect::delete_property(&report.clone().into(), &"seconds".into());
++        assert_eq!(
++            js_sys::JSON::stringify(&report).map(String::from).ok(),
++            Some(
++                concat!(
++                    r#"{"received":1,"decoded":0,"painted":1,"flushes":0,"replayed":0,"opened":0,"decode":null,"#,
++                    r#""copy":null,"convert":{"median":12.5,"longest":12.5},"paint":{"median":2,"longest":2},"format":""}"#
++                )
++                .to_owned()
++            )
++        );
++        assert_eq!(video_stats(false), JsValue::NULL);
++    }
++}
+diff --git a/web-client/iron-remote-desktop-rdp/src/main.ts b/web-client/iron-remote-desktop-rdp/src/main.ts
+index 809b9d16d7cfdd1b11eb5893543311267eab88dd..6fdc520b8a79f4907bf4bc2a84d782b6f0d7fc99 100644
+--- a/web-client/iron-remote-desktop-rdp/src/main.ts
++++ b/web-client/iron-remote-desktop-rdp/src/main.ts
+@@ -254,6 +254,8 @@ export { relativeMouse, relativeMouseButton, relativeMouseMove } from './relativ
+ export { INPUT_FLAG_MOUSE_RELATIVE, serverInputFlags } from './serverInputFlags';
+ export { graphicsCodecs } from './graphicsCodecs';
+ export type { GraphicsCodecs } from './graphicsCodecs';
++export { videoStats } from './videoStats';
++export type { VideoStats, VideoTimes } from './videoStats';
+ 
+ // --- RDCleanPath ---
+ 
+diff --git a/web-client/iron-remote-desktop-rdp/src/videoStats.test.ts b/web-client/iron-remote-desktop-rdp/src/videoStats.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1534a127d74b539cb91d329f0ce3f52a93022d99
+--- /dev/null
++++ b/web-client/iron-remote-desktop-rdp/src/videoStats.test.ts
+@@ -0,0 +1,39 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++
++const captured = vi.hoisted(() => ({
++    extensions: [] as Array<{ name: string; value: unknown }>,
++}));
++
++vi.mock('../../../crates/ironrdp-web/pkg/ironrdp_web', () => ({
++    default: vi.fn(),
++    setup: vi.fn(),
++    DesktopSize: class {},
++    DeviceEvent: class {},
++    InputTransaction: class {},
++    SessionBuilder: class {},
++    ClipboardData: class {},
++    RdpFile: class {},
++    Extension: class {
++        constructor(name: string, value: unknown) {
++            captured.extensions.push({ name, value });
++        }
++    },
++}));
++
++import { videoStats } from './main';
++
++describe('video statistics extension', () => {
++    beforeEach(() => {
++        captured.extensions.length = 0;
++    });
++
++    it('turns the measurement on and off, and asks the session for it', () => {
++        // oracle: crates/ironrdp-web/src/video_stats.rs, session extension `video_stats`.
++        videoStats(true);
++        videoStats(false);
++        expect(captured.extensions).toEqual([
++            { name: 'video_stats', value: true },
++            { name: 'video_stats', value: false },
++        ]);
++    });
++});
+diff --git a/web-client/iron-remote-desktop-rdp/src/videoStats.ts b/web-client/iron-remote-desktop-rdp/src/videoStats.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..872e06a94a51915f16e049a4512fab8a7690bb90
+--- /dev/null
++++ b/web-client/iron-remote-desktop-rdp/src/videoStats.ts
+@@ -0,0 +1,39 @@
++// Hangar: how fast the session shows H.264 video (crates/ironrdp-web/src/video_stats.rs).
++
++import { Extension } from '../../../crates/ironrdp-web/pkg/ironrdp_web';
++
++/** The median and the longest time a step took, in milliseconds; `null` when it did not run. */
++export type VideoTimes = { median: number; longest: number } | null;
++
++/** What `invokeExtension(videoStats(…))` returns: what was measured since the last call. */
++export interface VideoStats {
++    /** How long that was. */
++    seconds: number;
++    /** H.264 pictures the server sent, those the browser decoded, and times the desktop was painted. */
++    received: number;
++    decoded: number;
++    painted: number;
++    /** Times the browser's decoder was asked for the pictures it held back, and the pictures it decoded again after. */
++    flushes: number;
++    replayed: number;
++    /** H.264 decoders opened. */
++    opened: number;
++    /** From a picture given to the decoder to the picture returned. */
++    decode: VideoTimes;
++    /** Copying a picture out of the browser's decoder. */
++    copy: VideoTimes;
++    /** Converting the pictures to RGB and composing the desktop. */
++    convert: VideoTimes;
++    /** Painting the desktop on the canvas. */
++    paint: VideoTimes;
++    /** The last picture's format: `'I420'` usually comes from a software decoder, `'NV12'` from a hardware one. */
++    format: string;
++}
++
++/**
++ * Turns the measurement of H.264 video on or off, and returns what it measured since the last call (`VideoStats`), or
++ * `null` when it was off. A session extension.
++ */
++export function videoStats(on: boolean): Extension {
++    return new Extension('video_stats', on);
++}

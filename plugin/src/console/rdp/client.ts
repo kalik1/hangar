@@ -16,7 +16,7 @@ import type { RdpConsoleSettings } from '../../model/rdpOptions';
 import type { IronRdp, IronRdpBackend } from '../ironrdp';
 import type { DesktopTarget } from './autoResolution';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
-import type { GraphicsCodecs } from './diagnostics';
+import type { GraphicsCodecs, VideoStats } from './diagnostics';
 import type { FileTransferProvider, IronStorage } from './fileProvider';
 import type { PointerGeometry } from './pointer';
 import { PRINTER_DRIVER, PRINTER_NAME, PrintJobStreamCallbacks } from './printJobs';
@@ -107,6 +107,7 @@ type Extensions = Partial<
     Record<'relativeMouseMove', (dx: number, dy: number) => unknown> &
     Record<'relativeMouseButton', (button: number, pressed: boolean) => unknown> &
     Record<'serverInputFlags' | 'graphicsCodecs', () => unknown> & {
+      videoStats: (on: boolean) => unknown;
       clientName: (name: string) => unknown;
       drives: (list: { deviceId: number; name: string }[]) => unknown;
       driveRequestCallback: (cb: (req: DriveRequest) => void) => unknown;
@@ -250,6 +251,12 @@ export interface RemoteDesktop {
    * before the guest confirms them, without a session or the patch.
    */
   graphicsCodecs(): GraphicsCodecs | null;
+  /**
+   * Measures how fast the running session shows H.264 video from now on, or
+   * stops (Hangar's IronRDP patch video-stats): what it measured since the
+   * last call; null when it was not measuring, without a session or the patch.
+   */
+  videoStats(on: boolean): VideoStats | null;
   /** Answers a request of the shared folder's drive; false when IronRDP did not take it. */
   driveReply(reply: DriveReply): boolean;
 }
@@ -377,7 +384,7 @@ function remoteDesktop(
    * older build) or when IronRDP throws (`failed` hears why); undefined
    * when IronRDP answers nothing (no session, or nothing to answer).
    */
-  const ask = <K extends 'serverInputFlags' | 'graphicsCodecs' | 'relativeMouseMove' | 'relativeMouseButton' | 'driveReply'>(
+  const ask = <K extends 'serverInputFlags' | 'graphicsCodecs' | 'videoStats' | 'relativeMouseMove' | 'relativeMouseButton' | 'driveReply'>(
     name: K,
     args: Parameters<NonNullable<Extensions[K]>>,
     failed?: (e: unknown) => void
@@ -479,6 +486,10 @@ function remoteDesktop(
     graphicsCodecs() {
       const g = ask('graphicsCodecs', []) as GraphicsCodecs | null | undefined;
       return g && typeof g === 'object' && typeof g.version === 'string' ? g : null;
+    },
+    videoStats(on) {
+      const v = ask('videoStats', [on]) as VideoStats | null | undefined;
+      return v && typeof v === 'object' && typeof v.seconds === 'number' ? v : null;
     },
     moveMouseBy: (dx, dy) => ask('relativeMouseMove', [dx, dy]) === true,
     relativeButton: (button, pressed) => ask('relativeMouseButton', [button, pressed]) === true,

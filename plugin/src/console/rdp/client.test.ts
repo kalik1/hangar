@@ -294,6 +294,8 @@ const ironrdp: IronRdp = {
     serverInputFlags: () => ({ ext: 'server_input_flags' }),
     // Patch graphics-codecs.
     graphicsCodecs: () => ({ ext: 'graphics_codecs' }),
+    // Patch video-stats.
+    videoStats: (on: boolean) => ({ ext: 'video_stats', on }),
     driveReply: (reply: unknown) => ({ ext: 'drive_reply', reply }),
   },
 };
@@ -482,6 +484,32 @@ describe("the shared folder's replies", () => {
     const desktop = await mountRemoteDesktop(host, { backend } as IronRdp);
     expect(desktop.driveReply({ id: 1, status: 0 } as any)).toBe(false);
     desktop.dispose();
+  });
+});
+
+describe("how fast the video is shown (Hangar's IronRDP patch video-stats)", () => {
+  it('measures the running session, and reads what it measured', async () => {
+    const { desktop } = await connected();
+    const asked: unknown[] = [];
+    const report = { seconds: 1, received: 30 };
+    extensionAnswer = ext => {
+      asked.push(ext);
+      return (ext as { on?: boolean }).on ? report : null;
+    };
+    expect(desktop.videoStats(true)).toEqual(report);
+    expect(desktop.videoStats(false)).toBeNull();
+    expect(asked).toEqual([
+      { ext: 'video_stats', on: true },
+      { ext: 'video_stats', on: false },
+    ]);
+  });
+
+  it('knows nothing without a session or the patch', async () => {
+    const { desktop } = await connected();
+    extensionAnswer = () => {
+      throw new Error('unknown extension: video_stats');
+    };
+    expect(desktop.videoStats(true)).toBeNull();
   });
 });
 

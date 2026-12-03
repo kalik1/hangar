@@ -20,6 +20,7 @@ import {
   keepSamples,
   ratesOf,
   Sample,
+  VideoStats,
 } from './diagnostics';
 import type { DesktopSize } from './signIn';
 import type { SocketWatch } from './socket';
@@ -46,6 +47,8 @@ export interface Diagnostics {
   totals: Counters;
   /** Per second over the last seconds; null until two samples. */
   rates: Counters | null;
+  /** How fast H.264 video was shown, about a second each, the latest last: only the seconds with pictures. */
+  video: VideoStats[];
   probe: RdpCheck | null;
   log: LogLine[];
   now: number;
@@ -62,6 +65,8 @@ export interface DiagnosticsSource {
   watch: () => SocketWatch | null;
   /** The running session's graphics (RemoteDesktop.graphicsCodecs); null without them. */
   graphics?: () => GraphicsCodecs | null;
+  /** Measures the running session's video, or stops, and tells the last measure (RemoteDesktop.videoStats). */
+  video?: (on: boolean) => VideoStats | null;
   /** The guest bridge's rdpprobe (probe.ts readRdpProbe). */
   readProbe: (namespace: string, name: string) => Promise<RdpCheck>;
   /** The page's globals (window): VideoDecoder and console. */
@@ -70,6 +75,8 @@ export interface DiagnosticsSource {
 
 const ZERO: Counters = { received: 0, sent: 0, pictures: 0, videoBytes: 0 };
 const SAMPLE_EVERY_MS = 1000;
+/** The seconds of video the report keeps. */
+const VIDEO_SECONDS = 30;
 
 async function browserDecodesH264(scope: { VideoDecoder?: unknown }): Promise<'yes' | 'no'> {
   const D = scope.VideoDecoder as { isConfigSupported?: (c: object) => Promise<{ supported?: boolean }> } | undefined;
@@ -93,6 +100,7 @@ export function useRdpDiagnostics(src: DiagnosticsSource): Diagnostics {
     joinedLate: false,
     totals: ZERO,
     rates: null,
+    video: [],
     probe: null,
     log: [],
     now: Date.now(),
@@ -155,7 +163,7 @@ export function useRdpDiagnostics(src: DiagnosticsSource): Diagnostics {
       video.current = { pictures: 0, videoBytes: 0 };
       samples.current = [];
       confirmedSaid.current = null;
-      setD(x => ({ ...x, startedAt: now, openedAt: null, decoder: null, graphics: null, joinedLate: false, totals: ZERO, rates: null }));
+      setD(x => ({ ...x, startedAt: now, openedAt: null, decoder: null, graphics: null, joinedLate: false, totals: ZERO, rates: null, video: [] }));
       log('Hangar', 'Connecting through the guest bridge');
     } else if (phase === 'connected') {
       setD(x => ({ ...x, openedAt: now }));
@@ -185,7 +193,7 @@ export function useRdpDiagnostics(src: DiagnosticsSource): Diagnostics {
     };
   }, [running, epoch, src.namespace, src.name]);
 
-  // Throughput (the websocket's and the video's totals) and the session's graphics, every second.
+  // Throughput (the websocket's and the video's totals), the session's graphics and its video, every second.
   React.useEffect(() => {
     let closedSaid: SocketWatch | null = null;
     const tick = () => {
@@ -195,7 +203,15 @@ export function useRdpDiagnostics(src: DiagnosticsSource): Diagnostics {
       const totals = { ...traffic, ...video.current };
       samples.current = keepSamples([...samples.current, { at: now, ...totals }], now);
       const graphics = live.current.graphics?.() ?? null;
-      setD(x => ({ ...x, totals, rates: ratesOf(samples.current, now), now, graphics: graphics ?? x.graphics }));
+      const measured = live.current.video?.(true) ?? null;
+      setD(x => ({
+        ...x,
+        totals,
+        rates: ratesOf(samples.current, now),
+        now,
+        graphics: graphics ?? x.graphics,
+        video: measured?.received ? appendLog(x.video, measured, VIDEO_SECONDS) : x.video,
+      }));
       if (graphics && confirmedSaid.current !== graphics.version) {
         confirmedSaid.current = graphics.version;
         log('Hangar', `The VM confirmed version ${graphics.version} of the graphics pipeline, ${graphics.avc420 ? 'with' : 'without'} H.264`);
@@ -208,7 +224,10 @@ export function useRdpDiagnostics(src: DiagnosticsSource): Diagnostics {
     };
     tick();
     const id = setInterval(tick, SAMPLE_EVERY_MS);
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      live.current.video?.(false);
+    };
   }, [log]);
 
   return d;

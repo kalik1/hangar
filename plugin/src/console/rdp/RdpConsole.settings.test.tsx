@@ -29,11 +29,28 @@ vi.mock('./probe', () => ({
 
 /** What the running session reports of its graphics (Hangar's IronRDP patch graphics-codecs); null before the VM confirms. */
 let graphics: unknown = null;
+/** What the running session measures of its video (Hangar's IronRDP patch video-stats), and whether it was asked to. */
+let video: unknown = null;
+let measuring: boolean | null = null;
 
-defineFakeIronRdp(() => fakeUserInteraction({ invokeExtension: (e: { graphicsCodecs?: boolean }) => (e?.graphicsCodecs ? graphics : undefined) }));
+defineFakeIronRdp(() =>
+  fakeUserInteraction({
+    invokeExtension: (e: { graphicsCodecs?: boolean; videoStats?: boolean }) => {
+      if (typeof e?.videoStats !== 'boolean') return e?.graphicsCodecs ? graphics : undefined;
+      measuring = e.videoStats;
+      return video;
+    },
+  })
+);
 
 const ironrdp: IronRdp = {
-  backend: { init: async () => undefined, Backend: {}, gfxH264: (on: boolean) => ({ gfxH264: on }), graphicsCodecs: () => ({ graphicsCodecs: true }) },
+  backend: {
+    init: async () => undefined,
+    Backend: {},
+    gfxH264: (on: boolean) => ({ gfxH264: on }),
+    graphicsCodecs: () => ({ graphicsCodecs: true }),
+    videoStats: (on: boolean) => ({ videoStats: on }),
+  },
 };
 
 const KEY = settingsKey('main', 'vms', 'win');
@@ -50,6 +67,8 @@ beforeEach(() => {
   localStorage.clear();
   resetFakeIronRdp();
   graphics = null;
+  video = null;
+  measuring = null;
   vmWith();
 });
 
@@ -149,6 +168,27 @@ describe('Diagnostics', () => {
     closeSettings();
     expect(screen.queryByRole('region', { name: 'Diagnostics' })).toBeNull();
     expect(localStorage.getItem('hangar.console.rdp-diagnostics')).toBeNull();
+  });
+});
+
+describe('Diagnostics of the video', () => {
+  it('measures it only while the panel is shown, and says where the time goes', async () => {
+    show();
+    await signIn();
+    expect(measuring).toBeNull();
+    openSettings();
+    fireEvent.click(option('Diagnostics'));
+    closeSettings();
+    const panel = await screen.findByRole('region', { name: 'Diagnostics' });
+    const times = { median: 4, longest: 9 };
+    video = { seconds: 1, received: 24, decoded: 24, painted: 12, flushes: 0, replayed: 0, opened: 0, decode: times, copy: times, convert: times, paint: times, format: 'I420' };
+    await waitFor(() => expect(panel.textContent).toContain('in 1.0 s received 24, decoded 24, painted 12; decode 4.0 ms'), { timeout: 2500 });
+    expect(measuring).toBe(true);
+
+    openSettings();
+    fireEvent.click(option('Diagnostics'));
+    closeSettings();
+    expect(measuring).toBe(false);
   });
 });
 
