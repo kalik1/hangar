@@ -172,4 +172,7 @@ const (
 	CauseExpired            = "Expired"            // 410: the listing behind a cursor is gone
 	CauseInvalid            = "Invalid"            // 400, or 409 for an offset past the end of a file
 	CauseTemporaryFileError = "TemporaryFileError" // 500: no temporary file in the guest's /var/tmp
+
+	// guestsetup's own.
+	CauseDeniedByPolicy = "DeniedByPolicy" // 403: a policy in Windows decides it
 )

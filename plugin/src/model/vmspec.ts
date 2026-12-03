@@ -159,7 +159,7 @@ export function copyVm(src: VM, o: CopyOptions): VM {
 
 export type BootSource =
   | { kind: 'image'; namespace: string; name: string; sizeBytes?: number } // clone a library disk image (PVC)
-  | { kind: 'iso'; namespace: string; name: string } // install from an ISO in the library
+  | { kind: 'iso'; namespace: string; name: string; sizeBytes?: number } // install from an ISO in the library
   | { kind: 'url'; url: string } // import a disk image from a URL
   | { kind: 'registry'; image: string } // import a containerDisk image into a disk
   | { kind: 'blank' }; // empty disk, network/PXE boot
@@ -326,6 +326,22 @@ export function cloudInitUserData(c: NonNullable<WizardInput['cloudInit']>, host
   return lines.join('\n') + '\n';
 }
 
+/**
+ * The storage of a VM's own copy of a library ISO. CDI refuses a copy smaller
+ * than its source, so the copy asks for the ISO's size (1 GiB at least). When the
+ * size is unknown it asks for none, and CDI takes the source's size.
+ */
+export function isoCopyStorage(
+  sizeBytes: number | undefined,
+  storageClass?: string
+): { resources?: { requests: { storage: string } }; storageClassName?: string } {
+  const known = typeof sizeBytes === 'number' && isFinite(sizeBytes) && sizeBytes > 0;
+  return {
+    ...(known ? { resources: { requests: { storage: toQuantity(Math.max(sizeBytes, GiB)) } } } : {}),
+    ...(storageClass ? { storageClassName: storageClass } : {}),
+  };
+}
+
 /** The VirtualMachine the wizard creates. */
 export function buildVm(w: WizardInput): VM {
   const dvts: Obj[] = [];
@@ -359,7 +375,8 @@ export function buildVm(w: WizardInput): VM {
     const cdName = `${w.name}-install-media`;
     dvts.push({
       metadata: { name: cdName },
-      spec: { source: { pvc: { namespace: src.namespace, name: src.name } }, storage: { resources: { requests: { storage: '2Gi' } } } },
+      // The CD goes on the boot disk's datastore: a VM on shared storage keeps no node-local disk.
+      spec: { source: { pvc: { namespace: src.namespace, name: src.name } }, storage: isoCopyStorage(src.sizeBytes, w.rootDisk.storageClass) },
     });
     disks.push({ name: 'install-media', cdrom: { bus: 'sata', readonly: true }, bootOrder: 1 });
     volumes.push({ name: 'install-media', dataVolume: { name: cdName } });

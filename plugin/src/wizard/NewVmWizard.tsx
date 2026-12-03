@@ -415,7 +415,7 @@ export function NewVmWizard({ preset, onClose }: { preset: WizardPreset; onClose
       s.sourceKind === 'image'
         ? { kind: 'image', namespace: ns, name: nm }
         : s.sourceKind === 'iso'
-        ? { kind: 'iso', namespace: ns, name: nm }
+        ? { kind: 'iso', namespace: ns, name: nm, sizeBytes: sourceImg?.sizeBytes }
         : s.sourceKind === 'url'
         ? { kind: 'url', url: s.url.trim() }
         : s.sourceKind === 'registry'

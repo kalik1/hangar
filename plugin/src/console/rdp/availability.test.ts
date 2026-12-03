@@ -52,7 +52,7 @@ describe('remote desktop availability', () => {
   it('explains each reason the VM does not answer, with a link to the settings', () => {
     const cases: [Partial<RdpProbe>, string, string][] = [
       [{ reason: 'no-address' }, 'win-01 has no network address yet', 'Wait until the guest has started'],
-      [{ reason: 'refused', address: '10.0.0.5' }, 'Nothing answers on port 3389 of win-01', 'Turn on Remote Desktop in the guest'],
+      [{ reason: 'refused', address: '10.0.0.5' }, 'Nothing answers on port 3389 of win-01', 'Remote Desktop may be off in Windows'],
       [{ reason: 'timeout', address: '10.0.0.5', port: 3390 }, 'win-01 does not answer on port 3390', 'firewall'],
       [{ reason: 'not-rdp', address: '10.0.0.5' }, 'Port 3389 of win-01 is not a remote desktop', 'not an RDP server Hangar can use'],
     ];
@@ -64,6 +64,16 @@ describe('remote desktop availability', () => {
         action: { label: 'Open the RDP settings', configure: 'rdp' },
       });
     }
+  });
+
+  it('offers to turn on Remote Desktop where a Windows guest does not answer, and only there', () => {
+    for (const reason of ['refused', 'timeout'] as const) {
+      expect(rdpAvailability(windows(), running, probe({ reason }))).toMatchObject({ turnOnRemoteDesktop: true });
+      expect(rdpAvailability(linuxOn(), running, probe({ reason }))).not.toHaveProperty('turnOnRemoteDesktop', true);
+      expect(rdpAvailability(linuxOn(), running, probe({ reason }))).toMatchObject({ detail: expect.stringContaining('in the guest') });
+    }
+    for (const reason of ['no-address', 'not-rdp', 'disabled'] as const)
+      expect(rdpAvailability(windows(), running, probe({ reason }))).not.toHaveProperty('turnOnRemoteDesktop', true);
   });
 
   it("follows the bridge when it has RDP off although the console's copy of the VM does not yet", () => {

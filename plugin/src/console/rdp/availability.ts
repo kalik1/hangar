@@ -114,16 +114,26 @@ export function rdpAvailability(vm: Obj, vmi: Obj | null | undefined, check: Rdp
         state: 'unavailable',
         icon: 'mdi:lan-disconnect',
         title: `Nothing answers on port ${p.port} of ${name}`,
-        detail: `Turn on Remote Desktop in the guest and allow it through its firewall, or set the port the guest uses. ${UPDATES}`,
+        detail: `${
+          settings.windows
+            ? 'Remote Desktop may be off in Windows: Hangar can turn it on. Or set the port the guest uses.'
+            : 'Turn on Remote Desktop in the guest and allow it through its firewall, or set the port the guest uses.'
+        } ${UPDATES}`,
         action: SETTINGS,
+        turnOnRemoteDesktop: settings.windows,
       };
     case 'timeout':
       return {
         state: 'unavailable',
         icon: 'mdi:timer-sand',
         title: `${name} does not answer on port ${p.port}`,
-        detail: `The guest may still be starting, or a firewall drops the connection. Check that Remote Desktop is on in the guest and allowed through its firewall. ${UPDATES}`,
+        detail: `The guest may still be starting, or a firewall drops the connection. ${
+          settings.windows
+            ? 'Remote Desktop may also be off in Windows: Hangar can turn it on, with its firewall rules.'
+            : 'Check that Remote Desktop is on in the guest and allowed through its firewall.'
+        } ${UPDATES}`,
         action: SETTINGS,
+        turnOnRemoteDesktop: settings.windows,
       };
     case 'not-rdp':
       return {

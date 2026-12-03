@@ -290,7 +290,7 @@ describe("the guest bridge's user roles", () => {
     }
   });
 
-  it('hangar-guest-admin has guestfiles with its four verbs, and is aggregated into no other role', () => {
+  it('hangar-guest-admin has guestfiles and guestsetup with their verbs, and is aggregated into no other role', () => {
     const admin = find(roles, 'ClusterRole', 'hangar-guest-admin');
     expect(grants('hangar-guest-admin')).toEqual([
       {
@@ -298,11 +298,16 @@ describe("the guest bridge's user roles", () => {
         resources: ['virtualmachineinstances/guestfiles'],
         verbs: ['get', 'create', 'update', 'delete'],
       },
+      {
+        apiGroups: ['subresources.hangar.magesgate.com'],
+        resources: ['virtualmachineinstances/guestsetup'],
+        verbs: ['get', 'update', 'delete'],
+      },
     ]);
     expect(admin.metadata.labels ?? {}).toEqual({});
     const others = roles.filter(r => r.kind === 'ClusterRole' && r.metadata.name !== 'hangar-guest-admin');
     expect(
-      others.flatMap(r => (r.rules ?? []).filter(x => x.resources?.some(res => res.includes('guestfiles')))).length
+      others.flatMap(r => (r.rules ?? []).filter(x => x.resources?.some(res => /guestfiles|guestsetup/.test(res)))).length
     ).toBe(0);
   });
 });

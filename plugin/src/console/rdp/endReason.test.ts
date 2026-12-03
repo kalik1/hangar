@@ -20,7 +20,7 @@ describe('why a remote desktop could not connect', () => {
   it("explains the guest bridge's refusals", () => {
     const rdcp = (d: Record<string, number>) => connectError(ironError(4, d));
     expect(rdcp({ errorCode: 103, wsaErrorCode: 10061 })).toBe(
-      'Nothing answers on the RDP port of the VM. Turn on Remote Desktop in the guest, and allow it through its firewall.'
+      'Nothing answers on the RDP port of the VM. Turn on Remote Desktop in the guest, and allow it through its firewall: for Windows, Configure → Remote desktop (RDP) does it.'
     );
     expect(rdcp({ errorCode: 103, wsaErrorCode: 10060 })).toBe(
       'The VM did not answer on the RDP port in time. Check that Remote Desktop is on in the guest, and that its firewall allows it.'

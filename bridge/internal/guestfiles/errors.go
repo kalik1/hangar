@@ -3,13 +3,7 @@ package guestfiles
 import (
 	"errors"
 	"fmt"
-	"math"
-	"net/http"
 	"strings"
-	"time"
-
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kalik1/hangar/bridge/internal/agent"
 	"github.com/kalik1/hangar/bridge/internal/apis/v1alpha1"
@@ -36,91 +30,13 @@ func failed(cause, param, msg string) *fileError {
 	return &fileError{cause: cause, field: param, message: msg}
 }
 
-// causeCodes are the HTTP status and the Status reason of each cause.
-var causeCodes = map[string]struct {
-	code   int32
-	reason metav1.StatusReason
-}{
-	v1alpha1.CauseBlocked:            {http.StatusForbidden, metav1.StatusReasonForbidden},
-	v1alpha1.CausePermissionDenied:   {http.StatusForbidden, metav1.StatusReasonForbidden},
-	v1alpha1.CauseReadOnly:           {http.StatusForbidden, metav1.StatusReasonForbidden},
-	v1alpha1.CauseNotFound:           {http.StatusNotFound, metav1.StatusReasonNotFound},
-	v1alpha1.CauseAlreadyExists:      {http.StatusConflict, metav1.StatusReasonAlreadyExists},
-	v1alpha1.CauseNotADirectory:      {http.StatusConflict, metav1.StatusReasonConflict},
-	v1alpha1.CauseIsADirectory:       {http.StatusConflict, metav1.StatusReasonConflict},
-	v1alpha1.CauseDirectoryNotEmpty:  {http.StatusConflict, metav1.StatusReasonConflict},
-	v1alpha1.CauseNotARegularFile:    {http.StatusConflict, metav1.StatusReasonConflict},
-	v1alpha1.CauseExpired:            {http.StatusGone, metav1.StatusReasonExpired},
-	v1alpha1.CauseInvalid:            {http.StatusBadRequest, metav1.StatusReasonBadRequest},
-	v1alpha1.CauseNoSpace:            {http.StatusInsufficientStorage, "InsufficientStorage"},
-	v1alpha1.CauseNotSupported:       {http.StatusNotImplemented, "NotImplemented"},
-	v1alpha1.CauseTimeout:            {http.StatusGatewayTimeout, metav1.StatusReasonTimeout},
-	v1alpha1.CauseNotResponding:      {http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable},
-	v1alpha1.CauseNotConnected:       {http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable},
-	v1alpha1.CauseAgentError:         {http.StatusInternalServerError, metav1.StatusReasonInternalError},
-	v1alpha1.CauseFailed:             {http.StatusInternalServerError, metav1.StatusReasonInternalError},
-	v1alpha1.CauseTemporaryFileError: {http.StatusInternalServerError, metav1.StatusReasonInternalError},
-}
-
 // statusError returns err as the API error the call answers.
 func statusError(err error) error {
 	var fe *fileError
 	if errors.As(err, &fe) {
-		return newStatus(fe.cause, fe.field, fe.message, fe.code, 0)
+		return agent.CauseStatus(v1alpha1.SubresourceGuestFiles, fe.cause, fe.field, fe.message, fe.code)
 	}
-	var ae *agent.Error
-	if errors.As(err, &ae) {
-		retry := 0
-		switch ae.Reason {
-		case agent.NotConnected:
-			retry = 5
-		case agent.NotResponding:
-			retry = int(agent.DefaultProbeInterval / time.Second)
-		}
-		return newStatus(agentCause(ae.Reason), ae.Command, ae.Message, 0, retry)
-	}
-	return agent.StatusError(err)
-}
-
-func agentCause(r agent.Reason) string {
-	switch r {
-	case agent.Blocked:
-		return v1alpha1.CauseBlocked
-	case agent.NotSupported:
-		return v1alpha1.CauseNotSupported
-	case agent.Timeout:
-		return v1alpha1.CauseTimeout
-	case agent.NotResponding:
-		return v1alpha1.CauseNotResponding
-	case agent.NotConnected:
-		return v1alpha1.CauseNotConnected
-	}
-	return v1alpha1.CauseAgentError
-}
-
-func newStatus(cause, field, msg string, code int32, retryAfter int) *apierrors.StatusError {
-	c, ok := causeCodes[cause]
-	if !ok {
-		c = causeCodes[v1alpha1.CauseFailed]
-	}
-	if code != 0 {
-		c.code = code
-	}
-	st := metav1.Status{
-		Status:  metav1.StatusFailure,
-		Code:    c.code,
-		Reason:  c.reason,
-		Message: msg,
-		Details: &metav1.StatusDetails{
-			Group:  v1alpha1.GroupName,
-			Kind:   v1alpha1.Resource + "/" + v1alpha1.SubresourceGuestFiles,
-			Causes: []metav1.StatusCause{{Type: metav1.CauseType(cause), Message: msg, Field: field}},
-		},
-	}
-	if retryAfter > 0 {
-		st.Details.RetryAfterSeconds = int32(min(retryAfter, math.MaxInt32))
-	}
-	return &apierrors.StatusError{ErrStatus: st}
+	return agent.CallStatus(v1alpha1.SubresourceGuestFiles, err)
 }
 
 // errnoCauses read a guest's error message: strerror's words (glibc, musl

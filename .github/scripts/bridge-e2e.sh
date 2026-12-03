@@ -10,12 +10,12 @@
 #   - the three bundles apply, the bridge's first;
 #   - a bridge pod gets ready on each node, the control plane's included,
 #     sets the APIService's caBundle, and the APIService becomes Available;
-#   - discovery lists the four subresources, and stays complete;
+#   - discovery lists the five subresources, and stays complete;
 #   - the API server refuses a user without a role (403); a hangar-viewer
-#     reaches the bridge for guestinfo and rdpprobe, not for guestfiles or
-#     rdp; a hangar-guest-admin reaches it for guestfiles; a
-#     hangar-vm-operator reaches it for rdpprobe and rdp (a websocket: a
-#     plain call gets the bridge's 400);
+#     reaches the bridge for guestinfo and rdpprobe, not for guestfiles,
+#     guestsetup or rdp; a hangar-guest-admin reaches it for guestfiles and
+#     guestsetup; a hangar-vm-operator reaches it for rdpprobe and rdp (a
+#     websocket: a plain call gets the bridge's 400);
 #   - kube-apiserver puts rdp calls in the bundle's FlowSchema
 #     hangar-remote-desktop (its own priority level);
 #   - rdpprobe of a VM whose address is a fake RDP server's pod answers ok;
@@ -158,11 +158,11 @@ echo "ok: caBundle set to the bridge's CA"
 endstep
 
 step "discovery"
-k get --raw "$group" | jq -e '[.resources[] | "\(.name) \(.verbs | join(","))"] == ["virtualmachineinstances/guestinfo get", "virtualmachineinstances/guestfiles get,create,update,delete", "virtualmachineinstances/rdp get", "virtualmachineinstances/rdpprobe get"]' >/dev/null \
+k get --raw "$group" | jq -e '[.resources[] | "\(.name) \(.verbs | join(","))"] == ["virtualmachineinstances/guestinfo get", "virtualmachineinstances/guestfiles get,create,update,delete", "virtualmachineinstances/guestsetup get,update,delete", "virtualmachineinstances/rdp get", "virtualmachineinstances/rdpprobe get"]' >/dev/null \
   || fail "discovery of $group: $(k get --raw "$group")"
 k get --raw /apis | jq -e '.groups[] | select(.name == "subresources.hangar.magesgate.com")' >/dev/null || fail "/apis does not list the group"
 k api-resources >/dev/null 2>"$work/discovery.err" || fail "discovery: $(cat "$work/discovery.err")"
-echo "ok: the four subresources, and complete discovery"
+echo "ok: the five subresources, and complete discovery"
 endstep
 
 step "authorization"
@@ -177,6 +177,9 @@ expect "no role: guestinfo is forbidden" "$(call e2e-nobody "$group/namespaces/$
 expect "hangar-viewer: guestinfo reaches the bridge" "$(call e2e-viewer "$group/namespaces/$vms/virtualmachineinstances/missing/guestinfo")" "$missing"
 expect "hangar-viewer: guestfiles is forbidden" "$(call e2e-viewer "$group/namespaces/$vms/virtualmachineinstances/missing/guestfiles?op=stat&path=/")" "(Forbidden)"
 expect "hangar-guest-admin: guestfiles reaches the bridge" "$(call e2e-guest-admin "$group/namespaces/$vms/virtualmachineinstances/missing/guestfiles?op=stat&path=/")" "$missing"
+expect "hangar-viewer: guestsetup is forbidden" "$(call e2e-viewer "$group/namespaces/$vms/virtualmachineinstances/missing/guestsetup")" "(Forbidden)"
+expect "hangar-vm-operator: guestsetup is forbidden" "$(call e2e-operator "$group/namespaces/$vms/virtualmachineinstances/missing/guestsetup")" "(Forbidden)"
+expect "hangar-guest-admin: guestsetup reaches the bridge" "$(call e2e-guest-admin "$group/namespaces/$vms/virtualmachineinstances/missing/guestsetup")" "$missing"
 expect "hangar-guest-admin: guestinfo is forbidden" "$(call e2e-guest-admin "$group/namespaces/$vms/virtualmachineinstances/missing/guestinfo")" "(Forbidden)"
 expect "hangar-viewer: rdp is forbidden" "$(call e2e-viewer "$group/namespaces/$vms/virtualmachineinstances/missing/rdp")" "(Forbidden)"
 expect "hangar-vm-operator: rdp reaches the bridge" "$(call e2e-operator "$group/namespaces/$vms/virtualmachineinstances/missing/rdp")" "is a websocket"

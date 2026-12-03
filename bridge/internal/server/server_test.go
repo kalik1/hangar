@@ -208,7 +208,7 @@ func (f *fakeSAR) review(sar *authorizationv1.SubjectAccessReview) {
 		case "alice": // hangar-viewer on one VM: guestinfo and rdpprobe
 			allowed = ok && (ra.Subresource == "guestinfo" || ra.Subresource == "rdpprobe") && ra.Verb == "get" && ra.Name == "vm-local"
 		case "bob": // hangar-guest-admin
-			allowed = ok && ra.Subresource == "guestfiles"
+			allowed = ok && (ra.Subresource == "guestfiles" || ra.Subresource == "guestsetup")
 		case "olga": // hangar-vm-operator: guestinfo, rdpprobe and rdp
 			allowed = ok && (ra.Subresource == "guestinfo" || ra.Subresource == "rdpprobe" || ra.Subresource == "rdp") && ra.Verb == "get"
 		case "root":
@@ -329,9 +329,10 @@ func startServer(t *testing.T, fp FrontProxy, fpCA *testCA, opts ...func(*Config
 				"vm-remote": {Namespace: "vms", Name: "vm-remote", Node: "node-b", Pods: []types.UID{"p2"}},
 				"vm-nopeer": {Namespace: "vms", Name: "vm-nopeer", Node: "node-z"},
 			},
-			Peers:    fakeDirectory{"node-b": "192.0.2.2"},
-			Forward:  fwd,
-			Handlers: map[string]guest.Handler{"guestinfo": guest.HandlerFunc(echoHandler), "guestfiles": guest.HandlerFunc(echoHandler)},
+			Peers:   fakeDirectory{"node-b": "192.0.2.2"},
+			Forward: fwd,
+			Handlers: map[string]guest.Handler{"guestinfo": guest.HandlerFunc(echoHandler), "guestfiles": guest.HandlerFunc(echoHandler),
+				"guestsetup": guest.HandlerFunc(echoHandler)},
 		},
 	}
 	for _, o := range opts {
@@ -490,6 +491,12 @@ func TestAuthorizationAndVerbs(t *testing.T) {
 		{"guest admin: create", http.MethodPost, "vm-local/guestfiles?op=mkdir&path=%2Ftmp%2Fd", "bob", http.StatusOK, "create"},
 		{"guest admin: update", http.MethodPut, "vm-local/guestfiles?op=write&path=%2Ftmp%2Fx", "bob", http.StatusOK, "update"},
 		{"guest admin: delete", http.MethodDelete, "vm-local/guestfiles?op=delete&path=%2Ftmp%2Fx", "bob", http.StatusOK, "delete"},
+		{"guest admin: what Hangar sets up in the guest", http.MethodGet, "vm-local/guestsetup", "bob", http.StatusOK, "get"},
+		{"guest admin: apply", http.MethodPut, "vm-local/guestsetup?action=remote-desktop", "bob", http.StatusOK, "update"},
+		{"guest admin: undo", http.MethodDelete, "vm-local/guestsetup?action=remote-desktop", "bob", http.StatusOK, "delete"},
+		{"guestsetup creates nothing", http.MethodPost, "vm-local/guestsetup?action=remote-desktop", "root", http.StatusMethodNotAllowed, ""},
+		{"operator: no guestsetup", http.MethodGet, "vm-local/guestsetup", "olga", http.StatusForbidden, ""},
+		{"viewer: no guestsetup", http.MethodGet, "vm-local/guestsetup", "alice", http.StatusForbidden, ""},
 		{"guestinfo takes only get", http.MethodPut, "vm-local/guestinfo", "root", http.StatusMethodNotAllowed, ""},
 		{"no patch on guestfiles", http.MethodPatch, "vm-local/guestfiles", "root", http.StatusMethodNotAllowed, ""},
 		{"unknown subresource", http.MethodGet, "vm-local/console", "root", http.StatusNotFound, ""},
@@ -638,6 +645,7 @@ func TestDiscovery(t *testing.T) {
 	want := []metav1.APIResource{
 		{Name: "virtualmachineinstances/guestinfo", Namespaced: true, Kind: "GuestInfo", Verbs: metav1.Verbs{"get"}},
 		{Name: "virtualmachineinstances/guestfiles", Namespaced: true, Kind: "GuestFiles", Verbs: metav1.Verbs{"get", "create", "update", "delete"}},
+		{Name: "virtualmachineinstances/guestsetup", Namespaced: true, Kind: "GuestSetup", Verbs: metav1.Verbs{"get", "update", "delete"}},
 		{Name: "virtualmachineinstances/rdp", Namespaced: true, Kind: "RDPSession", Verbs: metav1.Verbs{"get"}},
 		{Name: "virtualmachineinstances/rdpprobe", Namespaced: true, Kind: "RDPProbe", Verbs: metav1.Verbs{"get"}},
 	}
@@ -678,7 +686,7 @@ func TestDiscovery(t *testing.T) {
 	for _, s := range parent.Subresources {
 		subs = append(subs, fmt.Sprintf("%s:%s:%v", s.Subresource, s.ResponseKind.Kind, s.Verbs))
 	}
-	if strings.Join(subs, " ") != "guestinfo:GuestInfo:[get] guestfiles:GuestFiles:[get create update delete] rdp:RDPSession:[get] rdpprobe:RDPProbe:[get]" {
+	if strings.Join(subs, " ") != "guestinfo:GuestInfo:[get] guestfiles:GuestFiles:[get create update delete] guestsetup:GuestSetup:[get update delete] rdp:RDPSession:[get] rdpprobe:RDPProbe:[get]" {
 		t.Errorf("subresources %v", subs)
 	}
 

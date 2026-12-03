@@ -34,6 +34,9 @@ const (
 	// SubresourceGuestFiles is the subresource of file operations in the
 	// guest.
 	SubresourceGuestFiles = "guestfiles"
+	// SubresourceGuestSetup is the subresource of what Hangar sets up in a
+	// Windows guest for the remote desktop. Its answer is a GuestSetup.
+	SubresourceGuestSetup = "guestsetup"
 	// SubresourceRDP is the guest's remote desktop: a websocket that
 	// carries IronRDP's RDCleanPath protocol to the guest's RDP server.
 	SubresourceRDP = "rdp"
@@ -83,6 +86,7 @@ type API []Subresource
 var Subresources = API{
 	{Name: SubresourceGuestInfo, Kind: "GuestInfo", Verbs: []string{"get"}},
 	{Name: SubresourceGuestFiles, Kind: "GuestFiles", Verbs: []string{"get", "create", "update", "delete"}},
+	{Name: SubresourceGuestSetup, Kind: "GuestSetup", Verbs: []string{"get", "update", "delete"}},
 	{Name: SubresourceRDP, Kind: "RDPSession", Verbs: []string{"get"}, Websocket: true, AnyNode: true},
 	{Name: SubresourceRDPProbe, Kind: "RDPProbe", Verbs: []string{"get"}, AnyNode: true, ServesStopped: true},
 }

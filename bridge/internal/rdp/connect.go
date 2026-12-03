@@ -75,6 +75,10 @@ func connectX224(ctx context.Context, addr string, cr []byte, dialTimeout, excha
 		// Something took the connection, then closed it or answered
 		// something else.
 		return fail(faultNotRDP, fmt.Errorf("the X.224 exchange: %w", err))
+	case err != nil && ctx.Err() != nil:
+		// Closed above because ctx ended, which may come before the
+		// connection's own deadline: a timeout, not a refusal.
+		return fail(faultUnreachable, fmt.Errorf("reading the Connection Confirm: %w", ctx.Err()))
 	case err != nil:
 		return fail(faultUnreachable, fmt.Errorf("reading the Connection Confirm: %w", err))
 	case cc.Failure:
