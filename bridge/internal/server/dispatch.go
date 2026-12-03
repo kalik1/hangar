@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/gorilla/websocket"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -23,16 +24,28 @@ type Forwarder interface {
 
 // Dispatcher serves the subresource calls, once the server's filters have
 // authenticated and authorized them: it finds the VMI's node, and serves
-// the call there or forwards it to the bridge pod of that node.
+// the call there or forwards it to the bridge pod of that node. A
+// subresource marked AnyNode is served where the call arrives; one marked
+// ServesStopped is served there for a VMI that does not run, too.
 type Dispatcher struct {
 	// NodeName is this bridge pod's node.
 	NodeName string
 	Locator  vmi.Locator
 	Peers    peer.Directory
 	Forward  Forwarder
+	// API is the subresources served, and listed in discovery; nil is
+	// v1alpha1.Subresources, the approved API.
+	API v1alpha1.API
 	// Handlers serve the subresources, by name. A subresource without one
 	// answers 501.
 	Handlers map[string]guest.Handler
+}
+
+func (d *Dispatcher) api() v1alpha1.API {
+	if d.API == nil {
+		return v1alpha1.Subresources
+	}
+	return d.API
 }
 
 func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +67,7 @@ func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		guest.WriteError(w, notFound())
 		return
 	}
-	sub, ok := v1alpha1.Lookup(info.Subresource)
+	sub, ok := d.api().Lookup(info.Subresource)
 	if !ok {
 		guest.WriteError(w, notFound())
 		return
@@ -62,6 +75,11 @@ func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !sub.Allows(info.Verb) {
 		guest.WriteError(w, apierrors.NewMethodNotSupported(
 			schema.GroupResource{Group: v1alpha1.GroupName, Resource: v1alpha1.Resource + "/" + sub.Name}, info.Verb))
+		return
+	}
+	if sub.Websocket && !websocket.IsWebSocketUpgrade(r) {
+		guest.WriteError(w, apierrors.NewBadRequest(fmt.Sprintf(
+			"%s/%s is a websocket: the call must be a websocket handshake", v1alpha1.Resource, sub.Name)))
 		return
 	}
 	if r.ContentLength > guest.MaxBodyBytes {
@@ -74,11 +92,16 @@ func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	target, err := d.Locator.Locate(ctx, info.Namespace, info.Name)
-	if err != nil {
+	switch {
+	case err != nil && sub.ServesStopped && (apierrors.IsNotFound(err) || apierrors.IsConflict(err)):
+		// No VMI, or one that does not run: the handler answers for the
+		// VM.
+		target = guest.Target{Namespace: info.Namespace, Name: info.Name}
+	case err != nil:
 		guest.WriteError(w, err)
 		return
 	}
-	if target.Node == d.NodeName {
+	if target.Node == d.NodeName || sub.AnyNode {
 		h := d.Handlers[sub.Name]
 		if h == nil {
 			h = guest.NotImplemented(sub.Name)

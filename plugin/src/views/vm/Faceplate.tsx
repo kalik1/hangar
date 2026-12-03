@@ -14,6 +14,7 @@ import { Link as RouterLink, useHistory } from 'react-router-dom';
 import * as A from '../../api/actions';
 import { useHangar } from '../../api/data';
 import { useVmPerms } from '../../api/permissions';
+import { useConsoleAccess, useServedKinds } from '../../console';
 import { Obj } from '../../model/types';
 import { formatAge, formatBytes } from '../../model/units';
 import {
@@ -141,6 +142,8 @@ export function Faceplate({ vm, p }: { vm: Obj; p: PowerState }) {
   const hw = hardware(vm, vmi, d.instancetypes);
   const os = vmOs(vm, d);
   const perms = useVmPerms(vm.metadata.namespace);
+  const consoles = useConsoleAccess(vm.metadata.namespace);
+  const kinds = useServedKinds();
   const raw = powerActions(p, runStrategy(vm));
   const can = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, v && perms.power])) as typeof raw;
   const tpl = isTemplate(vm);
@@ -244,7 +247,7 @@ export function Faceplate({ vm, p }: { vm: Obj; p: PowerState }) {
               ) : (
                 <PanelButton icon="mdi:pause" label="Suspend" onClick={() => quiet(A.suspend(vm))} disabled={!can.suspend} />
               )}
-              <PanelButton icon="mdi:monitor" label="Open console" onClick={() => openConsole(vm, 'vnc')} disabled={!running || !perms.console} />
+              <PanelButton icon="mdi:monitor" label="Open console" onClick={() => openConsole(vm, 'vnc')} disabled={!running || !consoles.vnc} />
             </Box>
           )}
           <Box sx={{ display: 'flex', gap: 1 }}>
@@ -281,7 +284,7 @@ export function Faceplate({ vm, p }: { vm: Obj; p: PowerState }) {
         anchor={menuEl ? { el: menuEl } : null}
         onClose={() => setMenuEl(null)}
         title={`Actions for ${vm.metadata.name}`}
-        actions={vmActions(vm, d, h => history.push(h), { openConsole, snapshot: takeSnapshot, perms })}
+        actions={vmActions(vm, d, h => history.push(h), { openConsole, snapshot: takeSnapshot, perms, consoles, kinds })}
       />
     </Box>
   );

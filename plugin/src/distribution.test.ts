@@ -112,7 +112,10 @@ describe('cluster bundles', () => {
         'ClusterRoleBinding /hangar-guest-bridge',
         'ClusterRoleBinding /hangar-guest-bridge:auth-delegator',
         'DaemonSet hangar-system/hangar-guest-bridge',
+        // Remote desktop sessions' seats in kube-apiserver: flowcontrol.yaml.
+        'FlowSchema /hangar-remote-desktop',
         'Namespace /hangar-system',
+        'PriorityLevelConfiguration /hangar-remote-desktop',
         'Role hangar-system/hangar-guest-bridge',
         'RoleBinding hangar-system/hangar-guest-bridge',
         'RoleBinding kube-system/hangar-guest-bridge:extension-apiserver-authentication-reader',
@@ -258,10 +261,33 @@ describe("the guest bridge's user roles", () => {
       r.apiGroups?.includes('subresources.hangar.magesgate.com')
     );
 
-  it('hangar-viewer reads guestinfo, nothing else of the bridge', () => {
-    expect(grants('hangar-viewer')).toEqual([
-      { apiGroups: ['subresources.hangar.magesgate.com'], resources: ['virtualmachineinstances/guestinfo'], verbs: ['get'] },
+  it('hangar-vm-operator opens remote desktops (rdp), with get only, and nothing else of the bridge', () => {
+    expect(grants('hangar-vm-operator-rules')).toEqual([
+      { apiGroups: ['subresources.hangar.magesgate.com'], resources: ['virtualmachineinstances/rdp'], verbs: ['get'] },
     ]);
+    // Through the operator role, not the viewer's or the guest admin's.
+    for (const role of ['hangar-viewer', 'hangar-guest-admin']) {
+      expect(grants(role).flatMap(r => r.resources ?? [])).not.toContain('virtualmachineinstances/rdp');
+    }
+    expect(find(roles, 'ClusterRole', 'hangar-vm-operator').aggregationRule?.clusterRoleSelectors).toContainEqual({
+      matchLabels: { 'hangar.magesgate.com/part': 'operator' },
+    });
+  });
+
+  it('hangar-viewer reads guestinfo and asks rdpprobe, nothing else of the bridge', () => {
+    expect(grants('hangar-viewer')).toEqual([
+      {
+        apiGroups: ['subresources.hangar.magesgate.com'],
+        resources: ['virtualmachineinstances/guestinfo', 'virtualmachineinstances/rdpprobe'],
+        verbs: ['get'],
+      },
+    ]);
+    // The operator and admin roles have it through the viewer's.
+    for (const role of ['hangar-vm-operator', 'hangar-vm-admin']) {
+      expect(find(roles, 'ClusterRole', role).aggregationRule?.clusterRoleSelectors).toContainEqual({
+        matchLabels: { 'hangar.magesgate.com/role': 'viewer' },
+      });
+    }
   });
 
   it('hangar-guest-admin has guestfiles with its four verbs, and is aggregated into no other role', () => {

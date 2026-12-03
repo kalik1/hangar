@@ -16,6 +16,7 @@ import { useHistory } from 'react-router-dom';
 import * as A from '../../api/actions';
 import { HangarData, useHangar } from '../../api/data';
 import { ALL_PERMS, NOT_ALLOWED, useVmPerms, VmPerms } from '../../api/permissions';
+import { CONSOLE_KINDS, ConsoleAccess, ConsoleKind, ConsoleKindId, useConsoleAccess, useServedKinds } from '../../console';
 import { isProtected } from '../../model/protection';
 import { Obj } from '../../model/types';
 import { isTemplate, key, powerActions, powerState, runStrategy } from '../../model/vm';
@@ -42,7 +43,15 @@ export function vmActions(
   vm: Obj,
   d: HangarData,
   go: (href: string) => void,
-  extra: { openConsole?: (vm: Obj, kind: 'vnc' | 'serial') => void; snapshot?: (vm: Obj) => void; perms?: VmPerms } = {}
+  extra: {
+    openConsole?: (vm: Obj, kind: ConsoleKindId) => void;
+    snapshot?: (vm: Obj) => void;
+    perms?: VmPerms;
+    /** Which console kinds the role allows (useConsoleAccess); all when absent. */
+    consoles?: ConsoleAccess;
+    /** The console kinds the cluster serves (useServedKinds); all when absent. */
+    kinds?: readonly ConsoleKind[];
+  } = {}
 ): VmAction[] {
   const vmi = d.idx.vmi.get(key(vm));
   const p = powerState(vm, vmi);
@@ -113,26 +122,22 @@ export function vmActions(
       }
     );
     if (extra.openConsole) {
-      out.push(
-        {
-          id: 'console',
-          label: 'Open console',
-          icon: 'mdi:monitor',
+      const running = p.kind === 'on' || p.kind === 'paused' || p.kind === 'starting';
+      for (const k of extra.kinds ?? (CONSOLE_KINDS as readonly ConsoleKind[])) {
+        // The remote desktop of a VM that has RDP off is not offered (its Console tab says why).
+        if (k.offered && !k.offered(vm, vmi ?? null)) continue;
+        const allowed = extra.consoles?.[k.id] !== false;
+        out.push({
+          // The path of its Console tab: 'console', 'serial', …
+          id: k.tab,
+          label: k.openLabel,
+          icon: k.icon,
           group: 'console',
-          enabled: p.kind === 'on' || p.kind === 'paused' || p.kind === 'starting',
-          why: 'The VM is not running',
-          run: () => extra.openConsole?.(vm, 'vnc'),
-        },
-        {
-          id: 'serial',
-          label: 'Open serial console',
-          icon: 'mdi:console-line',
-          group: 'console',
-          enabled: p.kind === 'on' || p.kind === 'paused' || p.kind === 'starting',
-          why: 'The VM is not running',
-          run: () => extra.openConsole?.(vm, 'serial'),
-        }
-      );
+          enabled: running && allowed,
+          why: allowed ? 'The VM is not running' : NOT_ALLOWED,
+          run: () => extra.openConsole?.(vm, k.id as ConsoleKindId),
+        });
+      }
     }
     const movable = can.migrate || p.kind === 'off';
     out.push({
@@ -288,8 +293,6 @@ export function vmActions(
     resume: 'power',
     poweroff: 'power',
     reset: 'power',
-    console: 'console',
-    serial: 'console',
     migrate: 'migrate',
     'cancel-migration': 'migrate',
     'move-disks': 'edit',
@@ -380,12 +383,14 @@ export function VmContextMenu({
   const openConsole = useOpenConsole();
   const snapshot = useTakeSnapshot();
   const perms = useVmPerms(vm.metadata.namespace);
+  const consoles = useConsoleAccess(vm.metadata.namespace);
+  const kinds = useServedKinds();
   return (
     <VmActionsMenu
       anchor={anchor}
       onClose={onClose}
       title={`Actions for ${vm.metadata.name}`}
-      actions={vmActions(vm, d, h => history.push(h), { openConsole, snapshot, perms })}
+      actions={vmActions(vm, d, h => history.push(h), { openConsole, snapshot, perms, consoles, kinds })}
     />
   );
 }

@@ -4,5 +4,8 @@ plugin/dist/
 plugin/.eslintcache
 plugin/*.tar.gz
 plugin/*.tar.gz.sha256
+# IronRDP builds (third_party/ironrdp/build.sh): its work tree and its output
+.ironrdp/
+plugin/vendor/
 # Local agent and editor state
 .claude/

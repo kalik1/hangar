@@ -6,13 +6,14 @@
 
 import { Icon } from '@iconify/react';
 import Box from '@mui/material/Box';
-import Button from '@mui/material/Button';
+import Button, { ButtonProps } from '@mui/material/Button';
 import IconButton from '@mui/material/IconButton';
 import Tooltip from '@mui/material/Tooltip';
 import React from 'react';
 import { Led } from '../ui/Led';
-import { LED, LedTone } from '../ui/tokens';
+import { HangarTokens, LED, LedTone } from '../ui/tokens';
 import { useTokens } from '../ui/useTokens';
+import { FullscreenToolbar } from './FullscreenToolbar';
 import { ACTION_LABEL, ScreenAction, ScreenMessage } from './view';
 
 /** Focus ring and "keyboard captured" colour on the dark chassis. */
@@ -60,9 +61,22 @@ export const ConsoleShell = React.forwardRef<
   );
 });
 
-export function ConsoleToolbar({ children, label }: { children: React.ReactNode; label: string }) {
+/**
+ * The toolbar on top of the unit. With `overlay` it can go fullscreen: an
+ * object puts it above the screen, sliding in at the top edge
+ * (FullscreenToolbar.tsx); false keeps it in place.
+ */
+export function ConsoleToolbar({
+  children,
+  label,
+  overlay,
+}: {
+  children: React.ReactNode;
+  label: string;
+  overlay?: false | { keepShown?: boolean; hidden?: boolean };
+}) {
   const t = useTokens();
-  return (
+  const bar = (
     <Box
       role="toolbar"
       aria-label={label}
@@ -89,6 +103,12 @@ export function ConsoleToolbar({ children, label }: { children: React.ReactNode;
         {children}
       </Box>
     </Box>
+  );
+  if (overlay === undefined) return bar;
+  return (
+    <FullscreenToolbar fullscreen={!!overlay} keepShown={overlay && overlay.keepShown} hidden={overlay && overlay.hidden}>
+      {bar}
+    </FullscreenToolbar>
   );
 }
 
@@ -324,11 +344,14 @@ export function KeyboardIndicator({
   );
 }
 
-/** The screen in its bezel; `focused` lights its edge. Children are layered. */
-export function Bezel({ children, focused }: { children: React.ReactNode; focused?: boolean }) {
+/**
+ * The screen in its bezel; `focused` lights its edge. Children are layered.
+ * `bare`: no bezel, the screen fills the unit (a fullscreen remote desktop).
+ */
+export function Bezel({ children, focused, bare }: { children: React.ReactNode; focused?: boolean; bare?: boolean }) {
   const t = useTokens();
   return (
-    <Box sx={{ flex: 1, minHeight: 0, p: '6px', background: t.chassis, display: 'flex' }}>
+    <Box sx={{ flex: 1, minHeight: 0, p: bare ? 0 : '6px', background: t.chassis, display: 'flex' }}>
       <Box
         sx={{
           position: 'relative',
@@ -336,9 +359,9 @@ export function Bezel({ children, focused }: { children: React.ReactNode; focuse
           minWidth: 0,
           minHeight: 0,
           background: t.screen,
-          borderRadius: `${t.radius.small}px`,
-          border: `6px solid ${t.bezel}`,
-          boxShadow: focused ? `0 0 0 2px ${CHASSIS_FOCUS}` : 'none',
+          borderRadius: bare ? 0 : `${t.radius.small}px`,
+          border: bare ? 'none' : `6px solid ${t.bezel}`,
+          boxShadow: focused && !bare ? `0 0 0 2px ${CHASSIS_FOCUS}` : 'none',
           overflow: 'hidden',
         }}
       >
@@ -419,6 +442,51 @@ export function ScreenNotice({
   );
 }
 
+/** What lies over the picture of the screen: the line at its top, a notice in a corner. */
+export const overScreen = (t: HangarTokens) =>
+  ({
+    fontSize: 13,
+    lineHeight: 1.45,
+    color: t.chassisText,
+    background: 'rgba(12,14,13,0.92)',
+    border: `1px solid ${t.chassisEdge}`,
+    borderRadius: `${t.radius.small}px`,
+    boxShadow: '0 2px 10px rgba(0,0,0,0.35)',
+  } as const);
+
+/** A button over the screen: light on the dark, whatever the theme's primary colour, or `plain` text. */
+export function ScreenButton({ plain, sx, ...props }: Omit<ButtonProps, 'variant' | 'size' | 'color' | 'sx'> & { plain?: boolean; sx?: object }) {
+  const t = useTokens();
+  return (
+    <Button
+      size="small"
+      variant={plain ? 'text' : 'contained'}
+      disableElevation
+      sx={{
+        flex: 'none',
+        textTransform: 'none',
+        fontWeight: 600,
+        ...(plain
+          ? { color: t.chassisText, '&:hover': { background: 'rgba(255,255,255,0.08)' } }
+          : { color: t.chassis, background: t.chassisText, '&:hover': { background: '#FFFFFF' } }),
+        '&.Mui-focusVisible': { outline: `2px solid ${CHASSIS_FOCUS}`, outlineOffset: '2px' },
+        ...sx,
+      }}
+      {...props}
+    />
+  );
+}
+
+/** Closes what lies over the screen. */
+export function ScreenClose({ onClick }: { onClick: () => void }) {
+  const t = useTokens();
+  return (
+    <IconButton size="small" aria-label="Close" onClick={onClick} sx={{ ...chassisButton(t.chassisMuted, t.chassisMuted), flex: 'none' }}>
+      <Icon icon="mdi:close" width={16} height={16} />
+    </IconButton>
+  );
+}
+
 /**
  * A line across the top of the screen that the user closes: a notice about
  * the console itself (the picture stays usable below it), with one action.
@@ -450,40 +518,18 @@ export function ScreenBanner({
         py: 0.75,
         pl: 1.25,
         pr: 0.5,
-        fontSize: 13,
-        lineHeight: 1.45,
-        color: t.chassisText,
-        background: 'rgba(12,14,13,0.92)',
-        border: `1px solid ${tone === 'warn' ? '#B7791F' : t.chassisEdge}`,
-        borderRadius: `${t.radius.small}px`,
-        boxShadow: '0 2px 10px rgba(0,0,0,0.35)',
+        ...overScreen(t),
+        ...(tone === 'warn' && { borderColor: '#B7791F' }),
       }}
     >
       <Icon icon={tone === 'warn' ? 'mdi:alert-outline' : 'mdi:information-outline'} width={18} style={{ flex: 'none', opacity: 0.85 }} />
       <Box sx={{ flex: 1, minWidth: 0 }}>{children}</Box>
       {action && (
-        <Button
-          size="small"
-          variant="contained"
-          disableElevation
-          disabled={action.busy}
-          onClick={action.onClick}
-          sx={{
-            flex: 'none',
-            textTransform: 'none',
-            fontWeight: 600,
-            color: t.chassis,
-            background: t.chassisText,
-            '&:hover': { background: '#FFFFFF' },
-            '&.Mui-focusVisible': { outline: `2px solid ${CHASSIS_FOCUS}`, outlineOffset: '2px' },
-          }}
-        >
+        <ScreenButton disabled={action.busy} onClick={action.onClick}>
           {action.label}
-        </Button>
+        </ScreenButton>
       )}
-      <IconButton size="small" aria-label="Close" onClick={onClose} sx={{ ...chassisButton(t.chassisMuted, t.chassisMuted), flex: 'none' }}>
-        <Icon icon="mdi:close" width={16} height={16} />
-      </IconButton>
+      <ScreenClose onClick={onClose} />
     </Box>
   );
 }

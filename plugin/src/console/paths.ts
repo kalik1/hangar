@@ -1,6 +1,7 @@
 /*
- * API paths of the KubeVirt console subresources, and small names built
- * from a VM (window ids, screenshot file names).
+ * API paths of the console subresources (KubeVirt's, and the guest
+ * bridge's remote desktop), and small names built from a VM (window ids,
+ * screenshot file names).
  */
 
 export type VmiSubresource = 'vnc' | 'console' | 'vnc/screenshot' | 'pause' | 'unpause' | 'reset';
@@ -47,18 +48,21 @@ export function serialPath(namespace: string, name: string): string {
   return vmiSubresourcePath(namespace, name, 'console');
 }
 
+/** The remote desktop: the guest bridge's RDCleanPath websocket. */
+export function rdpPath(namespace: string, name: string): string {
+  return `/apis/subresources.hangar.magesgate.com/v1alpha1/namespaces/${enc(namespace)}/virtualmachineinstances/${enc(name)}/rdp`;
+}
+
 export function screenshotPath(namespace: string, name: string): string {
   return vmiSubresourcePath(namespace, name, 'vnc/screenshot');
 }
 
-export type ConsoleKind = 'vnc' | 'serial';
-
-/** One console window per cluster, VM and kind. */
+/** One console window per cluster, VM and console kind (its id). */
 export function consoleWindowId(
   cluster: string,
   namespace: string,
   name: string,
-  kind: ConsoleKind
+  kind: string
 ): string {
   return `hangar-console/${cluster}/${namespace}/${name}/${kind}`;
 }

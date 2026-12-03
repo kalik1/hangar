@@ -205,10 +205,12 @@ func (f *fakeSAR) review(sar *authorizationv1.SubjectAccessReview) {
 		ra := s.ResourceAttributes
 		ok := ra.Group == v1alpha1.GroupName && ra.Resource == v1alpha1.Resource && ra.Namespace == "vms"
 		switch s.User {
-		case "alice": // hangar-viewer on one VM
-			allowed = ok && ra.Subresource == "guestinfo" && ra.Verb == "get" && ra.Name == "vm-local"
+		case "alice": // hangar-viewer on one VM: guestinfo and rdpprobe
+			allowed = ok && (ra.Subresource == "guestinfo" || ra.Subresource == "rdpprobe") && ra.Verb == "get" && ra.Name == "vm-local"
 		case "bob": // hangar-guest-admin
 			allowed = ok && ra.Subresource == "guestfiles"
+		case "olga": // hangar-vm-operator: guestinfo, rdpprobe and rdp
+			allowed = ok && (ra.Subresource == "guestinfo" || ra.Subresource == "rdpprobe" || ra.Subresource == "rdp") && ra.Verb == "get"
 		case "root":
 			allowed = ok
 		}
@@ -279,9 +281,15 @@ type testServer struct {
 	servingCA []byte
 	forwarder *fakeForwarder
 	sar       *fakeSAR
+	// stopped is closed when the server has stopped; stop stops it.
+	stopped <-chan struct{}
+	stop    func()
 }
 
-func startServer(t *testing.T, fp FrontProxy, fpCA *testCA) *testServer {
+// startServer starts the bridge's server, with the subresources of
+// v1alpha1.Subresources served by echoHandler; opts change its Config
+// before it starts.
+func startServer(t *testing.T, fp FrontProxy, fpCA *testCA, opts ...func(*Config)) *testServer {
 	t.Helper()
 	bundle, err := certs.Generate(time.Now(), []string{serviceName})
 	if err != nil {
@@ -308,7 +316,7 @@ func startServer(t *testing.T, fp FrontProxy, fpCA *testCA) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{
+	cfg := Config{
 		Listener:    ln,
 		ServingCert: serving,
 		FrontProxy:  fp,
@@ -325,7 +333,11 @@ func startServer(t *testing.T, fp FrontProxy, fpCA *testCA) *testServer {
 			Forward:  fwd,
 			Handlers: map[string]guest.Handler{"guestinfo": guest.HandlerFunc(echoHandler), "guestfiles": guest.HandlerFunc(echoHandler)},
 		},
-	})
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	s, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +350,8 @@ func startServer(t *testing.T, fp FrontProxy, fpCA *testCA) *testServer {
 		}
 	}()
 	t.Cleanup(func() { cancel(); <-done })
-	ts := &testServer{url: "https://" + ln.Addr().String(), fpCA: fpCA, servingCA: bundle.CACert, forwarder: fwd, sar: sar}
+	ts := &testServer{url: "https://" + ln.Addr().String(), fpCA: fpCA, servingCA: bundle.CACert, forwarder: fwd, sar: sar,
+		stopped: done, stop: cancel}
 	ts.waitServing(t)
 	return ts
 }
@@ -625,6 +638,8 @@ func TestDiscovery(t *testing.T) {
 	want := []metav1.APIResource{
 		{Name: "virtualmachineinstances/guestinfo", Namespaced: true, Kind: "GuestInfo", Verbs: metav1.Verbs{"get"}},
 		{Name: "virtualmachineinstances/guestfiles", Namespaced: true, Kind: "GuestFiles", Verbs: metav1.Verbs{"get", "create", "update", "delete"}},
+		{Name: "virtualmachineinstances/rdp", Namespaced: true, Kind: "RDPSession", Verbs: metav1.Verbs{"get"}},
+		{Name: "virtualmachineinstances/rdpprobe", Namespaced: true, Kind: "RDPProbe", Verbs: metav1.Verbs{"get"}},
 	}
 	if list.GroupVersion != "subresources.hangar.magesgate.com/v1alpha1" || fmt.Sprint(list.APIResources) != fmt.Sprint(want) {
 		t.Errorf("APIResourceList %+v", list)
@@ -663,7 +678,7 @@ func TestDiscovery(t *testing.T) {
 	for _, s := range parent.Subresources {
 		subs = append(subs, fmt.Sprintf("%s:%s:%v", s.Subresource, s.ResponseKind.Kind, s.Verbs))
 	}
-	if strings.Join(subs, " ") != "guestinfo:GuestInfo:[get] guestfiles:GuestFiles:[get create update delete]" {
+	if strings.Join(subs, " ") != "guestinfo:GuestInfo:[get] guestfiles:GuestFiles:[get create update delete] rdp:RDPSession:[get] rdpprobe:RDPProbe:[get]" {
 		t.Errorf("subresources %v", subs)
 	}
 

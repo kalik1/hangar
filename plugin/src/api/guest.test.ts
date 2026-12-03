@@ -1,5 +1,5 @@
 import { kpost, kreq } from './client';
-import { readGuestInfo } from './guest';
+import { bridgeServes, readGuestInfo } from './guest';
 import { can } from './permissions';
 
 // Each test gets its own cluster name: discovery and reviews are cached per cluster.
@@ -112,6 +112,31 @@ describe('readGuestInfo: the gating', () => {
   it('409: the VMI runs on no node', async () => {
     serve({ discovery: discovered, guestinfo: fail(409, 'Conflict - virtualmachineinstance vms/vm is not running') });
     expect(await readGuestInfo(opts)).toEqual({ kind: 'not-running' });
+  });
+});
+
+describe('bridgeServes: which subresources the guest bridge serves (discovery)', () => {
+  const withRdp = { ...discovered, resources: [...discovered.resources, { name: 'virtualmachineinstances/rdp' }, { name: 'virtualmachineinstances/rdpprobe' }] };
+
+  it('all of them, from the group discovery Hangar already asks', async () => {
+    serve({ discovery: withRdp });
+    expect(await bridgeServes(['rdp', 'rdpprobe'])).toBe(true);
+    expect(await readGuestInfo(opts)).toMatchObject({ kind: 'ok' });
+    // One discovery for both.
+    expect(calls().filter(c => c === DISCOVERY)).toHaveLength(1);
+  });
+
+  it('not with a bridge older than them, nor without the bridge', async () => {
+    serve({ discovery: discovered });
+    expect(await bridgeServes(['rdp', 'rdpprobe'])).toBe(false);
+    cluster++;
+    serve({ discovery: fail(404, 'Not Found - the server could not find the requested resource') });
+    expect(await bridgeServes(['rdp', 'rdpprobe'])).toBe(false);
+  });
+
+  it('cannot tell while the bridge does not answer', async () => {
+    serve({ discovery: fail(503, 'Service Unavailable - the server is currently unable to handle the request') });
+    expect(await bridgeServes(['rdp', 'rdpprobe'])).toBeNull();
   });
 });
 

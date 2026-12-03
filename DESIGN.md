@@ -89,7 +89,14 @@ history keeps growing, the tasks keep being followed.
     open the Console tab steps aside (KubeVirt serves one client per VM;
     the windows tell each other through a BroadcastChannel). If the browser
     blocks pop-ups the console opens in an in-page window (Headlamp
-    activity) that says so.
+    activity) that says so. The console types come from one list
+    (`console/kinds.ts`: name, icon, paths, permission, session behaviour,
+    component); a type the user's role does not allow (its subresource:
+    `vnc`, `console`, or the guest bridge's `rdp`) stays in the switch,
+    disabled, with the reason. Each type checks its own subresource, in
+    the switch and in the Actions menu: "Open serial console" follows
+    `console` (it followed `vnc` before Hangar 0.3.0; Hangar's roles grant
+    both together, so only a hand-made role sees a difference).
   - Resize the desktop to the window (a toolbar switch next to Fit): the
     console asks for the size of its screen over VNC (RFB SetDesktopSize,
     the ExtendedDesktopSize extension; QEMU passes it to the display
@@ -112,6 +119,262 @@ history keeps growing, the tasks keep being followed.
     where the `VideoConfig` gate is on. Windows is offered the checkbox
     unchecked (it needs viogpudo from virtio-win) until its lab test,
     kalik1/hangar#19, passes (`WINDOWS_VIRTIO_VIDEO_DEFAULT`).
+  - Remote desktop (RDP), the third console type (`console/rdp/`), with
+    the guest bridge. While the VM runs and no session is open, its screen
+    is a sign-in form ("Sign in to <vm>": user name, password, Connect);
+    the user name is remembered per VM in the browser
+    (`hangar.console.rdp-user/<cluster>/<namespace>/<vm>`, next to the
+    resize choice), the password is never stored and is dropped once
+    IronRDP has it. Connect opens IronRDP's `<iron-remote-desktop>` in the
+    screen at the screen's size in device pixels and the screen's scale
+    factor (devicePixelRatio in 25 % steps; `console/rdp/autoResolution.ts`),
+    with Display Control, the picture scaled to fit; while the
+    `autoResolution` setting is on, the desktop follows the screen (a
+    ResizeObserver, devicePixelRatio changes) through Display Control: a
+    request goes out once the size has been stable for 1.5 s, never less
+    than 4 s after the previous one or the connection, latest size only
+    (Windows 11's remote display driver crashed after three resizes in
+    12 s). IronRDP resizes its canvas without telling its element, so the
+    console watches the canvas and fits the picture again. It asks for
+    H.264 (EGFX AVC420 through WebCodecs; IronRDP offers it only
+    where the browser decodes it, and Hangar's IronRDP patch egfx-v10-avc420 offers it
+    with the RDP 10 capability sets too, the only ones Windows 10 confirms
+    H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
+    Windows' AVC 444 policy unset). The toolbar: status (with the desktop's
+    size), Send Ctrl+Alt+Del, Clipboard, Files, Share folder, Mute, Settings,
+    Disconnect, Capture mouse, Fullscreen, the keyboard indicator; the
+    keyboard goes to the guest while the desktop has the focus, the mouse
+    with absolute positions. When a session ends or cannot open, an
+    overlay says why in plain words ("The VM refused the user name or
+    password", "Nothing answers on the RDP port of the VM…", "You signed
+    out of the VM", "Another connection took over this session…", how the
+    guest bridge closed the connection) with Reconnect, which leads back to
+    the sign-in; Connect waits 3 s after a session ended ("The VM is still
+    closing the last session"), and a connection with nothing from the
+    bridge for 20 s is closed with a message. The first
+    open downloads IronRDP ("Loading the remote desktop client"); where it
+    cannot load (Headlamp desktop) the console says the remote desktop is
+    unavailable here. A viewer sees the type in the switch, disabled.
+  - Remote desktop availability: before the sign-in, the console asks the
+    guest bridge's `rdpprobe` whether the VM answers RDP (a kind's `check`
+    in `console/kinds.ts`, run by `useConsoleAvailability` while a console
+    of the VM is shown: at once, every 15 s, at once again when the VM
+    restarts or its port changes; the bridge keeps answers 30 s). While it
+    checks, and when the VM does not answer, the console's place says why
+    (RDP off for the VM, no address yet, nothing on the port, no answer in
+    time, not an RDP server, no guest bridge) with "Open the RDP settings"
+    (Configure, `#rdp`); a VM that does not run is left to the console,
+    which offers to power it on; a role without `rdpprobe`, or a failed
+    check, never blocks it. Once a console has been shown for the VM and
+    its instance, a later failed check does not take it away
+    (`useShownAvailability`). The switch lights the RDP button when the VM
+    answers, with the address and port; a viewer, who may not connect,
+    reads it in the disabled button's tooltip. The Actions menu offers
+    "Open remote desktop" only for VMs with RDP on. In a cluster whose
+    guest bridge does not serve `rdp` and `rdpprobe` (none installed, or
+    an older one; the group's discovery, cached per cluster) the remote
+    desktop disappears: a kind's `served` answers false and
+    `useServedKinds` leaves it out of the switch, the Actions menu and the
+    console routes (its path and window route show the graphical
+    console). While discovery has not answered, or when the bridge does not
+    answer, the kind stays, with the reason on its screen.
+  - Configure → Remote desktop (RDP): Automatic (on for Windows guests by
+    Hangar's guest OS detection, off for others), On or Off, and the port
+    (empty: 3389), as the VM's annotations `hangar.magesgate.com/rdp` and
+    `hangar.magesgate.com/rdp-port` (`model/rdp.ts`); read-only for users
+    who cannot patch the VM. The guest bridge reads them with the same
+    rule: both test it on `bridge/internal/rdp/testdata/settings.json`.
+    Below them, "Console defaults": a switch per option the console offers,
+    saved as `hangar.magesgate.com/rdp-defaults` (only the options that
+    differ from Hangar's defaults, plus keys this version does not know;
+    no annotation when nothing is left; written only when the defaults
+    changed, so a mode or port change leaves a hand-written one alone).
+    An annotation that is not a JSON object, or a known key that is not
+    true or false, is called out with what the console uses instead.
+  - Remote desktop settings (toolbar → Settings, `console/rdp/RdpSettingsMenu.tsx`):
+    a switch per option the console offers, at its effective value (the
+    user's choice, else the VM's default, else Hangar's; a line under it
+    says when it is the VM's default or the user's choice), "Reset to the
+    VM's defaults", and Diagnostics. The user's choices are kept per
+    cluster, namespace and VM (`hangar.console.rdp-settings/<cluster>/<namespace>/<vm>`,
+    next to the user name), each as the user set it, also a value equal
+    to the VM's default of the moment, so a later change of the VM's
+    defaults never overrides an explicit choice (only "Reset to the VM's
+    defaults" forgets them), and followed across windows of the browser. A connection
+    opens with the settings of the moment; an option agreed when the
+    session opens (`applies: 'next-connection'`), changed during it, is
+    marked "Applies at the next connection" (a dot on the Settings
+    button) with "Reconnect now", which ends the session and goes straight
+    to the sign-in.
+  - Remote desktop Diagnostics (`console/rdp/DiagnosticsPanel.tsx`): off by
+    default, one switch for the browser (`hangar.console.rdp-diagnostics`).
+    On, a panel under the screen shows the session (state, how long,
+    desktop size, the settings it opened with), the graphics the VM
+    confirmed (the graphics pipeline's version, whether it allows H.264,
+    the updates by codec), the picture's codec, the video's pictures per
+    second and bit rate, the websocket's throughput
+    each way, the VM's address and RDP security (`rdpprobe`), the path
+    through Headlamp, the IronRDP build and log level, and a log (the
+    session's steps and IronRDP's lines), with "Copy report". Off, the
+    console shows none of it and gathers nothing.
+  - Remote desktop clipboard (`console/rdp/useRdpClipboard.ts`): text,
+    formatted text (HTML) and pictures (PNG) both ways over RDP's clipboard
+    channel; IronRDP converts to and from CF_UNICODETEXT, "HTML Format" and
+    CF_DIBV5. Hangar owns it in every browser: the console hands
+    `<iron-remote-desktop>` a backend module that wraps IronRDP's
+    (`clipboardChannel.ts`), so every session gets Hangar's clipboard
+    callbacks in place of the element's own (which has none on plain http
+    and text only in Firefox and Safari). Ctrl+V (Ctrl+Shift+V,
+    Shift+Insert) is kept from IronRDP, the browser's paste lands in a
+    hidden field in the screen, its text, HTML and PNG go to the VM when
+    they changed since Hangar last saw this computer's clipboard, then the
+    VM gets the key (the modifiers went to it as pressed; those released
+    meanwhile are released for it). In Chromium on https, once the user
+    allows "see text and images copied to the clipboard", IronRDP's own
+    watch gives the VM what is copied at once; what it reads passes through
+    Hangar, which drops the read-back of what it just wrote from the VM.
+    What the VM copies goes to this computer's clipboard when the browser
+    allows it (the Clipboard API with the focus, or right after a key
+    press; a copy command after Ctrl+C/X on plain http, text only), else it
+    waits in the Clipboard panel (a dot on the button) with Copy to this
+    computer and Save picture; the panel also sends text or a pasted
+    picture. When the VM opens its clipboard (each session) it gets the
+    newest content of either side, so a reconnect keeps it. The panel and
+    the toolbar say what the browser allows: without the clipboard
+    permission, Ctrl+V in the console still pastes, the VM's own Paste
+    menu does not see this computer's clipboard.
+  - Remote desktop file transfer (`console/rdp/useRdpFiles.ts`, the model
+    in `fileTransfer.ts`): IronRDP's RdpFileTransferProvider over RDP's
+    clipboard channel (FileGroupDescriptorW), one per session when the
+    `fileTransfer` setting is on (`client.ts` `enableFiles`, before
+    connect). To the VM: a drop anywhere on the screen (the provider's
+    `handleDrop`: folders with what is in them, up to 1000 entries) or the
+    Files panel's pickers (files; a folder through `webkitdirectory`) is
+    checked first: files over 2 GB and names over 259 characters with their
+    folders are left out (IronRDP would skip them on the wire and shift the
+    other files' indexes). While the files wait for the paste (offered,
+    answered by the VM's format list response, then 60 s, IronRDP's window)
+    and while the VM pulls them, Hangar sends nothing else to the VM's
+    clipboard, since any other format list replaces the files: the clipboard
+    reducer's `files` hold (Ctrl+V gives the VM only the keys, IronRDP's
+    watch is not forwarded, the Clipboard panel's Send waits). No answer
+    within 10 s means the guest does not take files. Cancel (IronRDP patch
+    file-transfer-cancel, `cancelUpload`) withdraws them, answers the VM's further requests
+    with errors and empties the VM's clipboard. Sending waits while files
+    are saved from the VM (offering files releases the VM's locks on its
+    own). From the VM: the provider's `files-available` list, grouped into
+    its top-level files and folders (`copiedItems`), each saved on demand
+    and one at a time (its `cancelDownload` stops one): in Chromium
+    on https into the file (`showSaveFilePicker`) or folder
+    (`showDirectoryPicker`, under a name not taken there) the user picks,
+    written as it arrives (Hangar's `DownloadStorage` is the provider's
+    storage backend), elsewhere into IronRDP's own storage (the origin's
+    private file system, else memory) and then the browser's downloads;
+    that storage lives with the console, not the session. What the VM
+    copies next replaces what was not saved. IronRDP's error messages are
+    named in the panel (too large, not pasted in time, the VM stopped,
+    refused, something else copied, unreadable, timed out, storage, session
+    ended, cancelled). The Files panel (`FilesPanel.tsx`) lists generic
+    rows (`transferRows.ts`, direction, progress, buttons by id), so other
+    features that bring files from the VM list theirs in it too.
+  - Remote desktop sound (`console/rdp/useRdpSound.ts`, the `audio` option,
+    on by default): IronRDP's audio callback hands the console the guest's
+    uncompressed PCM (stereo 16-bit at 48, 44.1 or 22.05 kHz, about
+    1.4 Mbit/s while it plays) and its volume; Web Audio plays it
+    (`soundPlayer.ts`): one output per console, made and woken in the
+    Connect click (browsers start a page's sound only from a click), each
+    block on the audio clock right after the last one, the first 100 ms
+    ahead for the network's jitter, blocks beyond 0.5 s of waiting sound
+    dropped so the sound keeps up with the picture (`sound.ts`). The
+    guest's volume sets each side's level, Mute (toolbar) silences
+    everything at once; the sound still waiting stops when the session
+    ends. Off, the session asks the guest for no sound at all.
+  - Remote desktop fullscreen and mouse capture (`console/useFullscreen.ts`,
+    `console/FullscreenToolbar.tsx`, `console/rdp/useMouseCapture.tsx`):
+    Fullscreen puts the whole console unit on the display, without the
+    bezel, with Keyboard Lock (Chromium: Esc, the Windows key and system
+    shortcuts go to the guest; holding Esc leaves); the toolbar then sits
+    above the screen and slides in at the top edge (a 6 px strip), with a
+    keyboard focus inside it, or while its Clipboard, Files, Share folder or
+    Settings panel is open (the panels open inside the fullscreen element);
+    it shows for 2 s when fullscreen starts. Capture mouse is Pointer Lock
+    on IronRDP's canvas; a note at the top of the screen says "Right Ctrl +
+    Right Alt releases it" for a few seconds. Those keys, by physical key
+    code in either order, release the mouse and never reach the guest: the
+    first one is held back until its partner comes (then neither goes) or
+    anything else happens (another key, a click, the wheel, 300 ms: then the
+    guest gets it first), so AltGr, which Windows reports as Left Ctrl +
+    Right Alt, and Right Ctrl shortcuts type as usual
+    (`console/rdp/releaseKeys.ts`). A partner that comes after the 300 ms
+    still releases the mouse, but the first key has reached the guest by
+    then (pressed, and released with the release): on purpose, so a game
+    that uses Right Ctrl alone is never held up for long. The `captureFullscreen` option (default
+    on) makes Capture mouse go fullscreen too; releasing leaves the
+    fullscreen the capture entered, not one the user chose with the
+    Fullscreen button. In fullscreen, a capture the browser ended (the
+    window lost the focus) comes back with a click on the desktop, which the
+    guest does not get. The session ending releases the mouse too.
+    With the `relativeMouse` option (default on), a guest that announces
+    relative mouse input (Windows 11 24H2 and later) gets the captured
+    mouse's movement and buttons as RDP relative events while it hides its
+    pointer (`console/rdp/relativeMouse.ts`, Hangar's IronRDP patches
+    relative-mouse and server-input-flags); elsewhere the capture stays emulated and the capture's note
+    and the settings menu say relative mouse is not supported by this
+    guest.
+  - Remote desktop shared folder (`console/rdp/useSharedFolder.ts`,
+    `sharedFolder.ts`): with the Shared folder option on (off by default)
+    and the File System Access API (Chrome, Edge, on https), a session
+    announces the drive "Shared" through IronRDP's drive redirection
+    (device 100; "Shared on Hangar" in Windows: every session names its
+    client Hangar, `CLIENT_NAME` in `console/rdp/client.ts`, instead of
+    IronRDP's "ironrdp-web"); "Share folder" in the toolbar (a panel: Choose a folder…,
+    Share another folder…, Stop sharing) lets the user pick a folder with
+    `showDirectoryPicker` (read and write), shared until the session ends,
+    never kept. Until one is chosen the drive answers "not ready". IronRDP
+    hands every file request of the VM to the page and the page answers
+    with an NTSTATUS: create (the six dispositions), close, read, write,
+    stat, list (`\dir\pattern`, with `*`, `?` and the DOS wildcards,
+    ignoring case), volume (a fixed 1 TiB), set-basic (accepted, not
+    kept), set-size, set-delete (on the last close; not a folder with
+    entries) and rename (the browser's move(), or copy and remove where
+    move() is missing or refused: headless Chrome 124 refuses it). Every
+    path is confined to the folder before it is touched (`drivePath.ts`):
+    `..` is refused (access denied), and so are drive letters, UNC and
+    device paths, `/`, streams, wildcards and control characters in names
+    (name invalid); the folder itself is never deleted or renamed.
+    Requests run one after the other in their order, as IronRDP requires.
+    Writes go to the file's writable (Chromium's `.crswap` swap file,
+    hidden from the VM) and reach the file when the VM closes it, reads it,
+    renames or deletes it, or the folder stops being shared. Where the
+    browser has no API the button is absent and the setting disabled
+    ("Chrome and Edge only"). In fullscreen its panel opens inside the
+    fullscreen element, like Clipboard, Files and Settings.
+  - Remote desktop printer (`console/rdp/useRdpPrinter.ts`, the model in
+    `printJobs.ts`): with the Printer option on (the default) a session
+    announces one printer, "Hangar (browser)", with the "Microsoft Print
+    to PDF" driver (IronRDP's printer redirection, device 2: the shared
+    folder is 100), so Windows renders each job to a PDF. IronRDP streams
+    each job's bytes to the page (`printJobStreamCallbacks`: start, data,
+    complete, error); one spooler per session collects them and the job
+    becomes a row of the Files panel (ids `print-<n>`, before the file
+    transfer's rows), named `<VM> print <date> <time>.pdf`. IronRDP keeps
+    a job to 128 MiB (and a write to 16 MiB, and the print data waiting
+    for the page to 128 MiB) and calls the error callback for nothing
+    else, so an error is reported as "Larger than 128 MiB"; the spooler
+    also stops collecting past 128 MiB itself. A job whose bytes do not
+    start with `%PDF-` is offered to save as `.prn`, never opened. Open
+    shows a PDF in a new tab from a `blob:` URL of type `application/pdf`
+    (the browser's PDF viewer; the tab's opener is cleared), kept until the
+    row is removed; Save writes to the file the user picks (Chromium on
+    https) or the browser's downloads. Jobs still printing when the session
+    ends are marked as lost. The Files button shows with the printer on
+    even with File transfer off; its dot covers both. A notice over the
+    screen (`PrintNotice.tsx`) tells of each job until the user opens, saves
+    or closes it, or opens the Files panel: the newest that arrived, else the
+    one on its way, and how many more wait in Files. It lies at the bottom
+    right, above the guest's taskbar, clear of the file transfer's line and
+    fullscreen's toolbar at the top; it does not resize the screen, and a
+    press of the mouse on it leaves the keyboard with the VM.
   - Clipboard sharing (Configure → Clipboard sharing, or the wizard's last
     step): a KubeVirt hook sidecar (feature gate `Sidecar`, KubeVirt's
     sidecar-shim image, a script in the ConfigMap `hangar-clipboard-hook`
@@ -656,6 +919,9 @@ health and usable space after replication.
 ```
 plugin/
   scripts/gen-icons.mjs      bundles the mdi icons the sources use (prebuild)
+  scripts/gen-ironrdp.mjs    names the IronRDP build (pin + hash of its inputs), into
+                             src/console/ironrdp.generated.ts (prebuild)
+  vendor/ironrdp/            the built IronRDP web client (third_party/ironrdp/build.sh; git-ignored)
   src/index.tsx              registrations: sidebar entry, the route
   src/shell/                 HangarApp (layout), TopBar, Inventory, TasksDock, nav, settings
   src/views/                 dashboard, vms, vm (page, faceplate, tabs, dialogs, options,
@@ -663,7 +929,10 @@ plugin/
                              templates), library (images), networks, tasks, settings (features,
                              delete protection)
   src/wizard/                New VM wizard and its catalog (OS, size profiles, images)
-  src/console/               VNC and serial consoles, screenshots, console windows
+  src/console/               console kinds (kinds.ts: VNC, serial, RDP), screenshots, console windows;
+                             rdp/: the remote desktop (sign-in, IronRDP's element, end reasons, clipboard,
+                             sound, settings, Diagnostics, mouse capture, relative mouse and release keys,
+                             shared folder, printer)
   src/api/                   resources, client, data provider, actions, metrics, guest
                              agent, permissions
   src/model/                 pure logic with unit tests: vm, vmspec, edit, vmoptions
@@ -674,15 +943,22 @@ plugin/
                              inventory, capacity, alarms, ...
   src/ui/                    tokens, LED, kit (panels, meters, …), DataTable, dialogs
 distribution/node-agent/     the host agent: DaemonSet, agent.sh (bind, inventory), render.awk (JSON)
-distribution/guest-bridge/   the guest bridge's DaemonSet, Service, APIService and RBAC
-bridge/                      the guest bridge (Go): an aggregated API server for the guest agent
+distribution/guest-bridge/   the guest bridge's DaemonSet, Service, APIService and RBAC;
+                             flowcontrol.yaml: the remote desktop's API priority level
+bridge/                      the guest bridge (Go): an aggregated API server for the guest agent,
+                             and the RDP gateway (internal/rdp); cmd/fake-rdp and internal/fakerdp:
+                             a fake RDP server for tests and CI's kind e2e
+third_party/ironrdp/         IronRDP's pin (upstream.env), Hangar's patch queue (patches/) and
+                             build.sh, which builds the web client into plugin/vendor/ironrdp,
+                             with its third-party notices (notices.mjs)
 distribution/protection-policy.yaml   the delete protection ValidatingAdmissionPolicy
 ```
 
 ```bash
+third_party/ironrdp/build.sh      # IronRDP for the RDP console (README.md, Build)
 cd plugin
 npm ci
-npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
+npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, ironrdp/
 ```
 
 ## 6. Decisions
@@ -723,6 +999,198 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   next start. A launcher pod's VM is its owner (the VMI), for the same
   reason.
 
+- The remote desktop is IronRDP's web client in the browser, tunnelled by
+  the guest bridge (`bridge/internal/rdp`), not a gateway of its own: the
+  user's RBAC on `virtualmachineinstances/rdp` decides, as for KubeVirt's
+  `vnc`, and nothing needs a network path to the VM. The bridge speaks
+  RDCleanPath: it does the X.224 exchange and the TLS handshake with the
+  guest (TLS 1.2 exactly: Windows 11 25H2 ends TLS 1.3 sessions from Go
+  before CredSSP, and 1.0 and 1.1 are not offered), hands the guest's certificate chain to the browser and
+  relays plaintext RDP; CredSSP runs between browser and guest, so the
+  bridge never sees credentials. It dials only the VM's own address (the
+  pod IP with masquerade binding, else the guest agent's first address)
+  and port, whatever the client asks, and opens the tunnel only after a
+  valid X.224 Connection Confirm: it is not a TCP proxy into the cluster.
+  The port and whether to connect at all are the VM's settings (its
+  VirtualMachine's annotations, read for each session and probe): with RDP
+  off, by the VM's choice or because the guest is not Windows, the bridge
+  never connects. The OS detection is the plugin's, without the library
+  image's hint, which the bridge cannot read. `rdpprobe` checks with one
+  X.224 exchange (no TLS, no sign-in) and keeps the answer 30 s per VM
+  instance, address and port. Any bridge pod serves both (no forwarding
+  to the VM's host); `rdpprobe` answers for a VM that does not run too. The guest's
+  certificate is accepted without a prompt (the browser to bridge leg is
+  Kubernetes', the rest stays in the cluster network); its SHA-256 is
+  logged per session, the content never.
+- One RDP connection at a time and no automatic reconnect (the session
+  reducer's `manualConnect`): in the prototype, Windows 11's remote display
+  driver crashed after two overlapping connections and after quick
+  resizes. The password is typed for each connection: Reconnect goes back
+  to the sign-in rather than keeping it in the page. Connect counts again
+  only 3 s after a connection ended (`coolDownMs`; the end time is kept
+  per VM in the browser, so a reload or another tab waits too), and a
+  connection whose websocket brings nothing for 20 s before the session
+  opens is closed (`stallMs`): in the prototype a reconnect 5 s after a
+  reload hung after CredSSP while Windows was still closing the old
+  session, which showed as a black screen. The console watches IronRDP's
+  own websocket (IronRDP opens it from the URL the console gives,
+  `console/rdp/socket.ts`) for that progress, to close it, and to read how
+  the guest bridge closed it; Windows' end reasons arrive as IronRDP's
+  text of the ErrorInfo code, which `console/rdp/endReason.ts` matches.
+- A guest bridge pod serves at most 64 RDP sessions (`rdp.Handler`
+  `MaxSessions`): the sessions cost the pod memory (128 MiB limit) and one
+  kube-apiserver seat each. Above it the bridge still upgrades and answers
+  the client's RDCleanPath request with an error (general, HTTP 429): a
+  browser never sees why a websocket handshake failed. Each session that
+  opens leaves two Events on the VMI, `RDPSessionStarted` and
+  `RDPSessionEnded` (the user, the duration, why it ended, the bytes each
+  way), through the recorder guestfiles uses; refused connections leave
+  none, and only the bridge's log says why.
+- The remote desktop's clipboard is Hangar's, not IronRDP's component's:
+  that one decides once per element from the browser (no clipboard at all
+  on plain http, text only in Firefox and Safari), while a paste event
+  carries text, HTML and pictures in every browser without a permission.
+  The hook point is the element's own `module` input (a backend module),
+  not a patch to IronRDP.
+- The remote desktop's options are one list, `RDP_OPTIONS` in
+  `model/rdpOptions.ts`: each option's built-in default, when a change
+  applies (at once, or at the next connection because it is agreed when
+  the session opens), its label and help, and whether the console offers
+  it. The settings menu and Configure draw from it; the options agreed at
+  connection time reach IronRDP in one place, `sessionConfig`
+  (`console/rdp/client.ts`). The annotation accepts every option of the
+  spec, also those the console does not offer yet.
+- The shared folder's drive is announced when the session opens, before
+  a folder is chosen, and answers "not ready" until then: IronRDP's web
+  client announces drives only at connection (its RDPDR channel can add
+  drives later, but the web session does not expose it), so choosing,
+  changing or stopping the folder during a session needs no IronRDP
+  patch. The page confines paths itself (IronRDP passes what the VM
+  sends), refusing every `..` rather than resolving it, since Windows
+  sends canonical paths.
+- The printer needs no IronRDP patch either: the pinned web client has
+  printer redirection with its jobs streamed to JavaScript. Its error
+  callback gives no reason; in the pinned sources every cause is a size
+  limit, so the console names it "larger than 128 MiB" rather than
+  carrying a patch for the reason. Print jobs live in the console's
+  memory (a Blob per job), not in the origin's storage: a job is at most
+  128 MiB and goes away with its row or the console.
+- Diagnostics reads the negotiated graphics from the session: IronRDP
+  does not report them, so Hangar's IronRDP patch graphics-codecs
+  records the capability set the VM confirms for the graphics pipeline
+  (MS-RDPEGFX) and counts the updates by codec (H.264 4:2:0 and 4:4:4,
+  ClearCodec, Planar, RemoteFX, RemoteFX Progressive, Alpha), and the
+  `graphics_codecs` session extension hands them to the page
+  (`RemoteDesktop.graphicsCodecs`). H.264 4:4:4 updates, which the
+  browser's decoder cannot draw, are named with the guest policy behind
+  them. The H.264 decoder's profile and size, the video's rate and
+  IronRDP's log lines still come from outside IronRDP: the browser's
+  WebCodecs `VideoDecoder` and console, both through one shared,
+  pass-through patch of the page's global while the panel is shown
+  (`console/rdp/taps.ts`).
+  IronRDP's log level is set once per page by its first load, so the page
+  loads it at INFO (not WARN) while Diagnostics is on; DEBUG would log
+  every screen update.
+- The remote desktop's sound is Hangar's Web Audio player on IronRDP's
+  audio callback, which delivers uncompressed PCM only: no codec in the
+  browser, the bandwidth of CD audio while sound plays. The guest sends
+  its volume only to a client that says it applies it (MS-RDPEA 2.2.4.1),
+  which IronRDP's web client did not: Hangar's IronRDP patch audio-volume says so.
+  RDP's volume level is logarithmic (equal steps sound equally louder),
+  so the console takes the level as the loudness heard: each halving is
+  10 dB lower (gain = level^1.66). Mute is the console's, not an option:
+  it applies at once and lasts while the console is open.
+- A captured mouse without relative input (`console/rdp/pointer.ts`):
+  the browser freezes the pointer's position under Pointer Lock, so the
+  console keeps the VM's pointer position itself, moves it by the mouse's
+  movement scaled to the desktop (as fast as the pointer moved over the
+  picture, kept on it) and sends absolute positions through IronRDP's own
+  mousemove handler (a synthetic event on its canvas, so its input state
+  stays whole); IronRDP never sees the frozen positions. When the VM moves
+  its pointer itself (a game centring it under its camera), Hangar's
+  IronRDP patch pointer-position reports the position (`pointerPosition`, IronRDP
+  dropped it: "not applicable for web") and the next move goes on from
+  there. The browser hides its pointer, so the console draws the VM's
+  pointer image (the CSS cursor IronRDP sets on its canvas) at that
+  position; an image whose most opaque pixel has alpha below 16 counts as
+  hidden (GLFW 3.4 hides the cursor over RDP with a one-pixel alpha 1
+  image). Pointer Lock asks for no raw movement here, so the movement
+  keeps the system's pointer acceleration and feels like the pointer.
+- Relative mouse (`console/rdp/relativeMouse.ts`, in
+  `console/rdp/useMouseCapture.tsx`): with the `relativeMouse` option on,
+  the session announces relative mouse input (RDP 10.12, IronRDP patch
+  relative-mouse) and the console reads the guest's input flags (patch
+  server-input-flags,
+  `serverInputFlags`) when the session opens and at each capture (a
+  reactivation, such as a new desktop size, brings new flags). Relative
+  events go out only when the flags include `INPUT_FLAG_MOUSE_RELATIVE`:
+  Windows 10 22H2 does not announce it and ends the session on one, so
+  there the capture stays emulated, the capture's note adds "Relative
+  mouse is not supported by this guest" and the settings menu shows the
+  option disabled with the reason. The patch also drops a relative event
+  the flags of the moment leave out, so no console bug can end such a
+  session. With the option off, nothing is announced or said.
+- Relative events only while the VM hides its pointer (the empty CSS
+  cursor, or an image under the hidden-pointer rule above); absolute
+  positions while it shows it, also on a guest that takes relative mouse.
+  The stories that need relative movement (a 3D application's or a game's
+  camera, user stories 26–27) are the moments the application hides the
+  pointer (games, GLFW's disabled cursor), and with the pointer hidden
+  nothing drawn depends on where it is. With the pointer shown (a
+  desktop, a game's menu: story 26's "every movement goes to the guest"
+  with a visible pointer), Windows treats relative input like a physical
+  mouse's, with its own pointer speed and acceleration, and does not tell
+  the client where the pointer went (a pointer position update reports an
+  application moving it, not the user's input): the console could no
+  longer draw the VM's pointer where it is, and clicks would land
+  elsewhere than shown. Absolute positions keep it exact. A 3D
+  application that keeps its pointer shown while turning the camera
+  centres it after each move, which the emulated capture follows (patch
+  pointer-position), as on Windows 10 (story 28). While relative, the buttons go as
+  relative events too (an absolute button event carries IronRDP's last
+  absolute position, and the pointer would jump there); a button's
+  release goes the way its press went (IronRDP releases only the buttons
+  it pressed, the VM would keep the others down), and the buttons still
+  down when the capture ends are released. The wheel stays with IronRDP:
+  the server ignores a wheel event's position ([MS-RDPBCGR]
+  2.2.8.1.2.2.3). Relative events carry whole units: the fractions wait
+  for the next move. The emulated position keeps following the movement,
+  so the pointer reappears about where the camera left it (or where the
+  application puts it). Pointer Lock asks for raw movement
+  (`unadjustedMovement`) in a session with relative mouse, since games
+  apply their own sensitivity; the pointer shown while captured then
+  moves without the system's acceleration. The choice is made when the
+  capture starts: changing it during a capture is not something every
+  browser supports.
+- IronRDP opens its websocket itself and cannot take Headlamp's. Headlamp
+  does not export how it builds stream URLs and protocols (base path,
+  desktop backend port, the token protocol of browser-kept kubeconfigs),
+  so the console lets `ApiProxy.stream()` build them with a WebSocket that
+  only records them (`console/rdp/socket.ts`).
+- Remote desktop sessions have a priority level of their own in
+  kube-apiserver's API Priority and Fairness
+  (`distribution/guest-bridge/flowcontrol.yaml`: the FlowSchema and the
+  PriorityLevelConfiguration `hangar-remote-desktop`, for every
+  authenticated user's `get` of `virtualmachineinstances/rdp`).
+  kube-apiserver counts the websocket as an ordinary request (an
+  aggregated API cannot make it long-running), so each session holds a
+  seat for its whole life; in `global-default` (about 49 seats by default)
+  sessions would compete with Headlamp's own calls. Sizing, from the
+  bridge's cap of 64 sessions per pod: kube-apiserver shares its seats
+  (600 by default: `--max-requests-inflight` 400 plus
+  `--max-mutating-requests-inflight` 200) in proportion to the levels'
+  `nominalConcurrencyShares` (245 for the default levels), and 30 shares
+  give ceil(600 × 30 / 275) = 66 seats on each kube-apiserver: one bridge
+  pod's sessions and two to spare. The level never borrows (sessions
+  compete only with each other) and lends 90 % of its seats while they are
+  unused (seats in use are never taken back; lent ones return at the next
+  adjustment, every 10 s), so the other levels lose nothing while nobody
+  has a remote desktop open. A session that finds no seat waits up to
+  15 s, then gets 429. More sessions per kube-apiserver need more shares.
+  The two objects are optional: without them sessions sit in
+  `global-default`, as KubeVirt's VNC does (`bridge/internal/app`
+  bundle and envtest tests check the match and the size).
+
 ## 7. Known limits
 
 - CPU models across makers: a VM with a named model both makers offer
@@ -740,6 +1208,44 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   follows the display (GNOME, KDE on Wayland; Windows with the VirtIO GPU
   driver, viogpudo) and changes the desktop for every console of the VM.
 - "Type text" types for a US keyboard layout in the guest.
+- Remote desktop clipboard: this computer's clipboard reaches the VM with
+  Ctrl+V in the console; the VM's own Paste menu sees it only in Chromium
+  on https with the clipboard permission. On a Mac, Cmd+V in the console
+  is not a paste: paste into the Clipboard panel's field. Firefox writes
+  what the VM copies right after a key press in the console, Safari only
+  from the Clipboard panel; on plain http text only, pictures with Save
+  picture. Files are not part of it. Linux guests with xrdp: text both
+  ways; xrdp takes pictures from the client only as CF_DIB, which
+  IronRDP does not offer.
+- Remote desktop: the desktop keeps the size it had when the session
+  opened (scaled to the window). Windows desktop editions allow one
+  interactive session: an RDP sign-in locks the VM's own screen. Sign-in
+  uses NTLM inside CredSSP (no Kerberos). Standard RDP security without
+  TLS, preconnection blobs and Hyper-V-style VMConnect are not supported.
+  Each open session holds one request seat of kube-apiserver's priority
+  and fairness for its whole life, in the level `hangar-remote-desktop`:
+  66 seats on each kube-apiserver at its default settings, past which a
+  new session waits 15 s and is refused. The guest bridge speaks TLS 1.2
+  only with the guest: an RDP server that knows only TLS 1.0 or 1.1 (a
+  very old xrdp, Windows Server 2008 R2 without its updates) is refused
+  (the TLS handshake fails). On Headlamp desktop (Electron) loading
+  IronRDP is untested: where it does not load, the remote desktop says it
+  is unavailable here, with the load error and without its settings or
+  Diagnostics menu. Diagnostics turned on during a session does not know the H.264
+  decoder's profile opened before (the codecs it does know); IronRDP's
+  own lines start from the next page load.
+- Remote desktop shared folder: Chrome and Edge on https only. Explorer
+  in the VM does not see changes made on this computer until F5 (IronRDP
+  never completes change notifications). A file the VM writes reaches the
+  folder when the program closes it (a page closed meanwhile loses those
+  writes). The browser tells no times for folders, keeps no times or
+  attributes the VM sets, and tells nothing of the disk: the drive shows
+  a fixed 1 TiB. Names are matched as the computer's file system does
+  (case-sensitive on Linux). One folder at a time, for the session.
+- Remote desktop printer: Windows guests with the Microsoft Print to PDF
+  driver; up to 128 MiB per job. Windows gives no document name, so jobs
+  are named after the VM and the time. A job cannot be cancelled from the
+  console (cancel it in the VM's print queue).
 - Clipboard sharing needs spice-vdagent in the guest and an unlocked
   desktop session (a locked screen or the login screen has no agent), the
   KubeVirt `Sidecar` feature gate (cluster-wide: anyone who may edit VMs can

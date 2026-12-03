@@ -6,6 +6,7 @@
 
 import type { PowerState } from '../model/vm';
 import type { LedTone } from '../ui/tokens';
+import { ConsoleKindRef, resolveKind } from './kinds';
 import type { SessionState } from './session';
 
 /** What the console knows about its VM. */
@@ -49,8 +50,6 @@ export interface ScreenView {
   interactive: boolean;
 }
 
-export type ConsoleKindName = 'vnc' | 'serial';
-
 function view(
   tone: LedTone,
   label: string,
@@ -60,7 +59,7 @@ function view(
   return { status: { tone, label }, message, interactive };
 }
 
-export function screenView(vm: VmStatus, s: SessionState, kind: ConsoleKindName): ScreenView {
+export function screenView(vm: VmStatus, s: SessionState, kind: ConsoleKindRef): ScreenView {
   if (vm.error) {
     return view('fault', 'Unavailable', {
       tone: 'fault',
@@ -138,6 +137,32 @@ export function screenView(vm: VmStatus, s: SessionState, kind: ConsoleKindName)
     }
   }
 
+  const k = resolveKind(kind);
+  // Connections the user starts (RDP): the sign-in, or why the last one ended.
+  if (k.session.manualConnect) {
+    if (s.phase === 'ready') return view('off', 'Not connected', null);
+    if (s.phase === 'stopped' && s.reason === 'closed') {
+      return view('off', 'Disconnected', {
+        tone: 'off',
+        title: 'Session ended',
+        detail: s.message || k.closedDetail,
+        action: 'reconnect',
+      });
+    }
+    if (s.phase === 'stopped') {
+      const stalled =
+        s.reason === 'stalled'
+          ? `The remote desktop stopped answering for ${Math.round((k.session.stallMs ?? 0) / 1000)} seconds, so the connection was closed. The VM may still be closing an earlier session: wait a moment, then reconnect.`
+          : undefined;
+      return view('fault', 'Not connected', {
+        tone: 'fault',
+        title: 'Could not connect',
+        detail: stalled || s.message || 'The connection failed.',
+        action: 'reconnect',
+      });
+    }
+  }
+
   // A quiet attempt while the console is held elsewhere still reads "in use".
   const phase = s.quiet && s.phase === 'connecting' ? 'stopped' : s.phase;
   switch (phase) {
@@ -163,10 +188,7 @@ export function screenView(vm: VmStatus, s: SessionState, kind: ConsoleKindName)
           return view('off', 'Disconnected', {
             tone: 'off',
             title: 'Disconnected',
-            detail:
-              kind === 'serial'
-                ? 'The session ended. The serial console may be open in another tab, window or terminal.'
-                : 'The session ended.',
+            detail: k.closedDetail,
             action: 'reconnect',
           });
         default:

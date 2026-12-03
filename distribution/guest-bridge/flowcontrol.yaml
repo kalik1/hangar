@@ -1,0 +1,72 @@
+# Remote desktop sessions in kube-apiserver's API Priority and Fairness.
+#
+# kube-apiserver proxies each remote desktop (the rdp subresource, a
+# websocket) to the guest bridge and counts it as an ordinary request, not
+# a long-running one (an aggregated API cannot change that, as for
+# KubeVirt's vnc): the session holds one seat of its priority level for its
+# whole life, hours maybe. In the default levels, users' sessions would sit
+# in global-default (about 49 seats with the default settings) beside
+# Headlamp's own calls.
+#
+# These two objects give the sessions a level of their own. Sizing, from
+# the guest bridge's cap of 64 sessions per pod: kube-apiserver has 600
+# seats by default (--max-requests-inflight 400 plus
+# --max-mutating-requests-inflight 200), shared in proportion to the
+# levels' nominalConcurrencyShares (245 for the default levels). 30 shares
+# give ceil(600 x 30 / 275) = 66 seats on each kube-apiserver: one bridge
+# pod's 64 sessions, and two to spare. The level never borrows, so the
+# sessions compete only with each other, and lends 90 % of its seats while
+# they are unused (it keeps 7, and seats in use are never taken back): the
+# other levels lose nothing while nobody has a remote desktop open. A
+# session that finds no free seat waits up to 15 s (a quarter of the
+# request timeout), then is refused with 429; lent seats come back at the
+# next adjustment, every 10 s. Users in system:masters stay in the exempt
+# level, as for every request.
+#
+# Optional: without these objects remote desktops work, in global-default.
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: PriorityLevelConfiguration
+metadata:
+  name: hangar-remote-desktop
+  labels:
+    app.kubernetes.io/name: hangar-guest-bridge
+    app.kubernetes.io/part-of: hangar
+spec:
+  type: Limited
+  limited:
+    nominalConcurrencyShares: 30
+    lendablePercent: 90
+    borrowingLimitPercent: 0
+    limitResponse:
+      type: Queue
+      queuing:
+        queues: 8
+        handSize: 2
+        queueLengthLimit: 8
+---
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: hangar-remote-desktop
+  labels:
+    app.kubernetes.io/name: hangar-guest-bridge
+    app.kubernetes.io/part-of: hangar
+spec:
+  priorityLevelConfiguration:
+    name: hangar-remote-desktop
+  # Ahead of kube-system-service-accounts (900), service-accounts (9000)
+  # and global-default (9900); behind the schemas of the control plane's
+  # own components.
+  matchingPrecedence: 850
+  distinguisherMethod:
+    type: ByUser
+  rules:
+    - subjects:
+        - kind: Group
+          group:
+            name: system:authenticated
+      resourceRules:
+        - verbs: [get]
+          apiGroups: [subresources.hangar.magesgate.com]
+          resources: [virtualmachineinstances/rdp]
+          namespaces: ['*']
