@@ -25,7 +25,8 @@ type Forwarder interface {
 // Dispatcher serves the subresource calls, once the server's filters have
 // authenticated and authorized them: it finds the VMI's node, and serves
 // the call there or forwards it to the bridge pod of that node. A
-// subresource marked AnyNode is served where the call arrives.
+// subresource marked AnyNode is served where the call arrives; one marked
+// ServesStopped is served there for a VMI that does not run, too.
 type Dispatcher struct {
 	// NodeName is this bridge pod's node.
 	NodeName string
@@ -91,7 +92,12 @@ func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	target, err := d.Locator.Locate(ctx, info.Namespace, info.Name)
-	if err != nil {
+	switch {
+	case err != nil && sub.ServesStopped && (apierrors.IsNotFound(err) || apierrors.IsConflict(err)):
+		// No VMI, or one that does not run: the handler answers for the
+		// VM.
+		target = guest.Target{Namespace: info.Namespace, Name: info.Name}
+	case err != nil:
 		guest.WriteError(w, err)
 		return
 	}

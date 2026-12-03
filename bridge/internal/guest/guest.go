@@ -6,8 +6,9 @@
 // its own. A Handler is called only on the bridge of the VMI's node (any
 // bridge for a subresource marked AnyNode, which reaches the guest over the
 // cluster network), with the VMI resolved into a Target, and only with a
-// verb its subresource accepts (see v1alpha1.Subresources). It builds every
-// guest command itself from typed parameters.
+// verb its subresource accepts (see v1alpha1.Subresources). A subresource
+// marked ServesStopped gets calls for VMIs that do not run, too. A Handler
+// builds every guest command itself from typed parameters.
 package guest
 
 import (
@@ -34,7 +35,8 @@ type Target struct {
 	// Phase is the VMI's status.phase, such as "Running".
 	Phase string
 	// Node is the node the VMI runs on. A Handler runs on it, unless its
-	// subresource is AnyNode.
+	// subresource is AnyNode. Empty when the VMI does not run (see
+	// Running).
 	Node string
 	// Pods are the UIDs of the VMI's virt-launcher pods on Node, from
 	// status.activePods, sorted. There is one, except around a migration.
@@ -44,6 +46,10 @@ type Target struct {
 	// guest agent reports. Empty when the VMI reports none.
 	Address string
 }
+
+// Running reports whether the VMI runs on a node. A Handler gets a Target
+// that does not run only for a subresource marked ServesStopped.
+func (t Target) Running() bool { return t.Node != "" }
 
 // String returns "namespace/name".
 func (t Target) String() string { return t.Namespace + "/" + t.Name }

@@ -578,6 +578,7 @@ func checkResources(t *testing.T, what string, got []metav1.APIResource) {
 		"virtualmachineinstances/guestinfo:GuestInfo:true:[get]",
 		"virtualmachineinstances/guestfiles:GuestFiles:true:[get create update delete]",
 		"virtualmachineinstances/rdp:RDPSession:true:[get]",
+		"virtualmachineinstances/rdpprobe:RDPProbe:true:[get]",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("%s discovery %v, want %v", what, names, want)

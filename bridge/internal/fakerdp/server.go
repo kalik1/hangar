@@ -53,6 +53,10 @@ type Config struct {
 	// FailureCode is RDP_NEG_FAILURE's code with Refuse; zero is 5,
 	// HYBRID_REQUIRED_BY_SERVER.
 	FailureCode uint32
+	// Select is the protocol the Connection Confirm selects with RDP, such
+	// as rdp.ProtocolSSL (xrdp with TLS, without NLA); zero is the best
+	// the client asks for.
+	Select uint32
 	// Session runs the session over the TLS connection with RDP; nil
 	// echoes every byte back until the client closes.
 	Session func(net.Conn)
@@ -202,7 +206,11 @@ func (s *Server) handle(c net.Conn, i int) {
 	case StandardSecurity:
 		confirm = connectionConfirm(2, rdp.ProtocolRDP)
 	default:
-		confirm = connectionConfirm(2, choose(requested))
+		selected := s.cfg.Select
+		if selected == 0 {
+			selected = choose(requested)
+		}
+		confirm = connectionConfirm(2, selected)
 	}
 	s.record(i, func(k *Conn) { k.Confirm = confirm })
 	if _, err := c.Write(confirm); err != nil || s.cfg.Behaviour != RDP {
