@@ -56,11 +56,11 @@ export interface VmPerms {
   power: boolean;
   edit: boolean;
   remove: boolean;
-  console: boolean;
   migrate: boolean;
 }
 
-export const ALL_PERMS: VmPerms = { power: true, edit: true, remove: true, console: true, migrate: true };
+/** Consoles are per kind: console/access.ts. */
+export const ALL_PERMS: VmPerms = { power: true, edit: true, remove: true, migrate: true };
 
 /** What the user may do with VMs of a folder. */
 export function useVmPerms(namespace?: string): VmPerms {
@@ -68,9 +68,8 @@ export function useVmPerms(namespace?: string): VmPerms {
   const power = useCan(sub('start'));
   const edit = useCan({ verb: 'update', group: 'kubevirt.io', resource: 'virtualmachines', namespace });
   const remove = useCan({ verb: 'delete', group: 'kubevirt.io', resource: 'virtualmachines', namespace });
-  const consoleOk = useCan({ verb: 'get', group: 'subresources.kubevirt.io', resource: 'virtualmachineinstances', subresource: 'vnc', namespace });
   const migrate = useCan({ verb: 'create', group: 'kubevirt.io', resource: 'virtualmachineinstancemigrations', namespace });
-  return React.useMemo(() => ({ power, edit, remove, console: consoleOk, migrate }), [power, edit, remove, consoleOk, migrate]);
+  return React.useMemo(() => ({ power, edit, remove, migrate }), [power, edit, remove, migrate]);
 }
 
 export const NOT_ALLOWED = 'Your role does not allow this';

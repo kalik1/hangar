@@ -11,8 +11,8 @@ import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import Box from '@mui/material/Box';
 import React from 'react';
 import { useTokens } from '../ui/useTokens';
+import { resolveCluster } from './cluster';
 import { screenshotPath } from './paths';
-import { resolveCluster } from './useConsoleSession';
 
 export interface ConsoleThumbnailProps {
   namespace: string;

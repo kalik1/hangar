@@ -15,6 +15,7 @@ import { HangarTokens, LED } from '../ui/tokens';
 import { useTokens } from '../ui/useTokens';
 import { ConsoleChannel } from './channel';
 import { writeHostClipboard } from './ClipboardTray';
+import type { ConsoleProps } from './kinds';
 import {
   Bezel,
   CHASSIS_FOCUS,
@@ -32,20 +33,7 @@ import { serialPath } from './paths';
 import { resolveCluster, useConsoleSession } from './useConsoleSession';
 import { ACTION_LABEL, ScreenMessage } from './view';
 
-export interface SerialConsoleProps {
-  namespace: string;
-  name: string;
-  /** Defaults to the cluster of the current route. */
-  cluster?: string;
-  /** Give the keyboard to the terminal as soon as it connects. */
-  autoFocus?: boolean;
-  /** Shown as "Power on" when the VM is off. */
-  onRequestPowerOn?: () => void;
-  /** Shown as "Resume" when the VM is paused. */
-  onRequestResume?: () => void;
-  /** The smallest height of the whole unit (toolbar + screen); 260 px by default. */
-  minHeight?: number;
-}
+export type SerialConsoleProps = ConsoleProps;
 
 const CONNECT_TIMEOUT_MS = 20000;
 
