@@ -5,7 +5,7 @@
  */
 
 import { kreq } from '../../api/client';
-import { bridgeDiscovery } from '../../api/guest';
+import { bridgeDiscovery, bridgeServes } from '../../api/guest';
 import { BRIDGE_GROUP, BRIDGE_VERSION } from '../../model/guestinfo';
 import { probeFailure, RdpCheck, RdpProbe } from './availability';
 
@@ -17,6 +17,9 @@ const detail = (e: any) => {
   const m = String(e?.message ?? e);
   return m.includes(' - ') ? m.split(' - ').slice(1).join(' - ') : m;
 };
+
+/** Whether the cluster serves the remote desktop: its guest bridge has rdp and rdpprobe (discovery). */
+export const rdpServed = () => bridgeServes(['rdp', 'rdpprobe']);
 
 export async function readRdpProbe(namespace: string, name: string): Promise<RdpCheck> {
   const discovery = await bridgeDiscovery();

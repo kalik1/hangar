@@ -167,7 +167,14 @@ history keeps growing, the tasks keep being followed.
     (`useShownAvailability`). The switch lights the RDP button when the VM
     answers, with the address and port; a viewer, who may not connect,
     reads it in the disabled button's tooltip. The Actions menu offers
-    "Open remote desktop" only for VMs with RDP on.
+    "Open remote desktop" only for VMs with RDP on. In a cluster whose
+    guest bridge does not serve `rdp` and `rdpprobe` (none installed, or
+    an older one; the group's discovery, cached per cluster) the remote
+    desktop disappears: a kind's `served` answers false and
+    `useServedKinds` leaves it out of the switch, the Actions menu and the
+    console routes (its path and window route show the graphical
+    console). While discovery has not answered, or when the bridge does not
+    answer, the kind stays, with the reason on its screen.
   - Configure → Remote desktop (RDP): Automatic (on for Windows guests by
     Hangar's guest OS detection, off for others), On or Off, and the port
     (empty: 3389), as the VM's annotations `hangar.magesgate.com/rdp` and

@@ -14,7 +14,7 @@ import { Link as RouterLink, useHistory } from 'react-router-dom';
 import * as A from '../../api/actions';
 import { useHangar } from '../../api/data';
 import { useVmPerms } from '../../api/permissions';
-import { useConsoleAccess } from '../../console';
+import { useConsoleAccess, useServedKinds } from '../../console';
 import { Obj } from '../../model/types';
 import { formatAge, formatBytes } from '../../model/units';
 import {
@@ -143,6 +143,7 @@ export function Faceplate({ vm, p }: { vm: Obj; p: PowerState }) {
   const os = vmOs(vm, d);
   const perms = useVmPerms(vm.metadata.namespace);
   const consoles = useConsoleAccess(vm.metadata.namespace);
+  const kinds = useServedKinds();
   const raw = powerActions(p, runStrategy(vm));
   const can = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, v && perms.power])) as typeof raw;
   const tpl = isTemplate(vm);
@@ -283,7 +284,7 @@ export function Faceplate({ vm, p }: { vm: Obj; p: PowerState }) {
         anchor={menuEl ? { el: menuEl } : null}
         onClose={() => setMenuEl(null)}
         title={`Actions for ${vm.metadata.name}`}
-        actions={vmActions(vm, d, h => history.push(h), { openConsole, snapshot: takeSnapshot, perms, consoles })}
+        actions={vmActions(vm, d, h => history.push(h), { openConsole, snapshot: takeSnapshot, perms, consoles, kinds })}
       />
     </Box>
   );

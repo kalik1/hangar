@@ -322,7 +322,8 @@ session, with **Copy report** for a problem report. While it is on, the
 remote desktop client also logs its own steps there, from the next page
 load.
 
-It needs the guest bridge (above), the role `hangar-vm-operator` (or
+It needs the guest bridge (above; without it Hangar offers no remote
+desktop at all), the role `hangar-vm-operator` (or
 `hangar-vm-admin`), and in a Windows guest (Pro, Enterprise, Education or
 Server; Home has no RDP server):
 

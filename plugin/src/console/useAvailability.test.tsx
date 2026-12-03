@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Obj } from '../model/types';
 import { CHECK_EVERY_MS, ConsoleKind, KindAvailability } from './kinds';
-import { useConsoleAvailability, useShownAvailability } from './useAvailability';
+import { useConsoleAvailability, useServedKinds, useShownAvailability } from './useAvailability';
 
 const vm = (port = '3389'): Obj => ({ metadata: { name: 'vm-1', namespace: 'vms', uid: 'u1', annotations: { port } } });
 
@@ -100,5 +100,26 @@ describe('a console that has been shown', () => {
     });
     rerender({ k: 'rdp/u1/i2', a: refused });
     expect(result.current).toBe(refused);
+  });
+});
+
+describe('the kinds the cluster serves', () => {
+  const kind = (id: string, served?: () => Promise<boolean | null>): ConsoleKind => ({ ...testKind(async () => ''), id, served });
+
+  it('leaves out a kind the cluster does not serve (the remote desktop without the guest bridge)', async () => {
+    const always = kind('vnc');
+    const rdp = kind('rdp', async () => false);
+    const { result } = renderHook(() => useServedKinds([always, rdp]));
+    // Kept until the cluster answers: a cluster with the bridge never loses it for a moment.
+    expect(result.current.map(k => k.id)).toEqual(['vnc', 'rdp']);
+    await act(async () => undefined);
+    expect(result.current.map(k => k.id)).toEqual(['vnc']);
+  });
+
+  it('keeps a kind the cluster serves, and one it cannot tell about (the bridge does not answer, the call fails)', async () => {
+    const kinds = [kind('a', async () => true), kind('b', async () => null), kind('c', () => Promise.reject(new Error('boom')))];
+    const { result } = renderHook(() => useServedKinds(kinds));
+    await act(async () => undefined);
+    expect(result.current.map(k => k.id)).toEqual(['a', 'b', 'c']);
   });
 });

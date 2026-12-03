@@ -16,7 +16,7 @@ import { useHistory } from 'react-router-dom';
 import * as A from '../../api/actions';
 import { HangarData, useHangar } from '../../api/data';
 import { ALL_PERMS, NOT_ALLOWED, useVmPerms, VmPerms } from '../../api/permissions';
-import { CONSOLE_KINDS, ConsoleAccess, ConsoleKind, ConsoleKindId, useConsoleAccess } from '../../console';
+import { CONSOLE_KINDS, ConsoleAccess, ConsoleKind, ConsoleKindId, useConsoleAccess, useServedKinds } from '../../console';
 import { isProtected } from '../../model/protection';
 import { Obj } from '../../model/types';
 import { isTemplate, key, powerActions, powerState, runStrategy } from '../../model/vm';
@@ -49,6 +49,8 @@ export function vmActions(
     perms?: VmPerms;
     /** Which console kinds the role allows (useConsoleAccess); all when absent. */
     consoles?: ConsoleAccess;
+    /** The console kinds the cluster serves (useServedKinds); all when absent. */
+    kinds?: readonly ConsoleKind[];
   } = {}
 ): VmAction[] {
   const vmi = d.idx.vmi.get(key(vm));
@@ -121,7 +123,7 @@ export function vmActions(
     );
     if (extra.openConsole) {
       const running = p.kind === 'on' || p.kind === 'paused' || p.kind === 'starting';
-      for (const k of CONSOLE_KINDS as readonly ConsoleKind[]) {
+      for (const k of extra.kinds ?? (CONSOLE_KINDS as readonly ConsoleKind[])) {
         // The remote desktop of a VM that has RDP off is not offered (its Console tab says why).
         if (k.offered && !k.offered(vm, vmi ?? null)) continue;
         const allowed = extra.consoles?.[k.id] !== false;
@@ -382,12 +384,13 @@ export function VmContextMenu({
   const snapshot = useTakeSnapshot();
   const perms = useVmPerms(vm.metadata.namespace);
   const consoles = useConsoleAccess(vm.metadata.namespace);
+  const kinds = useServedKinds();
   return (
     <VmActionsMenu
       anchor={anchor}
       onClose={onClose}
       title={`Actions for ${vm.metadata.name}`}
-      actions={vmActions(vm, d, h => history.push(h), { openConsole, snapshot, perms, consoles })}
+      actions={vmActions(vm, d, h => history.push(h), { openConsole, snapshot, perms, consoles, kinds })}
     />
   );
 }
