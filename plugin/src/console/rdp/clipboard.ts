@@ -127,9 +127,15 @@ export interface ClipboardState {
   latest: 'vm' | 'host' | null;
   /** Written on this computer from the VM: IronRDP's watch reads it back once, until then. */
   echo: { content: ClipContent; until: number } | null;
+  /**
+   * Files sent from this computer (fileTransfer.ts) are on the VM's
+   * clipboard and not copied yet: any other content Hangar put there would
+   * replace them, so nothing goes until they are.
+   */
+  files: boolean;
 }
 
-export const CLIPBOARD_START: ClipboardState = { channel: 'closed', vm: null, host: null, latest: null, echo: null };
+export const CLIPBOARD_START: ClipboardState = { channel: 'closed', vm: null, host: null, latest: null, echo: null, files: false };
 
 export type ClipEvent =
   /** A connection starts. */
@@ -145,18 +151,24 @@ export type ClipEvent =
   /** IronRDP's watch read back what Hangar wrote on this computer's clipboard. */
   | { type: 'read-back'; content: ClipContent }
   /** The Clipboard panel showed what the VM copied. */
-  | { type: 'seen' };
+  | { type: 'seen' }
+  /** Files from this computer went on the VM's clipboard. */
+  | { type: 'files-offered' }
+  /** They were copied, given up or withdrawn. */
+  | { type: 'files-done' }
+  /** A paste while the files were on the VM's clipboard: what this computer's clipboard held then is older than them. */
+  | { type: 'host-seen'; content: ClipContent };
 
 export function clipboardReducer(s: ClipboardState, e: ClipEvent): ClipboardState {
   switch (e.type) {
     case 'session':
-      return { ...s, channel: 'waiting', echo: null };
+      return { ...s, channel: 'waiting', echo: null, files: false };
     case 'channel-open':
       return s.channel === 'closed' ? s : { ...s, channel: 'open' };
     case 'ended':
-      return { ...s, channel: 'closed', echo: null };
+      return { ...s, channel: 'closed', echo: null, files: false };
     case 'vm-copied':
-      return { ...s, vm: { content: e.content, at: e.at, unseen: true, onHost: false }, latest: 'vm' };
+      return { ...s, vm: { content: e.content, at: e.at, unseen: true, onHost: false }, latest: 'vm', files: false };
     case 'host-written':
       return {
         ...s,
@@ -170,16 +182,31 @@ export function clipboardReducer(s: ClipboardState, e: ClipEvent): ClipboardStat
       return { ...s, host: e.content, echo: null };
     case 'seen':
       return s.vm?.unseen ? { ...s, vm: { ...s.vm, unseen: false } } : s;
+    case 'files-offered':
+      return { ...s, files: true };
+    case 'files-done':
+      return s.files ? { ...s, files: false } : s;
+    case 'host-seen':
+      return { ...s, host: e.content };
   }
 }
 
-/** A paste in the console sends this computer's clipboard when it changed since Hangar last saw it. */
+/**
+ * A paste in the console sends this computer's clipboard when it changed
+ * since Hangar last saw it, and not while files from this computer wait on
+ * the VM's clipboard (the VM pastes those).
+ */
 export function shouldSend(s: ClipboardState, content: ClipContent | null): boolean {
-  return !isEmpty(content) && !sameContent(content, s.host);
+  return !s.files && !isEmpty(content) && !sameContent(content, s.host);
 }
 
-/** What the VM gets when it opens its clipboard: the newest of either side, or nothing (an empty clipboard). */
+/**
+ * What the VM gets when it opens its clipboard: the newest of either side,
+ * or nothing (an empty clipboard). Files from this computer were on the
+ * clipboard it had before: they are gone with it.
+ */
 export function announced(s: ClipboardState): ClipContent | null {
+  if (s.files) return null;
   if (s.latest === 'vm') return s.vm?.content ?? null;
   if (s.latest === 'host') return s.host;
   return null;
@@ -189,9 +216,12 @@ export function announced(s: ClipboardState): ClipContent | null {
  * IronRDP's own watch of this computer's clipboard (it runs in Chromium on
  * https, with the clipboard permission) read new content: it goes to the
  * VM, unless it is what Hangar just wrote there from the VM, read back.
- * The event records it either way.
+ * The event records it either way. While files from this computer are on
+ * the VM's clipboard it waits (no event).
  */
-export function watchRead(s: ClipboardState, read: ClipContent, now: number): { forward: boolean; event: ClipEvent } {
+export function watchRead(s: ClipboardState, read: ClipContent, now: number): { forward: boolean; event: ClipEvent | null } {
+  // Not over files from this computer; the first paste after them sends it.
+  if (s.files) return { forward: false, event: null };
   const echo = !!s.echo && now <= s.echo.until && readBack(read, s.echo.content);
   if (echo) return { forward: false, event: { type: 'read-back', content: read } };
   return { forward: true, event: { type: 'host-sent', content: read } };
@@ -225,8 +255,18 @@ const BOTH_WAYS = "What you copy on this computer is on the VM's clipboard, and 
 const PASTE = "Ctrl+V in the console pastes this computer's clipboard in the VM: text, formatted text and pictures.";
 const PASTE_ONLY = "What you copy here reaches the VM with Ctrl+V in the console, not the VM's own Paste menu.";
 
-/** The clipboard's state, said in the toolbar and the Clipboard panel. */
-export function clipboardStatus(channel: ClipboardState['channel'], access: ClipboardAccess): ClipboardStatus {
+const FILES_HELD = "Files from this computer are on the VM's clipboard until they are pasted in a folder there: until then Ctrl+V in the console pastes them.";
+
+/**
+ * The clipboard's state, said in the toolbar and the Clipboard panel;
+ * filesHeld: files from this computer wait on the VM's clipboard.
+ */
+export function clipboardStatus(channel: ClipboardState['channel'], access: ClipboardAccess, filesHeld = false): ClipboardStatus {
+  const status = channelStatus(channel, access);
+  return filesHeld && status.shared ? { ...status, help: `${FILES_HELD} ${status.help}` } : status;
+}
+
+function channelStatus(channel: ClipboardState['channel'], access: ClipboardAccess): ClipboardStatus {
   if (channel === 'closed') {
     return {
       tone: 'off',
