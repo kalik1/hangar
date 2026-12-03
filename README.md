@@ -16,7 +16,7 @@ names, related objects, YAML).
 | Inventory | Datacenter → folders (namespaces) → VMs and templates; hosts → running VMs; search by name, IP, host, tag, notes |
 | Dashboard | CPU, memory and storage capacity (used, allocated, overcommit), VM states, hosts, alarms, recent tasks |
 | VMs | Power on, shut down (guest), restart (guest), suspend, resume, power off, reset; bulk actions; right-click menu |
-| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264 (below) |
+| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264, the clipboard both ways with text and pictures (below) |
 | Create | Wizard: library image, ISO install, disk image URL, container registry, empty disk; CPU/memory or size profile; firmware, Secure Boot, TPM; disks and datastore; networks; cloud-init |
 | Configure | CPU, memory, size profile, firmware, persistent UEFI variables and TPM; CPU flags, reservation and limits, hot-add of CPUs and memory; add, attach, expand, eject, remove disks and CD/DVDs, also while the VM runs (hot-plug); disk cache, I/O mode, I/O threads, serial, read-only, shareable, error policy, block size; network adapters (network, model, link up/down, multi-queue); devices (headless, video card, audio, RNG, watchdog, crash reports, VSOCK, host metrics); shared folders (virtiofs); boot order; power policy; behaviour on host maintenance; shutdown timeout; host pinning; tags; cloud-init; notes |
 | Options | Delete protection, start paused, guest clock (UTC, time zone, offset), tablet pointer, ACPI, SMBIOS (UUID, serial, chassis), guest OS tuning; machine type (the versions the hosts offer and KubeVirt accepts) |
@@ -264,6 +264,27 @@ effort basis with an RDP server on port 3389 that speaks TLS:
 gnome-remote-desktop (recommended), or xrdp with `security_layer=tls`
 (xrdp opens a session of its own). On Headlamp desktop the remote desktop
 client may not load: the console then says it is unavailable there.
+
+The clipboard is shared both ways while connected: text, formatted text
+and pictures (screenshots), through RDP's own clipboard channel, so the
+guest needs nothing more (Windows turns it off only with the policy "Do not
+allow Clipboard redirection"). **Ctrl+V in the console** (Ctrl+Shift+V,
+Shift+Insert) pastes your computer's clipboard in the VM, in every browser
+and on plain http too. What the VM copies goes to your clipboard as far as
+the browser allows, and always shows in the console's **Clipboard** panel
+(Copy to this computer, Save picture; a dot on the button when something
+new waits there), which also sends text or a pasted picture to the VM:
+
+| Browser | Your computer → VM | VM → your computer |
+| --- | --- | --- |
+| Chrome, Edge (https) | Ctrl+V in the console; allow "see text and images copied to the clipboard" when asked and what you copy reaches the VM at once (its own Paste menu too) | at once |
+| Firefox (https) | Ctrl+V in the console | right after Ctrl+C/X in the console, else from the panel |
+| Safari (https) | Ctrl+V in the console | from the panel (Safari writes the clipboard only within a click) |
+| any browser, plain http | Ctrl+V in the console | text only, right after Ctrl+C/X in the console; pictures with Save picture |
+
+On a Mac, Cmd+V in the console is not a paste: paste into the panel's
+field. Linux guests with xrdp share text both ways; pictures from your
+computer do not reach them.
 
 ### The image library
 
