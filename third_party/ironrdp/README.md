@@ -17,6 +17,7 @@ behind master (H.264 through WebCodecs, drive redirection).
 | Patch | What |
 | --- | --- |
 | `0001` | EGFX: the version 10 capability sets also with an H.264 decoder that does AVC420 only (WebCodecs), since Windows 10 confirms H.264 only for clients advertising them. `GraphicsPipelineClient::with_v10_sets_for_avc420` in `crates/ironrdp-egfx/src/client/v10_with_avc420.rs` (with its tests), turned on in `crates/ironrdp-web/src/session.rs` |
+| `0005` | Sound: the web client's audio backend advertises `TSSNDCAPS_VOLUME`, so the server sends its volume (MS-RDPEA 2.2.4.1) and the page gets the `volume` messages it applies (`crates/ironrdp-web/src/audio.rs`, with a test) |
 | `0006` | File transfer: `RdpFileTransferProvider.cancelDownload(transferId)` and `cancelUpload()` in `web-client/iron-remote-desktop-rdp/src/RdpFileTransferProvider.ts` (with tests in its `.test.ts`), for the console's Cancel; a chunk being written when a download is cancelled is dropped |
 
 ## Build

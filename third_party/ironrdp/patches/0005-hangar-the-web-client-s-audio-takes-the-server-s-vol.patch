@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kalik1 <milleniumbug89@hotmail.com>
+Date: Thu, 3 Dec 2026 08:21:21 +0100
+Subject: [PATCH] hangar: the web client's audio takes the server's volume
+
+The server sends a Volume PDU only to a client that sets
+TSSNDCAPS_VOLUME in its Client Audio Formats and Version PDU
+(MS-RDPEA 2.2.4.1). The web client's audio backend set ALIVE only, so
+the audio callback never got a volume message: the guest's volume
+slider did not reach the page, which documents volume messages and
+leaves applying them to it.
+
+WasmAudioBackend now advertises VOLUME, as the native backend does;
+the page applies the levels it gets. Pitch stays unadvertised.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/ironrdp-web/src/audio.rs | 39 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/crates/ironrdp-web/src/audio.rs b/crates/ironrdp-web/src/audio.rs
+index 7658c4ec7ba9fe74f38634a7241c2e6272a8d2e5..9a03a7d59586596a8e7f6f2f9eb9c78cfff414fe 100644
+--- a/crates/ironrdp-web/src/audio.rs
++++ b/crates/ironrdp-web/src/audio.rs
+@@ -10,7 +10,7 @@ use std::borrow::Cow;
+ 
+ use futures_channel::mpsc;
+ use ironrdp::rdpsnd::client::RdpsndClientHandler;
+-use ironrdp::rdpsnd::pdu::{AudioFormat, PitchPdu, VolumePdu, WaveFormat};
++use ironrdp::rdpsnd::pdu::{AudioFormat, AudioFormatFlags, PitchPdu, VolumePdu, WaveFormat};
+ use tracing::debug;
+ use wasm_bindgen::JsValue;
+ 
+@@ -65,6 +65,11 @@ impl WasmAudioBackend {
+ }
+ 
+ impl RdpsndClientHandler for WasmAudioBackend {
++    fn get_flags(&self) -> AudioFormatFlags {
++        // The page applies the server's volume (the callback's volume messages), so the server sends it.
++        AudioFormatFlags::VOLUME
++    }
++
+     fn get_formats(&self) -> &[AudioFormat] {
+         &self.formats
+     }
+@@ -352,6 +357,38 @@ mod tests {
+             "expected an open, empty audio queue, got {result:?}"
+         );
+     }
++
++    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
++    #[cfg_attr(not(target_arch = "wasm32"), test)]
++    fn rdpsnd_tells_the_server_the_client_applies_the_volume() {
++        // oracle: spec MS-RDPEA §2.2.4.1 sends Volume PDUs only to a client that set TSSNDCAPS_VOLUME
++        // in its Client Audio Formats and Version PDU (§2.2.2.2); without it the guest's volume never
++        // reaches the audio callback.
++        use ironrdp::rdpsnd::pdu::{self, ServerAudioOutputPdu};
++        use ironrdp_core::{decode, encode_vec};
++        use ironrdp_svc::SvcProcessor as _;
++
++        let (backend, _rx) = backend();
++        let mut rdpsnd = ironrdp::rdpsnd::client::Rdpsnd::new(Box::new(backend));
++        let response = rdpsnd
++            .process(
++                &encode_vec(&ServerAudioOutputPdu::AudioFormat(pdu::ServerAudioFormatPdu {
++                    version: pdu::Version::V8,
++                    formats: expected_formats().to_vec(),
++                }))
++                .expect("encode server formats"),
++            )
++            .expect("negotiate audio formats");
++        let encoded = response[0].encode_unframed_pdu().expect("encode client formats");
++        let pdu::ClientAudioOutputPdu::AudioFormat(client) = decode(&encoded).expect("decode client formats") else {
++            panic!("expected client audio formats");
++        };
++        assert_eq!(
++            client.flags,
++            pdu::AudioFormatFlags::ALIVE | pdu::AudioFormatFlags::VOLUME,
++            "the client consumes audio and applies the volume, not the pitch"
++        );
++    }
+ }
+ 
+ #[cfg(all(test, target_arch = "wasm32"))]
