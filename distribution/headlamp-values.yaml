@@ -26,6 +26,6 @@ initContainers:
       seccompProfile: {type: RuntimeDefault}
     volumeMounts: [{name: hangar-plugin, mountPath: /hangar-plugin}]
 volumes:
-  - {name: hangar-plugin, emptyDir: {sizeLimit: 16Mi}}
+  - {name: hangar-plugin, emptyDir: {sizeLimit: 32Mi}}
 volumeMounts:
   - {name: hangar-plugin, mountPath: /headlamp/plugins/hangar-headlamp-plugin, readOnly: true}

@@ -1,7 +1,8 @@
 plugin/node_modules
-plugin/dist
+plugin/vendor
 plugin/.eslintcache
 plugin/*.tar.gz
+.ironrdp
 .git
 .github
 .claude

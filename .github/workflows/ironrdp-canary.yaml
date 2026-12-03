@@ -1,0 +1,64 @@
+name: IronRDP canary
+
+# Every week: does Hangar's IronRDP patch queue (third_party/ironrdp) still
+# apply to IronRDP's master, and does the web client still build with it?
+# A failed run is the early warning that the next pin upgrade needs its
+# patches rebased (third_party/ironrdp/README.md, "Upgrading IronRDP"). It
+# blocks nothing: pull requests and releases build the pinned commit.
+
+on:
+  schedule:
+    - cron: "23 4 * * 1" # Mondays, 04:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ironrdp-canary
+  cancel-in-progress: true
+
+jobs:
+  canary:
+    name: Patch queue on IronRDP master
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Apply the patch queue to master
+        id: apply
+        run: third_party/ironrdp/build.sh --ref master --apply-only --work "${RUNNER_TEMP}/ironrdp"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      # The toolchain and wasm-pack master asks for.
+      - name: Build on master
+        id: build
+        run: |
+          third_party/ironrdp/build.sh --ref master --install-tools \
+            --work "${RUNNER_TEMP}/ironrdp" --out "${RUNNER_TEMP}/ironrdp-out"
+
+      - name: Summary
+        if: always()
+        env:
+          APPLY: ${{ steps.apply.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+        run: |
+          master="$(git -C "${RUNNER_TEMP}/ironrdp/src" log -1 --format='%H (%cs)' FETCH_HEAD 2>/dev/null || echo unknown)"
+          {
+            echo "### IronRDP master ${master}"
+            echo
+            echo "- Patch queue applies: ${APPLY}"
+            echo "- Web client builds: ${BUILD}"
+            if [ "${APPLY}" != success ] || [ "${BUILD}" != success ]; then
+              echo
+              echo "Rebase the queue before the next upgrade: third_party/ironrdp/README.md, \"Upgrading IronRDP\"."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
