@@ -1,5 +1,7 @@
 package guestfiles
 
+import "github.com/kalik1/hangar/bridge/internal/agent"
+
 // The programs the bridge runs in the guest with guest-exec. Each is an
 // untyped constant: agent.ShellScript and agent.PowerShellScript take
 // nothing else, so no string a client sent becomes code. A client's values
@@ -235,32 +237,15 @@ fi
 const relabelScript = shPrelude + `relabel "$1"
 `
 
-// psPrelude starts every Windows script, after the line that sets $A. It
-// stops at the first error, writes UTF-8 to the standard output whatever
-// the console's code page, and has these functions:
+// psPrelude starts every Windows script, after the line that sets $A: the
+// bridge's own (agent.PowerShellPrelude), and these functions:
 //
-//   - Emit S writes S;
-//   - Fail CODE MESSAGE writes MESSAGE (cut to 2 KiB) to the standard error
-//     and exits with CODE;
 //   - Code ERROR is the exit status of an error: 2 not found, 13 denied, 1
 //     otherwise (the bridge then reads the message);
 //   - Entry ITEM is an item's record: n name, y type (f, d or l), s size, m
 //     mtime (UTC, round-trip format);
 //   - ItemAt P is Get-Item of the literal path P, or Fail.
-const psPrelude = `$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-$hangarOut = [Console]::OpenStandardOutput()
-function Emit([string]$s) {
-	$b = [Text.Encoding]::UTF8.GetBytes($s)
-	$hangarOut.Write($b, 0, $b.Length)
-	$hangarOut.Flush()
-}
-function Fail([int]$code, [string]$msg) {
-	if ($msg.Length -gt 2048) { $msg = $msg.Substring(0, 2048) }
-	[Console]::Error.Write($msg)
-	exit $code
-}
-function Code($err) {
+const psPrelude = agent.PowerShellPrelude + `function Code($err) {
 	foreach ($x in @($err.Exception, $err.Exception.InnerException)) {
 		if ($x -is [System.Management.Automation.ItemNotFoundException] -or $x -is [System.IO.FileNotFoundException] -or $x -is [System.IO.DirectoryNotFoundException]) { return 2 }
 		if ($x -is [System.UnauthorizedAccessException] -or $x -is [System.Security.SecurityException]) { return 13 }
@@ -277,7 +262,6 @@ function Entry($f) {
 function ItemAt([string]$p) {
 	try { Get-Item -Force -LiteralPath $p } catch { Fail (Code $_) $_.Exception.Message }
 }
-function Json($o) { ConvertTo-Json -Compress -Depth 5 -InputObject $o }
 `
 
 // psListScript lists directory $A.path from entry $A.skip: at most

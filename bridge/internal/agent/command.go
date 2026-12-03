@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -334,6 +335,45 @@ func PowerShellScript(s script, params any) (Command, error) {
 		return Command{}, fmt.Errorf("a PowerShell command line of %d characters, over %d", line, maxCommandLine)
 	}
 	return Command{name: CmdExec, args: execArgs{Path: powerShellPath, Arg: argv, CaptureOutput: true}}, nil
+}
+
+// PowerShellPrelude starts the bridge's PowerShell scripts. It stops at the
+// first error, writes UTF-8 to the standard output whatever the console's
+// code page, and has these functions:
+//
+//   - Emit S writes S;
+//   - Json OBJECT is the object as JSON, on one line;
+//   - Fail CODE MESSAGE writes MESSAGE (cut to 2 KiB) to the standard error
+//     and exits with CODE.
+const PowerShellPrelude = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$hangarOut = [Console]::OpenStandardOutput()
+function Emit([string]$s) {
+	$b = [Text.Encoding]::UTF8.GetBytes($s)
+	$hangarOut.Write($b, 0, $b.Length)
+	$hangarOut.Flush()
+}
+function Json($o) { ConvertTo-Json -Compress -Depth 5 -InputObject $o }
+function Fail([int]$code, [string]$msg) {
+	if ($msg.Length -gt 2048) { $msg = $msg.Substring(0, 2048) }
+	[Console]::Error.Write($msg)
+	exit $code
+}
+`
+
+// DecodePowerShellOutput reads the JSON a PowerShell script printed with
+// Emit into v; PowerShell may start it with a byte order mark.
+func DecodePowerShellOutput(out []byte, v any) error {
+	out = bytes.TrimPrefix(bytes.TrimSpace(out), []byte("\xef\xbb\xbf"))
+	if err := json.Unmarshal(out, v); err != nil {
+		shown := string(out)
+		if len(shown) > 160 {
+			shown = shown[:160] + "..."
+		}
+		return &Error{Command: CmdExec, Reason: AgentError, Err: err,
+			Message: fmt.Sprintf("the PowerShell output is not what the script prints: %v (%q)", err, shown)}
+	}
+	return nil
 }
 
 // DecodePowerShell returns the script text of a command line that
