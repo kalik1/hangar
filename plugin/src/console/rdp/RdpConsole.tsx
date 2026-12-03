@@ -476,6 +476,15 @@ export function RdpConsole(props: RdpConsoleProps) {
             }
           />
         )}
+        <SharedFolderButton
+          share={share}
+          vmName={name}
+          setting={settings.values.sharedFolder}
+          connected={connected}
+          sessionHasDrive={!!sessionSettings?.sharedFolder}
+          container={fullscreen.on ? shellRef.current : null}
+          onOpenChange={setSharePanel}
+        />
         <ToolButton
           icon={sound.muted ? 'mdi:volume-off' : 'mdi:volume-high'}
           label="Mute"
@@ -491,15 +500,6 @@ export function RdpConsole(props: RdpConsoleProps) {
               : "Mute the VM's sound"
           }
           onClick={() => sound.setMuted(!sound.muted)}
-        />
-        <SharedFolderButton
-          share={share}
-          vmName={name}
-          setting={settings.values.sharedFolder}
-          connected={connected}
-          sessionHasDrive={!!sessionSettings?.sharedFolder}
-          container={fullscreen.on ? shellRef.current : null}
-          onOpenChange={setSharePanel}
         />
         <ToolTextButton
           icon="mdi:cog-outline"

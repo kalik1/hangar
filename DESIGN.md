@@ -138,7 +138,7 @@ history keeps growing, the tasks keep being followed.
     with the RDP 10 capability sets too, the only ones Windows 10 confirms
     H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
     Windows' AVC 444 policy unset). The toolbar: status (with the desktop's
-    size), Send Ctrl+Alt+Del, Clipboard, Files, Mute, Share folder, Settings,
+    size), Send Ctrl+Alt+Del, Clipboard, Files, Share folder, Mute, Settings,
     Disconnect, Capture mouse, Fullscreen, the keyboard indicator; the
     keyboard goes to the guest while the desktop has the focus, the mouse
     with absolute positions. When a session ends or cannot open, an
@@ -281,22 +281,22 @@ history keeps growing, the tasks keep being followed.
     bezel, with Keyboard Lock (Chromium: Esc, the Windows key and system
     shortcuts go to the guest; holding Esc leaves); the toolbar then sits
     above the screen and slides in at the top edge (a 6 px strip), with a
-    keyboard focus inside it, or while its Clipboard or Settings panel is
-    open (the panels open inside the fullscreen element); it shows for 2 s
-    when fullscreen starts. Capture mouse is Pointer Lock on IronRDP's
-    canvas; a note at the top of the screen says "Right Ctrl + Right Alt
-    releases it" for a few seconds. Those keys, by physical key code in
-    either order, release the mouse and never reach the guest: the first
-    one is held back until its partner comes (then neither goes) or
-    anything else happens (another key, a click, the wheel, 300 ms: then
-    the guest gets it first), so AltGr, which Windows reports as Left Ctrl
-    + Right Alt, and Right Ctrl shortcuts type as usual
-    (`console/rdp/releaseKeys.ts`). The `captureFullscreen` option
-    (default on) makes Capture mouse go fullscreen too; releasing leaves
-    the fullscreen the capture entered, not one the user chose with the
+    keyboard focus inside it, or while its Clipboard, Files, Share folder or
+    Settings panel is open (the panels open inside the fullscreen element);
+    it shows for 2 s when fullscreen starts. Capture mouse is Pointer Lock
+    on IronRDP's canvas; a note at the top of the screen says "Right Ctrl +
+    Right Alt releases it" for a few seconds. Those keys, by physical key
+    code in either order, release the mouse and never reach the guest: the
+    first one is held back until its partner comes (then neither goes) or
+    anything else happens (another key, a click, the wheel, 300 ms: then the
+    guest gets it first), so AltGr, which Windows reports as Left Ctrl +
+    Right Alt, and Right Ctrl shortcuts type as usual
+    (`console/rdp/releaseKeys.ts`). The `captureFullscreen` option (default
+    on) makes Capture mouse go fullscreen too; releasing leaves the
+    fullscreen the capture entered, not one the user chose with the
     Fullscreen button. In fullscreen, a capture the browser ended (the
-    window lost the focus) comes back with a click on the desktop, which
-    the guest does not get. The session ending releases the mouse too.
+    window lost the focus) comes back with a click on the desktop, which the
+    guest does not get. The session ending releases the mouse too.
   - Remote desktop shared folder (`console/rdp/useSharedFolder.ts`,
     `sharedFolder.ts`): with the Shared folder option on (off by default)
     and the File System Access API (Chrome, Edge, on https), a session
@@ -322,7 +322,7 @@ history keeps growing, the tasks keep being followed.
     renames or deletes it, or the folder stops being shared. Where the
     browser has no API the button is absent and the setting disabled
     ("Chrome and Edge only"). In fullscreen its panel opens inside the
-    fullscreen element, like Clipboard and Settings.
+    fullscreen element, like Clipboard, Files and Settings.
   - Remote desktop printer (`console/rdp/useRdpPrinter.ts`, the model in
     `printJobs.ts`): with the Printer option on (the default) a session
     announces one printer, "Hangar (browser)", with the "Microsoft Print
