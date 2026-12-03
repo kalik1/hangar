@@ -130,8 +130,12 @@ history keeps growing, the tasks keep being followed.
     keyboard goes to the guest while the desktop has the focus, the mouse
     with absolute positions. When a session ends or cannot open, an
     overlay says why in plain words ("The VM refused the user name or
-    password", "Nothing answers on the RDP port of the VM…", the guest's
-    own reason) with Reconnect, which leads back to the sign-in. The first
+    password", "Nothing answers on the RDP port of the VM…", "You signed
+    out of the VM", "Another connection took over this session…", how the
+    guest bridge closed the connection) with Reconnect, which leads back to
+    the sign-in; Connect waits 3 s after a session ended ("The VM is still
+    closing the last session"), and a connection with nothing from the
+    bridge for 20 s is closed with a message. The first
     open downloads IronRDP ("Loading the remote desktop client"); where it
     cannot load (Headlamp desktop) the console says the remote desktop is
     unavailable here. A viewer sees the type in the switch, disabled.
@@ -768,7 +772,26 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   reducer's `manualConnect`): in the prototype, Windows 11's remote display
   driver crashed after two overlapping connections and after quick
   resizes. The password is typed for each connection: Reconnect goes back
-  to the sign-in rather than keeping it in the page.
+  to the sign-in rather than keeping it in the page. Connect counts again
+  only 3 s after a connection ended (`coolDownMs`; the end time is kept
+  per VM in the browser, so a reload or another tab waits too), and a
+  connection whose websocket brings nothing for 20 s before the session
+  opens is closed (`stallMs`): in the prototype a reconnect 5 s after a
+  reload hung after CredSSP while Windows was still closing the old
+  session, which showed as a black screen. The console watches IronRDP's
+  own websocket (IronRDP opens it from the URL the console gives,
+  `console/rdp/socket.ts`) for that progress, to close it, and to read how
+  the guest bridge closed it; Windows' end reasons arrive as IronRDP's
+  text of the ErrorInfo code, which `console/rdp/endReason.ts` matches.
+- A guest bridge pod serves at most 64 RDP sessions (`rdp.Handler`
+  `MaxSessions`): the sessions cost the pod memory (128 MiB limit) and one
+  kube-apiserver seat each. Above it the bridge still upgrades and answers
+  the client's RDCleanPath request with an error (general, HTTP 429): a
+  browser never sees why a websocket handshake failed. Each session that
+  opens leaves two Events on the VMI, `RDPSessionStarted` and
+  `RDPSessionEnded` (the user, the duration, why it ended, the bytes each
+  way), through the recorder guestfiles uses; refused connections leave
+  none, and only the bridge's log says why.
 - IronRDP opens its websocket itself and cannot take Headlamp's. Headlamp
   does not export how it builds stream URLs and protocols (base path,
   desktop backend port, the token protocol of browser-kept kubeconfigs),
