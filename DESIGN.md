@@ -123,8 +123,17 @@ history keeps growing, the tasks keep being followed.
     (`hangar.console.rdp-user/<cluster>/<namespace>/<vm>`, next to the
     resize choice), the password is never stored and is dropped once
     IronRDP has it. Connect opens IronRDP's `<iron-remote-desktop>` in the
-    screen at the screen's size (fixed for the session, scaled to fit),
-    asking for H.264 (EGFX AVC420 through WebCodecs; IronRDP offers it only
+    screen at the screen's size in device pixels and the screen's scale
+    factor (devicePixelRatio in 25 % steps; `console/rdp/autoResolution.ts`),
+    with Display Control, the picture scaled to fit; while the
+    `autoResolution` setting is on, the desktop follows the screen (a
+    ResizeObserver, devicePixelRatio changes) through Display Control: a
+    request goes out once the size has been stable for 1.5 s, never less
+    than 4 s after the previous one or the connection, latest size only
+    (Windows 11's remote display driver crashed after three resizes in
+    12 s). IronRDP resizes its canvas without telling its element, so the
+    console watches the canvas and fits the picture again. It asks for
+    H.264 (EGFX AVC420 through WebCodecs; IronRDP offers it only
     where the browser decodes it, and Hangar's IronRDP patch 0001 offers it
     with the RDP 10 capability sets too, the only ones Windows 10 confirms
     H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
