@@ -1,0 +1,106 @@
+# IronRDP for the RDP console
+
+Hangar's Remote desktop (RDP) console runs [IronRDP](https://github.com/Devolutions/IronRDP)'s
+web client in the browser: the `<iron-remote-desktop>` web component, its RDP backend and the
+`ironrdp-web` WebAssembly module (MIT or Apache-2.0). Hangar builds it from source, from a pinned
+upstream commit plus a small queue of its own patches, because the published npm packages lag
+behind master (H.264 through WebCodecs, drive redirection).
+
+| File | What |
+| --- | --- |
+| `upstream.env` | `IRONRDP_REPO` and the pinned `IRONRDP_COMMIT` |
+| `patches/NNNN-*.patch` | Hangar's patches, `git format-patch` files applied in name order with `git am` (none yet) |
+| `build.sh` | fetch, apply, build, check; `--help` lists the options |
+
+## Build
+
+```bash
+third_party/ironrdp/build.sh            # add --install-tools to let it install what is missing
+```
+
+It needs git, Node 20 or newer with npm, rustup and wasm-pack. The Rust toolchain is the one
+of upstream's `rust-toolchain.toml` (with the `wasm32-unknown-unknown` target) and wasm-pack the
+version upstream's xtask pins; the script says which command installs a missing one. The work
+tree (checkout, npm installs, Cargo's target directory, about 1 GB) is `.ironrdp/` at the
+repository root; a first build takes about 5 minutes, and it is git-ignored.
+
+The result goes to `plugin/vendor/ironrdp/<build>/` (git-ignored):
+
+| File | Size |
+| --- | --- |
+| `iron-remote-desktop.js` | the web component, 130 KB |
+| `iron-remote-desktop-rdp.js` | the RDP backend, 105 KB |
+| `ironrdp_web_bg.wasm` | the WebAssembly module, 4.5 MB, loaded by the backend from next to itself |
+| `LICENSE-MIT`, `LICENSE-APACHE`, `SOURCE.txt` | the licenses, the commit and the patches |
+
+`<build>` is the pinned commit plus a hash of `upstream.env`, `build.sh` and the patches
+(`node plugin/scripts/gen-ironrdp.mjs --print`), so a new build has new URLs and browsers never
+mix it with a cached one. `npm run build` in `plugin/` copies the folder into the plugin as
+`dist/ironrdp/` (`headlamp.extraDist` in `plugin/package.json`) and regenerates
+`plugin/src/console/ironrdp.generated.ts` with the name; `plugin/src/console/ironrdp.ts` imports
+the two modules from the plugin folder when an RDP console first opens. Without a build the
+plugin still builds, without `ironrdp/`.
+
+CI's `ironrdp` job runs `build.sh --install-tools` only when one of its inputs changes (the cache
+key is the same files) and hands the folder to `plugin-build`, which builds and packages the
+plugin with it for the image and the release.
+
+## Adding a patch
+
+One patch per feature. Keep Hangar's code in new files of IronRDP's crates and packages, with
+few hook points in the existing session code, so the patch keeps applying across upstream
+changes. In a full clone of IronRDP, next to the Hangar repository:
+
+```bash
+git clone https://github.com/Devolutions/IronRDP.git && cd IronRDP
+. ../hangar/third_party/ironrdp/upstream.env
+git switch -c hangar "$IRONRDP_COMMIT"
+git am ../hangar/third_party/ironrdp/patches/*.patch     # the queue so far, if any
+# ... change, build and test (cargo xtask web install && cargo xtask web build, or build.sh) ...
+git commit -a -m "hangar: <what the patch does>"           # one commit per patch
+
+# regenerate the whole queue from the pin
+rm -f ../hangar/third_party/ironrdp/patches/*.patch
+git format-patch --zero-commit --no-signature --full-index \
+  -o ../hangar/third_party/ironrdp/patches "$IRONRDP_COMMIT"..HEAD
+```
+
+Then, in the Hangar repository: `node plugin/scripts/gen-ironrdp.mjs` (the build name changes),
+`third_party/ironrdp/build.sh`, the plugin's checks, and commit the patches with the generated
+file. To change an existing patch, amend its commit (`git rebase -i "$IRONRDP_COMMIT"`) and
+regenerate the queue the same way.
+
+## Upgrading IronRDP
+
+1. Pick the new commit (usually master) and read what changed in `crates/ironrdp-web`,
+   `web-client/` and `xtask/src/web.rs`.
+2. Rebase the queue in the clone above:
+
+   ```bash
+   git fetch origin && git switch -c hangar-next <new commit>
+   git am -3 ../hangar/third_party/ironrdp/patches/*.patch
+   # on a conflict: fix the files, git add them, git am --continue;
+   # a patch upstream has taken over: git am --skip
+   ```
+
+3. Regenerate the queue with the `format-patch` command above, from the new commit.
+4. Set `IRONRDP_COMMIT` (and its comment) in `upstream.env`.
+5. `third_party/ironrdp/build.sh`. It reads the Rust toolchain and the wasm-pack version from
+   the new commit; it warns when upstream's release flags for `ironrdp-web` (`xtask/src/web.rs`)
+   no longer match its own, and fails when wasm-bindgen stops loading the WASM with
+   `new URL('ironrdp_web_bg.wasm', import.meta.url)`: update the script then.
+6. `node plugin/scripts/gen-ironrdp.mjs`, the plugin's checks, then the RDP console in the lab
+   (sign-in, H.264, resize, clipboard, sound, files) before merging.
+
+A patch that does not apply stops `build.sh` with the patch's name.
+
+## Canary
+
+`.github/workflows/ironrdp-canary.yaml` runs every Monday (and by hand): it applies the queue to
+IronRDP's master and builds it. A failed run blocks nothing; it says the next upgrade needs the
+queue rebased, before it is urgent.
+
+## Upstreaming
+
+Deferred: no pull requests, issues or comments on the IronRDP repository until the maintainer
+decides.
