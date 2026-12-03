@@ -294,6 +294,16 @@ describe('placement verdicts', () => {
     expect(p.hosts.find(h => h.host === 'a')!.liveDiskMove.ok).toBe(false);
   });
 
+  it('a live disk move stays with the CPU maker, whatever the model: KubeVirt never starts it elsewhere', () => {
+    const sb = { 'cpu-model.node.kubevirt.io/SandyBridge': 'true' };
+    const mixed = ['Intel', 'Intel', 'AMD'].map((vendor, i) => node('abc'[i], { vendor, model: 'x', extra: sb }));
+    const on = vmi('ceph', 'a');
+    const p = placement({ vm: v, vmi: { ...on, spec: { ...on.spec, domain: { cpu: { model: 'SandyBridge' } } } }, nodes: mixed, launchers: [], pvcs, pvs });
+    const by = Object.fromEntries(p.hosts.map(h => [h.host, h.liveDiskMove]));
+    expect(by.b.ok).toBe(true);
+    expect(by.c).toEqual({ ok: false, reasons: ['Different CPU maker (Intel → AMD)'] });
+  });
+
   it('a single host can take no live disk move', () => {
     const lpvs = new Map([['pv-l', pv('pv-l', 'kubernetes.io/hostname', 'a')]]);
     const lpvcs = new Map([['demo/l', claim('l', ['ReadWriteOnce'], 'pv-l')]]);
