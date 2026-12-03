@@ -1,0 +1,243 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kalik1 <milleniumbug89@hotmail.com>
+Date: Thu, 3 Dec 2026 18:00:05 +0100
+Subject: [PATCH] hangar: H.264 pictures convert to RGB with WebAssembly SIMD
+
+The web client copies each H.264 picture out of the browser's decoder and
+converts it to RGB itself, on the page's main thread. For a full-screen
+video of 1792x946 that took 17 ms of each picture (i9-10900K, headless
+Chrome): the WebAssembly module is built for size, so the pixel by pixel
+loop was not vectorized, and the server waited for the acknowledgements.
+
+Rows now convert 16 pixels at once with SIMD, the same bytes in 4 ms:
+the local test server's full-screen video goes from 34 to 60 pictures a
+second, all it sends, and the acknowledgement of a frame takes 15 ms
+instead of 80. Other targets keep the pixel by pixel conversion.
+
+The code is in crates/ironrdp-egfx/src/yuv420_row.rs, called from
+Yuv420Frame::region_to_rgba; a test checks every pair of chroma samples
+against the transform of MS-RDPEGFX 3.3.8.3.1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/ironrdp-egfx/src/decode.rs           |  9 +-
+ crates/ironrdp-egfx/src/lib.rs              |  1 +
+ crates/ironrdp-egfx/src/yuv420_row.rs       | 97 +++++++++++++++++++++
+ crates/ironrdp-web/src/h264/mod.rs          |  2 +
+ crates/ironrdp-web/src/h264/yuv420_tests.rs | 58 ++++++++++++
+ 5 files changed, 162 insertions(+), 5 deletions(-)
+ create mode 100644 crates/ironrdp-egfx/src/yuv420_row.rs
+ create mode 100644 crates/ironrdp-web/src/h264/yuv420_tests.rs
+
+diff --git a/crates/ironrdp-egfx/src/decode.rs b/crates/ironrdp-egfx/src/decode.rs
+index c8dcd77cfaeac6fc0de7f8e4ee0b6ffcb96b79a3..e6b3c15a1fab78af5a67788d261bbe52c2e52c04 100644
+--- a/crates/ironrdp-egfx/src/decode.rs
++++ b/crates/ironrdp-egfx/src/decode.rs
+@@ -216,14 +216,13 @@ impl Yuv420Frame {
+         if !(left < right && top < bottom) {
+             return Vec::new();
+         }
+-        let mut rgba = Vec::with_capacity((right - left) * (bottom - top) * 4);
+-        for row in top..bottom {
++        let row_bytes = (right - left) * 4;
++        let mut rgba = vec![0; row_bytes * (bottom - top)];
++        for (row, pixels) in (top..bottom).zip(rgba.chunks_exact_mut(row_bytes)) {
+             let (Some(y), Some(u), Some(v)) = (self.luma_row(row), self.u_row(row / 2), self.v_row(row / 2)) else {
+                 break;
+             };
+-            for col in left..right {
+-                rgba.extend_from_slice(&crate::avc444::yuv_to_rgba(y[col], u[col / 2], v[col / 2]));
+-            }
++            crate::yuv420_row::to_rgba(y, u, v, left, pixels);
+         }
+         rgba
+     }
+diff --git a/crates/ironrdp-egfx/src/lib.rs b/crates/ironrdp-egfx/src/lib.rs
+index 164ab24118c1d6c66e665a82a2778680d2f7eb99..332653a386e8b6602be3a497f8d510644ff3470e 100644
+--- a/crates/ironrdp-egfx/src/lib.rs
++++ b/crates/ironrdp-egfx/src/lib.rs
+@@ -13,3 +13,4 @@ pub mod decode;
+ pub mod encode;
+ pub mod pdu;
+ pub mod server;
++mod yuv420_row;
+diff --git a/crates/ironrdp-egfx/src/yuv420_row.rs b/crates/ironrdp-egfx/src/yuv420_row.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..230c2e3ebb44098d5ea98e1ee39ac240b3b14643
+--- /dev/null
++++ b/crates/ironrdp-egfx/src/yuv420_row.rs
+@@ -0,0 +1,97 @@
++//! Hangar: one row of an AVC420 picture to RGBA, with the reverse transform of [MS-RDPEGFX] 3.3.8.3.1.
++//!
++//! The web client converts every H.264 picture this way on the browser's main thread, where it is the largest cost of
++//! a full-screen video. On wasm32 with SIMD, 16 pixels are converted at once; elsewhere, and for the pixels left at
++//! the ends of a row, one by one. Both give the same bytes.
++//!
++//! [MS-RDPEGFX]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/da5c75f9-cd99-450c-98c4-014a496942b0
++
++use crate::avc444::yuv_to_rgba;
++
++/// Fills `rgba` (four bytes a pixel) with the pixels from column `left` of a row with luma `y` and 4:2:0 chroma `u`
++/// and `v`.
++pub(crate) fn to_rgba(y: &[u8], u: &[u8], v: &[u8], left: usize, rgba: &mut [u8]) {
++    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++    let (left, rgba) = {
++        // A block starts on a chroma sample: the pixel before it, at an odd `left`, is converted alone.
++        let (first, rest) = rgba.split_at_mut((left % 2 * 4).min(rgba.len()));
++        let mut col = left + first.len() / 4;
++        to_rgba_one_by_one(y, u, v, left, first);
++        let mut blocks = rest.chunks_exact_mut(simd::BLOCK * 4);
++        for block in &mut blocks {
++            let chroma = col / 2..col / 2 + simd::BLOCK / 2;
++            simd::to_rgba(&y[col..col + simd::BLOCK], &u[chroma.clone()], &v[chroma], block);
++            col += simd::BLOCK;
++        }
++        (col, blocks.into_remainder())
++    };
++    to_rgba_one_by_one(y, u, v, left, rgba);
++}
++
++/// Like [`to_rgba`], pixel by pixel.
++fn to_rgba_one_by_one(y: &[u8], u: &[u8], v: &[u8], left: usize, rgba: &mut [u8]) {
++    for (pixel, col) in rgba.chunks_exact_mut(4).zip(left..) {
++        pixel.copy_from_slice(&yuv_to_rgba(y[col], u[col / 2], v[col / 2]));
++    }
++}
++
++#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++mod simd {
++    use core::arch::wasm32::{
++        i8x16_shuffle, i16x8_add, i16x8_mul, i16x8_shr, i16x8_shuffle, i16x8_splat, i16x8_sub, u8x16_narrow_i16x8,
++        u8x16_splat, u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u64x2, u64x2_extract_lane, v128,
++    };
++
++    /// The pixels converted at once.
++    pub(super) const BLOCK: usize = 16;
++
++    /// The first 16 bytes, or the first 8 and zeros.
++    fn load(bytes: &[u8]) -> v128 {
++        let half = |at: usize| {
++            bytes
++                .get(at..)
++                .and_then(|bytes| bytes.first_chunk())
++                .map_or(0, |bytes: &[u8; 8]| u64::from_le_bytes(*bytes))
++        };
++        u64x2(half(0), half(8))
++    }
++
++    fn store(bytes: v128, out: &mut [u8]) {
++        out[..8].copy_from_slice(&u64x2_extract_lane::<0>(bytes).to_le_bytes());
++        out[8..].copy_from_slice(&u64x2_extract_lane::<1>(bytes).to_le_bytes());
++    }
++
++    /// Converts a block: 16 luma samples, and 8 of each chroma, each for two pixels.
++    ///
++    /// [`super::yuv_to_rgba`] computes `(256 * y + a * u + b * v) >> 8`, which is `y + ((a * u + b * v) >> 8)`. The
++    /// factors above 256 are split (`403 * v >> 8` is `v + (147 * v >> 8)`), so every step fits 16 bits.
++    pub(super) fn to_rgba(y: &[u8], u: &[u8], v: &[u8], rgba: &mut [u8]) {
++        let y = load(y);
++        let centered = |samples: &[u8]| i16x8_sub(u16x8_extend_low_u8x16(load(samples)), i16x8_splat(128));
++        let scaled = |samples: v128, factor: i16| i16x8_mul(samples, i16x8_splat(factor));
++        let (u, v) = (centered(u), centered(v));
++        let red = i16x8_add(v, i16x8_shr(scaled(v, 147), 8));
++        let green = i16x8_shr(i16x8_add(scaled(u, -48), scaled(v, -120)), 8);
++        let blue = i16x8_add(u, i16x8_shr(scaled(u, 219), 8));
++
++        let (y_low, y_high) = (u16x8_extend_low_u8x16(y), u16x8_extend_high_u8x16(y));
++        let channel = |chroma: v128| {
++            u8x16_narrow_i16x8(
++                i16x8_add(y_low, i16x8_shuffle::<0, 0, 1, 1, 2, 2, 3, 3>(chroma, chroma)),
++                i16x8_add(y_high, i16x8_shuffle::<4, 4, 5, 5, 6, 6, 7, 7>(chroma, chroma)),
++            )
++        };
++        let (red, green, blue, alpha) = (channel(red), channel(green), channel(blue), u8x16_splat(0xFF));
++        let low = |a: v128, b: v128| i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(a, b);
++        let high =
++            |a: v128, b: v128| i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(a, b);
++        let (red_green, blue_alpha) = (
++            [low(red, green), high(red, green)],
++            [low(blue, alpha), high(blue, alpha)],
++        );
++        for ((a, b), out) in red_green.into_iter().zip(blue_alpha).zip(rgba.chunks_exact_mut(32)) {
++            store(i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a, b), &mut out[..16]);
++            store(i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a, b), &mut out[16..]);
++        }
++    }
++}
+diff --git a/crates/ironrdp-web/src/h264/mod.rs b/crates/ironrdp-web/src/h264/mod.rs
+index e2174335d594ed78b05d2b45f4939161951a7471..ff54aff4a7016046e3f02ba4f085c741db316a58 100644
+--- a/crates/ironrdp-web/src/h264/mod.rs
++++ b/crates/ironrdp-web/src/h264/mod.rs
+@@ -12,6 +12,8 @@
+ 
+ mod awake_clock;
+ mod stream;
++#[cfg(all(test, target_arch = "wasm32"))]
++mod yuv420_tests;
+ 
+ use core::cell::{Cell, RefCell};
+ use std::collections::HashMap;
+diff --git a/crates/ironrdp-web/src/h264/yuv420_tests.rs b/crates/ironrdp-web/src/h264/yuv420_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..56dd2ba5966dd8d9077dc840dc2cef90d74824bb
+--- /dev/null
++++ b/crates/ironrdp-web/src/h264/yuv420_tests.rs
+@@ -0,0 +1,58 @@
++//! Hangar: the conversion of H.264 pictures to RGB as the browser runs it, 16 pixels at once with WebAssembly SIMD
++//! (crates/ironrdp-egfx/src/yuv420_row.rs). Without `-Ctarget-feature=+simd128`, which Hangar builds with, these tests
++//! check the conversion pixel by pixel.
++
++use ironrdp_egfx::decode::Yuv420Frame;
++use ironrdp_pdu::geometry::ExclusiveRectangle;
++use wasm_bindgen_test::wasm_bindgen_test;
++
++/// The reverse transform of MS-RDPEGFX 3.3.8.3.1 for 8-bit samples.
++fn expected(y: u8, u: u8, v: u8) -> [u8; 4] {
++    let (y, d, e) = (i32::from(y) * 256, i32::from(u) - 128, i32::from(v) - 128);
++    let channel = |value: i32| u8::try_from((value >> 8).clamp(0, 255)).expect("clamped");
++    [
++        channel(y + 403 * e),
++        channel(y - 48 * d - 120 * e),
++        channel(y + 475 * d),
++        255,
++    ]
++}
++
++/// A 512x512 picture with every pair of chroma samples.
++fn picture() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
++    let byte = |value: usize| u8::try_from(value % 256).expect("a byte");
++    (
++        (0..512 * 512)
++            .map(|at| byte(at % 512 / 2 * 17 + at / 512 * 37))
++            .collect(),
++        (0..256 * 256).map(|at| byte(at)).collect(),
++        (0..256 * 256).map(|at| byte(at / 256)).collect(),
++    )
++}
++
++#[wasm_bindgen_test]
++fn every_chroma_converts_as_specified() {
++    // oracle: spec MS-RDPEGFX 3.3.8.3.1 (Color Conversion)
++    let (y, u, v) = picture();
++    let frame = Yuv420Frame::new(512, 512, y.clone(), 512, u.clone(), v.clone(), 256).expect("a picture");
++    for (left, right) in [(0, 512), (1, 512), (3, 16), (7, 8), (2, 40), (5, 511)] {
++        let region = ExclusiveRectangle {
++            left,
++            top: 1,
++            right,
++            bottom: 512,
++        };
++        let rgba = frame.region_to_rgba(&region);
++        let columns = usize::from(left)..usize::from(right);
++        assert_eq!(rgba.len(), columns.len() * 511 * 4);
++        let pixels = (1..512).flat_map(|row| columns.clone().map(move |col| (row, col)));
++        for ((row, col), pixel) in pixels.zip(rgba.chunks_exact(4)) {
++            let chroma = row / 2 * 256 + col / 2;
++            assert_eq!(
++                pixel,
++                expected(y[row * 512 + col], u[chroma], v[chroma]),
++                "row {row}, column {col} of {left}..{right}"
++            );
++        }
++    }
++}

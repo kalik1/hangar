@@ -16,7 +16,7 @@ import { writeHostClipboard } from '../ClipboardTray';
 import { IRONRDP_BUILD } from '../ironrdp.generated';
 import { rdpPath } from '../paths';
 import { RDP_PROTOCOL } from './client';
-import { formatBitRate, formatBytes, formatDuration, graphicsText, pictureCodec } from './diagnostics';
+import { formatBitRate, formatBytes, formatDuration, graphicsText, pictureCodec, videoText } from './diagnostics';
 import { DIAGNOSTICS_LOG_LEVEL } from './settings';
 import { Diagnostics, DiagnosticsSource, useRdpDiagnostics } from './useRdpDiagnostics';
 
@@ -62,6 +62,8 @@ export function diagnosticsRows(
   if (d.decoder && d.rates) {
     rows.push(['Video', `${d.rates.pictures.toFixed(0)} pictures/s, ${formatBitRate(d.rates.videoBytes)}`]);
   }
+  const speed = d.video[d.video.length - 1];
+  if (speed) rows.push(['Video speed', videoText(speed)]);
   rows.push([
     'Throughput',
     d.rates
@@ -109,6 +111,7 @@ export function DiagnosticsPanel(
     const report = [
       `Remote desktop of ${props.namespace}/${props.name}, ${new Date().toISOString()}`,
       ...rows.map(([k, v]) => `${k}: ${v}`),
+      ...(d.video.length ? ['', 'Video speed, the last seconds with pictures:', ...d.video.map(videoText)] : []),
       '',
       ...d.log.map(l => `${new Date(l.at).toISOString()} ${l.source} ${l.text}`),
     ].join('\n');

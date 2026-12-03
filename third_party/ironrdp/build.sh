@@ -203,7 +203,7 @@ if (rdp.includes('data:application/wasm')) throw new Error('the WASM is inlined 
 if (!rdp.includes('new URL("ironrdp_web_bg.wasm", import.meta.url)'))
   throw new Error('iron-remote-desktop-rdp.js does not load ironrdp_web_bg.wasm next to itself');
 const backend = await import(pathToFileURL(path.join(dir, 'iron-remote-desktop-rdp.js')).href);
-for (const name of ['init', 'clientName', 'gfxH264', 'displayControl', 'audioPlayback', 'pointerPosition', 'relativeMouse', 'relativeMouseMove', 'relativeMouseButton', 'serverInputFlags', 'graphicsCodecs'])
+for (const name of ['init', 'clientName', 'gfxH264', 'displayControl', 'audioPlayback', 'pointerPosition', 'relativeMouse', 'relativeMouseMove', 'relativeMouseButton', 'serverInputFlags', 'graphicsCodecs', 'videoStats'])
   if (typeof backend[name] !== 'function') throw new Error(`iron-remote-desktop-rdp.js exports no ${name}()`);
 if (typeof backend.Backend?.SessionBuilder !== 'function') throw new Error('iron-remote-desktop-rdp.js exports no Backend');
 // File transfer (console/rdp/fileTransfer.ts): the provider with patch file-transfer-cancel's cancel, and the storage detection.

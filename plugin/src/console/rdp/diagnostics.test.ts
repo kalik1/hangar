@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appendLog, formatBitRate, formatBytes, formatDuration, graphicsText, ironRdpLine, keepSamples, pictureCodec, ratesOf } from './diagnostics';
+import { appendLog, formatBitRate, formatBytes, formatDuration, graphicsText, ironRdpLine, keepSamples, pictureCodec, ratesOf, videoText } from './diagnostics';
 
 describe('throughput', () => {
   const s = (at: number, received: number, sent: number, pictures = 0, videoBytes = 0) => ({ at, received, sent, pictures, videoBytes });
@@ -92,6 +92,32 @@ describe('the graphics the VM confirmed', () => {
 
   it('is not known before the VM confirms it, or with a client that does not tell', () => {
     expect(graphicsText(null)).toBe('Not confirmed yet');
+  });
+});
+
+describe('how fast the video is shown', () => {
+  // What Hangar's IronRDP patch video-stats reports (crates/ironrdp-web/src/video_stats.rs).
+  it('says where the time goes, and that a step did not run', () => {
+    expect(
+      videoText({
+        seconds: 1.004,
+        received: 30,
+        decoded: 29,
+        painted: 28,
+        flushes: 1,
+        replayed: 120,
+        opened: 0,
+        decode: { median: 2.94, longest: 14.6 },
+        copy: { median: 0.9, longest: 2.1 },
+        convert: { median: 3.61, longest: 11.2 },
+        paint: null,
+        format: 'NV12',
+      })
+    ).toBe(
+      'in 1.0 s received 30, decoded 29, painted 28; ' +
+        'decode 2.9 ms (longest 15), copy 0.9 ms (longest 2), convert 3.6 ms (longest 11), paint none; ' +
+        'flushes 1, replayed 120, decoders opened 0; pictures NV12'
+    );
   });
 });
 
