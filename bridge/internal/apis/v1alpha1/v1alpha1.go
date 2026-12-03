@@ -37,6 +37,9 @@ const (
 	// SubresourceRDP is the guest's remote desktop: a websocket that
 	// carries IronRDP's RDCleanPath protocol to the guest's RDP server.
 	SubresourceRDP = "rdp"
+	// SubresourceRDPProbe tells whether the guest answers RDP. Its answer
+	// is an RDPProbe.
+	SubresourceRDPProbe = "rdpprobe"
 )
 
 // SchemeGroupVersion is the group version of the guest bridge's API.
@@ -60,6 +63,11 @@ type Subresource struct {
 	// the VMI's node: it reaches the guest over the cluster network, not
 	// through the node's launchers. Its calls are never forwarded.
 	AnyNode bool
+	// ServesStopped marks an AnyNode subresource that also answers for a
+	// VM whose instance does not run (there is none, it has stopped, or it
+	// runs on no node): its handler then gets a Target with the namespace
+	// and the name only.
+	ServesStopped bool
 }
 
 // Allows reports whether the subresource accepts the RBAC verb.
@@ -76,6 +84,7 @@ var Subresources = API{
 	{Name: SubresourceGuestInfo, Kind: "GuestInfo", Verbs: []string{"get"}},
 	{Name: SubresourceGuestFiles, Kind: "GuestFiles", Verbs: []string{"get", "create", "update", "delete"}},
 	{Name: SubresourceRDP, Kind: "RDPSession", Verbs: []string{"get"}, Websocket: true, AnyNode: true},
+	{Name: SubresourceRDPProbe, Kind: "RDPProbe", Verbs: []string{"get"}, AnyNode: true, ServesStopped: true},
 }
 
 // Lookup returns the subresource with the given name.

@@ -34,10 +34,14 @@ import (
 // websocket bytes an RDCleanPath client (IronRDP in the browser) sees.
 
 // rdpBridge starts a bridge whose rdp subresource dials the guest at
-// guestPort. The VMIs: vm-local (on this bridge's node) and vm-remote (on
-// node-b) are at 127.0.0.1; vm-noaddr reports no address.
+// h.Port. The VMIs: vm-local (on this bridge's node) and vm-remote (on
+// node-b) are at 127.0.0.1; vm-noaddr reports no address. Unless h has
+// its own VMs, the three have RDP on, without a port of their own.
 func rdpBridge(t *testing.T, h *rdp.Handler, timeout time.Duration) (*testServer, []tls.Certificate) {
 	t.Helper()
+	if h.VMs == nil {
+		h.VMs = kubevirtObjects(virtualMachine("vm-local", rdpOn(0)), virtualMachine("vm-remote", rdpOn(0)), virtualMachine("vm-noaddr", rdpOn(0)))
+	}
 	fp, fpCA := newFrontProxy(t)
 	ts := startServer(t, fp, fpCA, func(c *Config) {
 		c.RequestTimeout = timeout

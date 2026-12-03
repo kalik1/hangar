@@ -7,22 +7,54 @@
  */
 
 import type React from 'react';
+import { rdpSettings } from '../model/rdp';
 import type { Obj } from '../model/types';
+import { rdpAvailability, RdpCheck, rdpOffered } from './rdp/availability';
 import type { SessionOptions } from './session';
+
+/**
+ * A button of an unavailable kind: switch to another kind (its id), or go
+ * to a section of the VM's Configure tab (its anchor, such as 'rdp').
+ */
+export type KindAction = { label: string; kind: string } | { label: string; configure: string };
 
 /** Whether a VM offers a console kind, and if not, why and what to do instead. */
 export type KindAvailability =
-  | { state: 'available' }
+  /**
+   * `note`: what the kind's check found, for the console type switch;
+   * `verified`: the check confirmed it (the switch lights up).
+   */
+  | { state: 'available'; note?: string; verified?: boolean }
+  /** The kind's check has not answered yet. */
+  | { state: 'checking'; icon: string; title: string; detail?: string }
   | {
       state: 'unavailable';
       icon: string;
       title: string;
       detail: string;
-      /** A button that switches to another kind (its id). */
-      action?: { label: string; kind: string };
+      action?: KindAction;
     };
 
 export const AVAILABLE: KindAvailability = { state: 'available' };
+
+/** What `availability` gets besides the VM. */
+export interface KindContext {
+  /** The VM's running instance. */
+  vmi?: Obj | null;
+  /** The last answer of the kind's check; absent until it answers. */
+  check?: unknown;
+}
+
+/**
+ * An asynchronous check of a VM (the remote desktop's: the guest bridge's
+ * rdpprobe), run while a console of the VM is shown, again every
+ * CHECK_EVERY_MS, and at once when its key changes.
+ */
+export interface KindCheck {
+  /** What the answer depends on; null when the VM needs no check. */
+  key: (vm: Obj, vmi: Obj | null) => string | null;
+  run: (vm: Obj) => Promise<unknown>;
+}
 
 /** What every console component takes. */
 export interface ConsoleProps {
@@ -75,7 +107,11 @@ export interface ConsoleKind {
   /** On the screen while `load` runs, when it takes a while (a download). */
   loading?: string;
   /** Whether this VM offers the kind; always, when absent. */
-  availability?: (vm: Obj) => KindAvailability;
+  availability?: (vm: Obj, ctx: KindContext) => KindAvailability;
+  /** The check whose answer `availability` gets. */
+  check?: KindCheck;
+  /** Whether the VM's Actions menu offers the kind; always, when absent. */
+  offered?: (vm: Obj, vmi: Obj | null) => boolean;
 }
 
 const KUBEVIRT_CONSOLE = { group: 'subresources.kubevirt.io', resource: 'virtualmachineinstances' } as const;
@@ -141,6 +177,17 @@ export const CONSOLE_KINDS = [
     // IronRDP (about 6 MB) is downloaded here, the first time a remote desktop opens.
     load: () => import('./rdp/RdpConsole').then(m => m.loadRdpConsole()),
     loading: 'Loading the remote desktop client',
+    // The VM's RDP settings, then the guest bridge's rdpprobe (rdp/availability.ts).
+    availability: (vm, ctx) => rdpAvailability(vm, ctx.vmi, ctx.check as RdpCheck | undefined),
+    check: {
+      key: (vm, vmi) => {
+        const s = rdpSettings(vm, vmi);
+        return s.enabled ? `${vm.metadata.namespace}/${vm.metadata.name}/${vmi?.metadata.uid ?? ''}/${s.port}` : null;
+      },
+      // Loaded on use: the call needs Headlamp's API client.
+      run: vm => import('./rdp/probe').then(m => m.readRdpProbe(vm.metadata.namespace as string, vm.metadata.name)),
+    },
+    offered: rdpOffered,
   },
 ] as const satisfies readonly ConsoleKind[];
 
@@ -158,9 +205,12 @@ export function consoleKind(id: string | undefined, kinds: readonly ConsoleKind[
   return kinds.find(k => k.id === id) ?? kinds[0];
 }
 
-export function kindAvailability(kind: ConsoleKind, vm: Obj): KindAvailability {
-  return kind.availability?.(vm) ?? AVAILABLE;
+export function kindAvailability(kind: ConsoleKind, vm: Obj, ctx: KindContext = {}): KindAvailability {
+  return kind.availability?.(vm, ctx) ?? AVAILABLE;
 }
+
+/** How often a kind's check runs while a console of the VM is shown (the guest bridge keeps rdpprobe's answer 30 s). */
+export const CHECK_EVERY_MS = 15000;
 
 /** The kind a VM page tab shows, if that tab is a console. */
 export function consoleKindOfTab(tab: string | undefined, kinds: readonly ConsoleKind[] = CONSOLE_KINDS): ConsoleKind | undefined {

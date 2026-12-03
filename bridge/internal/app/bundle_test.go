@@ -216,6 +216,10 @@ func TestTheBundleMatchesTheBridge(t *testing.T) {
 	if !strings.Contains(rulesOf(t, objs, "ClusterRole /hangar-guest-bridge"), "apiservices get,patch "+app.APIServiceName) {
 		t.Errorf("the ClusterRole does not give get and patch on the APIService %s", app.APIServiceName)
 	}
+	// The RDP gateway and probe read each VM's settings (its annotations).
+	if !strings.Contains(rulesOf(t, objs, "ClusterRole /hangar-guest-bridge"), "virtualmachines get ") {
+		t.Error("the ClusterRole does not give get on KubeVirt's virtualmachines")
+	}
 	if certs.APIServiceGVR.Group != "apiregistration.k8s.io" {
 		t.Errorf("APIServiceGVR %v", certs.APIServiceGVR)
 	}

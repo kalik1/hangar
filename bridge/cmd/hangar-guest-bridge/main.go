@@ -79,7 +79,8 @@ func main() {
 }
 
 // handlers serves guestinfo and guestfiles through one libvirt connection
-// per launcher pod on this node, and rdp over the cluster network.
+// per launcher pod on this node, and rdp and rdpprobe over the cluster
+// network, with each VM's RDP settings read from its VirtualMachine.
 // guestfiles records its changes as Events on the VMIs, rdp the start and
 // end of each session. RDP sessions end when the bridge stops.
 func handlers(podsDir string) app.HandlersFunc {
@@ -88,7 +89,7 @@ func handlers(podsDir string) app.HandlersFunc {
 		pool := agent.NewPool(agent.PoolConfig{Dial: dialer.Dial})
 		events := &guest.KubeRecorder{Events: env.Kube.CoreV1(), Node: env.NodeName}
 		files := &guestfiles.Handler{VMs: pool, Events: events}
-		gateway := &rdp.Handler{Events: events}
+		gateway := &rdp.Handler{VMs: env.Dynamic, Events: events}
 		go func() {
 			<-ctx.Done()
 			gateway.Close()
@@ -99,6 +100,7 @@ func handlers(podsDir string) app.HandlersFunc {
 			v1alpha1.SubresourceGuestInfo:  &guestinfo.Handler{VMs: pool},
 			v1alpha1.SubresourceGuestFiles: files,
 			v1alpha1.SubresourceRDP:        gateway,
+			v1alpha1.SubresourceRDPProbe:   gateway.Probe(),
 		}, nil
 	}
 }

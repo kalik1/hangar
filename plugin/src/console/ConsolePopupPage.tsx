@@ -19,10 +19,12 @@ import { useTokens } from '../ui/useTokens';
 import { useConsoleAccess } from './access';
 import { resolveCluster } from './cluster';
 import { ConsoleKindToggle } from './ConsoleKindToggle';
+import { ConsoleUnavailable } from './ConsoleUnavailable';
 import { KindConsole } from './KindConsole';
-import { ConsoleKind, consoleKind } from './kinds';
+import { ConsoleKind, consoleKind, KindAction } from './kinds';
 import { consolePopupKey, consolePopupTitle, POPUP_ROUTE_NAME } from './popup';
 import { useAnnouncePopup } from './popupPresence';
+import { useConsoleAvailability, useShownAvailability } from './useAvailability';
 import { useVmStatus } from './useVmStatus';
 
 export function ConsolePopupPage() {
@@ -35,6 +37,8 @@ export function ConsolePopupPage() {
   const status = useVmStatus(namespace, name, cluster);
   const vm = status.vm;
   const allowed = useConsoleAccess(namespace);
+  const availabilities = useConsoleAvailability(vm, status.vmi);
+  const availability = useShownAvailability(`${kind.id}/${vm?.metadata.uid ?? ''}/${status.vmi?.metadata.uid ?? ''}`, availabilities[kind.id]);
 
   useAnnouncePopup(consolePopupKey(cluster, namespace, name), kind.id);
 
@@ -58,9 +62,9 @@ export function ConsolePopupPage() {
   const switchKind = (k: ConsoleKind) =>
     history.replace(Router.createRouteURL(POPUP_ROUTE_NAME, { namespace, name, kind: k.id }));
 
-  /** Back to the VM in Hangar: in the window that opened this one when it is still there. */
-  const showInHangar = () => {
-    const url = history.createHref({ pathname: hrefFor('vm', namespace, name) });
+  /** Back to the VM in Hangar (a tab of it, an anchor in it): in the window that opened this one when it is still there. */
+  const showInHangar = (tab?: string, hash?: string) => {
+    const url = history.createHref({ pathname: hrefFor('vm', namespace, name, tab), hash });
     const opener = window.opener as Window | null;
     try {
       if (opener && !opener.closed) {
@@ -102,10 +106,10 @@ export function ConsolePopupPage() {
           </Box>
         )}
         <Box sx={{ flex: 1 }} />
-        <ConsoleKindToggle value={kind.id} onChange={switchKind} allowed={allowed} chassis />
+        <ConsoleKindToggle value={kind.id} onChange={switchKind} allowed={allowed} availability={availabilities} chassis />
         <Button
           size="small"
-          onClick={showInHangar}
+          onClick={() => showInHangar()}
           startIcon={<Icon icon="mdi:arrow-top-left" width={16} />}
           sx={{ textTransform: 'none', color: t.chassisText }}
         >
@@ -113,9 +117,17 @@ export function ConsolePopupPage() {
         </Button>
       </Box>
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', p: 1 }}>
-        {/* A console window exists to be typed into: it takes the keyboard. */}
-        {/* eslint-disable-next-line jsx-a11y/no-autofocus */}
-        <KindConsole key={`${kind.id}-${namespace}/${name}`} kind={kind} namespace={namespace} name={name} cluster={cluster} autoFocus minHeight={200} onRequestPowerOn={powerOn} onRequestResume={resume} />
+        {availability.state !== 'available' ? (
+          <ConsoleUnavailable
+            reason={availability}
+            minHeight={200}
+            onAction={(a: KindAction) => ('kind' in a ? switchKind(consoleKind(a.kind)) : showInHangar('configure', a.configure))}
+          />
+        ) : (
+          // A console window exists to be typed into: it takes the keyboard.
+          // eslint-disable-next-line jsx-a11y/no-autofocus
+          <KindConsole key={`${kind.id}-${namespace}/${name}`} kind={kind} namespace={namespace} name={name} cluster={cluster} autoFocus minHeight={200} onRequestPowerOn={powerOn} onRequestResume={resume} />
+        )}
       </Box>
     </Box>
   );

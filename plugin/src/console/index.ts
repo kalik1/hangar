@@ -4,7 +4,8 @@
  */
 
 export { CONSOLE_KINDS, consoleKind, consoleKindOfTab, kindAvailability, resolveKind } from './kinds';
-export type { ConsoleKind, ConsoleKindId, ConsoleKindRef, ConsoleProps, KindAvailability } from './kinds';
+export type { ConsoleKind, ConsoleKindId, ConsoleKindRef, ConsoleProps, KindAction, KindAvailability } from './kinds';
+export { useConsoleAvailability, useShownAvailability } from './useAvailability';
 export { useConsoleAccess } from './access';
 export type { ConsoleAccess } from './access';
 export { ConsoleKindToggle } from './ConsoleKindToggle';

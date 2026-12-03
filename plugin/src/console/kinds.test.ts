@@ -112,10 +112,23 @@ describe('console kinds: availability', () => {
     expect(kindAvailability(consoleKind('serial'), vm({ autoattachGraphicsDevice: false }))).toEqual({ state: 'available' });
   });
 
-  it('every console is available on a VM with a graphics card', () => {
-    for (const k of CONSOLE_KINDS) {
+  it('the graphical and serial consoles are available on a VM with a graphics card', () => {
+    for (const k of CONSOLE_KINDS.filter(k => k.id !== 'rdp')) {
       expect(kindAvailability(k, vm())).toEqual({ state: 'available' });
       expect(kindAvailability(k, vm({ autoattachGraphicsDevice: true }))).toEqual({ state: 'available' });
     }
+  });
+
+  it('the remote desktop follows the VM’s RDP settings, then its check (rdp/availability.ts)', () => {
+    const rdp = consoleKind('rdp');
+    const win = { ...vm(), metadata: { name: 'win-01', namespace: 'demo', annotations: { 'hangar.magesgate.com/os': 'windows' } } } as Obj;
+    expect(kindAvailability(rdp, vm())).toMatchObject({ state: 'unavailable', title: 'Remote desktop is off for web-01' });
+    expect(rdp.check?.key(vm(), null)).toBeNull();
+    expect(kindAvailability(rdp, win)).toMatchObject({ state: 'checking' });
+    expect(rdp.check?.key(win, null)).toBe('demo/win-01//3389');
+    const ok = { kind: 'answer', probe: { available: true, reason: 'ok', address: '10.0.0.5', port: 3389, protocols: ['hybrid_ex'], nla: true, checkedAt: '' } };
+    expect(kindAvailability(rdp, win, { check: ok })).toMatchObject({ state: 'available' });
+    expect(rdp.offered?.(win, null)).toBe(true);
+    expect(rdp.offered?.(vm(), null)).toBe(false);
   });
 });

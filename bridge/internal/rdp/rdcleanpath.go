@@ -26,6 +26,9 @@ const (
 	// ErrorNoTLS: the server offers only standard RDP security, without
 	// TLS, which the gateway does not support.
 	ErrorNoTLS = 16386
+	// ErrorDisabled: RDP is off for the VM (its settings, see
+	// AnnotationMode); the gateway does not connect.
+	ErrorDisabled = 16387
 )
 
 // Windows socket errors an RDCleanPath error carries for an unreachable

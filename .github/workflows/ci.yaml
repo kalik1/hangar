@@ -327,6 +327,23 @@ jobs:
           cache-from: type=gha,scope=bridge-e2e
           cache-to: type=gha,mode=max,scope=bridge-e2e
 
+      # The guest the RDP probe reaches: the test's fake RDP server, from
+      # the same builder stage (cached above).
+      - name: Build the fake RDP server's image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile.bridge
+          target: fake-rdp
+          platforms: linux/amd64
+          build-args: |
+            BRIDGE_VERSION=e2e
+          push: false
+          load: true
+          provenance: false
+          tags: localhost/hangar-fake-rdp:e2e
+          cache-from: type=gha,scope=bridge-e2e
+
       # Only kind itself: the script makes its own cluster.
       - name: Install kind
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
@@ -335,4 +352,4 @@ jobs:
           install_only: true
 
       - name: Smoke test
-        run: .github/scripts/bridge-e2e.sh localhost/hangar-guest-bridge:e2e
+        run: .github/scripts/bridge-e2e.sh localhost/hangar-guest-bridge:e2e localhost/hangar-fake-rdp:e2e
