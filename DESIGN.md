@@ -163,8 +163,10 @@ history keeps growing, the tasks keep being followed.
     checks, and when the VM does not answer, the console's place says why
     (RDP off for the VM, no address yet, nothing on the port, no answer in
     time, not an RDP server, no guest bridge) with "Open the RDP settings"
-    (Configure, `#rdp`); a VM that does not run is left to the console,
-    which offers to power it on; a role without `rdpprobe`, or a failed
+    (Configure, `#rdp`) and, for a Windows guest on whose port nothing
+    answers, "Turn on Remote Desktop", with the same dialog as Configure's
+    (`console/rdp/GuestSetup.tsx`); a VM that does not run is left to the
+    console, which offers to power it on; a role without `rdpprobe`, or a failed
     check, never blocks it. Once a console has been shown for the VM and
     its instance, a later failed check does not take it away
     (`useShownAvailability`). The switch lights the RDP button when the VM
@@ -191,6 +193,13 @@ history keeps growing, the tasks keep being followed.
     changed, so a mode or port change leaves a hand-written one alone).
     An annotation that is not a JSON object, or a known key that is not
     true or false, is called out with what the console uses instead.
+    For Windows guests, "In Windows" (`views/vm/RdpSetup.tsx`) has the two
+    things Hangar sets up in the guest through its agent: Turn on Remote
+    Desktop, and 60 frames per second. Each shows its state, read from the
+    guest when the panel opens (not polled: it starts PowerShell there),
+    and its dialog lists what changes, value by value, before it changes
+    it, then the result; Undo does the same. Without the role, the guest
+    agent or a running VM, or on Windows Home, the section says why.
   - Remote desktop settings (toolbar → Settings, `console/rdp/RdpSettingsMenu.tsx`):
     a switch per option the console offers, at its effective value (the
     user's choice, else the VM's default, else Hangar's; a line under it
@@ -945,7 +954,8 @@ plugin/
 distribution/node-agent/     the host agent: DaemonSet, agent.sh (bind, inventory), render.awk (JSON)
 distribution/guest-bridge/   the guest bridge's DaemonSet, Service, APIService and RBAC;
                              flowcontrol.yaml: the remote desktop's API priority level
-bridge/                      the guest bridge (Go): an aggregated API server for the guest agent,
+bridge/                      the guest bridge (Go): an aggregated API server for the guest agent
+                             (internal/guestinfo, guestfiles, guestsetup),
                              and the RDP gateway (internal/rdp); cmd/fake-rdp and internal/fakerdp:
                              a fake RDP server for tests and CI's kind e2e
 third_party/ironrdp/         IronRDP's pin (upstream.env), Hangar's patch queue (patches/) and
@@ -1046,6 +1056,20 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, iro
   `RDPSessionEnded` (the user, the duration, why it ended, the bytes each
   way), through the recorder guestfiles uses; refused connections leave
   none, and only the bridge's log says why.
+- Hangar sets up Windows for the remote desktop itself, with two fixed
+  actions (`bridge/internal/guestsetup`), not a way to run commands. A
+  call to `guestsetup` carries an action's name and nothing else, and its
+  PowerShell scripts take no parameters, so nothing a client sends can
+  become code. GET, PUT and DELETE are three verbs (read, apply, undo), so
+  a role can have the first alone. `hangar-guest-admin` has them: it
+  already writes every file in the guest, so they give it nothing new. What
+  a value was before Hangar changed it is noted in the guest's registry, not
+  in the cluster: it goes with the disk (snapshots, clones, restores), and
+  the bridge keeps no state and needs no right to write the VM. Undo puts
+  back only what still is as Hangar set it. Whether a restart is pending
+  comes from a volatile registry key, which Windows drops when it restarts.
+  The firewall rules are found by their group's id, the same in every
+  language of Windows.
 - The remote desktop's clipboard is Hangar's, not IronRDP's component's:
   that one decides once per element from the browser (no clipboard at all
   on plain http, text only in Firefox and Safari), while a paste event

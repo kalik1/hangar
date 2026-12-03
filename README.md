@@ -129,7 +129,8 @@ data when it is longer than KubeVirt takes inline (2,048 bytes); no role
 reads, lists or changes Secrets. With the guest bridge (below),
 `hangar-viewer` also reads what a VM's guest agent reports and whether it
 answers remote desktop, `hangar-vm-operator` opens remote desktops, and
-`hangar-guest-admin` gives the files inside VMs.
+`hangar-guest-admin` gives the files inside VMs, and turns on Remote Desktop
+in Windows guests.
 
 ```bash
 kubectl apply -f distribution/rbac.yaml
@@ -176,12 +177,13 @@ filesystems). Hangar's guest bridge gives the rest, and the files inside
 the VM, to the users RBAC allows: a DaemonSet in `hangar-system` (image
 `ghcr.io/kalik1/hangar-guest-bridge:<version>`, amd64 and arm64) that
 serves an aggregated API, `subresources.hangar.magesgate.com/v1alpha1`,
-with four subresources of KubeVirt's `virtualmachineinstances`:
+with five subresources of KubeVirt's `virtualmachineinstances`:
 
 | Subresource | Verbs | Role |
 |---|---|---|
 | `guestinfo` | get | `hangar-viewer` (and the roles that include it) |
 | `guestfiles` | get, create, update, delete | `hangar-guest-admin` |
+| `guestsetup` | get, update, delete | `hangar-guest-admin` |
 | `rdp` | get (a websocket) | `hangar-vm-operator` (and `hangar-vm-admin`) |
 | `rdpprobe` | get | `hangar-viewer` (and the roles that include it) |
 
@@ -325,7 +327,10 @@ load.
 It needs the guest bridge (above; without it Hangar offers no remote
 desktop at all), the role `hangar-vm-operator` (or
 `hangar-vm-admin`), and in a Windows guest (Pro, Enterprise, Education or
-Server; Home has no RDP server):
+Server; Home has no RDP server) the points below. Hangar sets up the first
+three itself, through the guest agent: **Configure → Remote desktop (RDP) →
+In Windows → Turn on Remote Desktop**, also offered on the console's screen
+when a Windows guest does not answer.
 
 - **Remote Desktop on**: Settings → System → Remote Desktop, or in an
   administrator PowerShell:
@@ -353,11 +358,35 @@ Optional, for a smoother Windows guest:
 - **the graphics card's driver**, in a VM with its own graphics card:
   Windows Update usually installs it by itself after a while, or use the
   vendor's installer;
-- **60 frames per second**: Windows limits remote sessions to 30. Set the
+- **60 frames per second**: Windows limits remote sessions to 30. Hangar
+  lifts that (Configure → Remote desktop (RDP) → In Windows), or set the
   DWORD `DWMFRAMEINTERVAL` to 15 (decimal) under
   `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations`, then
   restart Windows. In an administrator PowerShell:
   `New-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations' DWMFRAMEINTERVAL -PropertyType DWord -Value 15 -Force`.
+
+Hangar sets up Windows itself in **Configure → Remote desktop (RDP) → In
+Windows**, which has two actions for a running Windows guest with its guest
+agent, for users with `hangar-guest-admin` on the VM. Each shows its state,
+says exactly what it changes before you confirm, and can be undone:
+
+- **Turn on Remote Desktop**: connections allowed (`fDenyTSConnections` 0),
+  Network Level Authentication required, the service Remote Desktop
+  Services enabled and running, and Windows' own firewall rules for Remote
+  Desktop on. It works at once. Windows Home has no Remote Desktop server,
+  and a policy that keeps Remote Desktop off wins: Hangar says so and
+  changes nothing;
+- **60 frames per second**: `DWMFRAMEINTERVAL` 15. It applies after Windows
+  restarts; Hangar never restarts it.
+
+Undo puts back what each value was before Hangar changed it (noted in the
+guest, under `HKEY_LOCAL_MACHINE\SOFTWARE\Hangar`), and leaves what someone
+changed since. Remote Desktop that was on before Hangar stays on; 60 frames
+per second that you set by hand can be undone too. Hangar sets nothing else
+in the guest: no drivers, no security features, no commands of yours. The bridge runs its own scripts only (`guestsetup` takes the name of
+an action, nothing more), and each change leaves an Event on the VM instance
+with who and what (`GuestSetupApplied`, `GuestSetupUndone`, or
+`GuestSetupFailed` when it did not end well).
 
 Windows desktop editions have one interactive session: signing in over RDP
 locks the VM's own screen (the graphical console shows the lock screen),

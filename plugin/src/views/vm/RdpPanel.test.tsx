@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { linuxVm, linuxVmi } from '../../model/guestinfo.fixture';
+import { GuestSetup, SetupState } from '../../model/guestsetup';
 import { RDP_OPTION_KEYS, RDP_OPTIONS } from '../../model/rdpOptions';
 import { Obj } from '../../model/types';
 import { RdpPanel } from './RdpPanel';
@@ -18,6 +19,8 @@ vi.mock('../../api/actions', () => ({
     state.patches.push(patch);
   }),
 }));
+const guest = vi.hoisted(() => ({ read: vi.fn(), change: vi.fn() }));
+vi.mock('../../api/guestsetup', () => ({ readGuestSetup: guest.read, changeGuestSetup: guest.change }));
 vi.mock('../../shell/settings', () => ({ useK8s: () => false }));
 // configParts' other helpers save disks through the cluster.
 vi.mock('../../api/protection', () => ({ labelDisks: vi.fn() }));
@@ -42,6 +45,8 @@ const port = () => screen.getByRole('textbox', { name: 'RDP port' }) as HTMLInpu
 beforeEach(() => {
   state.canPatch = true;
   state.patches = [];
+  guest.read.mockReset().mockResolvedValue({ kind: 'absent' });
+  guest.change.mockReset();
 });
 
 describe('Configure → Remote desktop (RDP)', () => {
@@ -64,7 +69,7 @@ describe('Configure → Remote desktop (RDP)', () => {
     act(() => tips.focus());
     const text = (await screen.findByRole('tooltip')).textContent;
     expect(text).toContain("the graphics card's driver");
-    expect(text).toContain('30 frames per second');
+    expect(text).toContain('60 frames per second, below');
   });
 
   it('no Windows tips for other guests', () => {
@@ -116,6 +121,86 @@ describe('Configure → Remote desktop (RDP)', () => {
     expect(port().disabled).toBe(true);
     expect(screen.getByText(/Your role does not allow changing them/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+});
+
+const setup: GuestSetup = {
+  actions: [
+    { name: 'remote-desktop', state: 'on', settings: [{ name: 'connections', value: 'allowed', undo: 'refused' }] },
+    { name: 'frame-rate', state: 'off', settings: [{ name: 'frame-interval', value: 'default', apply: '15' }] },
+  ],
+};
+const answered: SetupState = { kind: 'ok', canApply: true, canUndo: true, setup };
+
+describe('Configure → Remote desktop (RDP): what Hangar sets up in Windows', () => {
+  const windows = () => vmWith({ 'hangar.magesgate.com/os': 'windows' });
+  const win = (): Obj => {
+    const vmi = linuxVmi() as Obj;
+    vmi.status = { ...vmi.status, phase: 'Running', nodeName: 'node-a', guestOSInfo: { id: 'mswindows' } };
+    return vmi;
+  };
+  const row = (name: string) => screen.getByRole('group', { name });
+
+  it('shows each action with its state, applies one after saying what changes, and shows the result', async () => {
+    guest.read.mockResolvedValue(answered);
+    guest.change.mockResolvedValue({
+      actions: [
+        setup.actions[0],
+        { name: 'frame-rate', state: 'on', restartNeeded: true, settings: [{ name: 'frame-interval', value: '15', undo: 'default' }] },
+      ],
+    });
+    show(windows(), win());
+    await screen.findByRole('group', { name: 'Remote Desktop in Windows' });
+    expect(row('Remote Desktop in Windows').textContent).toContain('On');
+    expect(row('60 frames per second').textContent).toContain('Off');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Set 60 frames per second' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('DWMFRAMEINTERVAL: not set (30 frames per second) → 15 (60 frames per second)');
+    expect(dialog.textContent).toContain('It applies after Windows restarts. Hangar does not restart it.');
+    expect(guest.change).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Set 60 frames per second' }));
+    await within(dialog).findByRole('status');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(row('60 frames per second').textContent).toContain('Set. It applies after Windows restarts.');
+    expect(guest.change.mock.calls).toEqual([[windows().metadata.namespace, windows().metadata.name, 'frame-rate', false]]);
+  });
+
+  it('undoes what Hangar set, after saying what it puts back', async () => {
+    guest.read.mockResolvedValue(answered);
+    guest.change.mockResolvedValue(setup);
+    show(windows(), win());
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo: turn off Remote Desktop' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Remote Desktop connections: allowed → refused');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Undo' }));
+    await within(dialog).findByRole('status');
+    expect(guest.change.mock.calls[0].slice(2)).toEqual(['remote-desktop', true]);
+  });
+
+  it('says why when the VM is off, and asks the guest nothing', () => {
+    show(windows(), null);
+    expect(screen.getByText(/The VM is not running/)).toBeTruthy();
+    expect(guest.read).not.toHaveBeenCalled();
+  });
+
+  it('says why without the role, and why a read failed, with a way to try again', async () => {
+    guest.read.mockResolvedValue({ kind: 'forbidden' });
+    const { unmount } = show(windows(), win());
+    expect(await screen.findByText(/Your role does not allow this on this VM/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    unmount();
+    guest.read.mockResolvedValueOnce({ kind: 'failed', message: 'The guest agent is not connected.' }).mockResolvedValue(answered);
+    show(windows(), win());
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('group', { name: '60 frames per second' })).toBeTruthy();
+  });
+
+  it('is for Windows guests', () => {
+    show(vmWith({ 'hangar.magesgate.com/rdp': 'on' }));
+    expect(screen.queryByText('In Windows')).toBeNull();
+    expect(guest.read).not.toHaveBeenCalled();
   });
 });
 

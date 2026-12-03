@@ -122,6 +122,8 @@ export function ConsolePopupPage() {
         {availability.state !== 'available' ? (
           <ConsoleUnavailable
             reason={availability}
+            vm={vm}
+            vmi={status.vmi}
             minHeight={200}
             onAction={(a: KindAction) => ('kind' in a ? switchKind(consoleKind(a.kind)) : showInHangar('configure', a.configure))}
           />
