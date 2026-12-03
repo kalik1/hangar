@@ -6,12 +6,15 @@
  * stored. One connection at a time, at a fixed size; when a session ends,
  * an overlay says why and offers Reconnect, which leads back to the
  * sign-in: nothing reconnects on its own (session.ts, manualConnect).
+ * The clipboard is shared both ways: text, formatted text and pictures
+ * (useRdpClipboard.ts).
  */
 
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import React from 'react';
 import { useTokens } from '../../ui/useTokens';
+import { ClipboardTray } from '../ClipboardTray';
 import { IronRdp, loadIronRdp } from '../ironrdp';
 import type { ConsoleProps } from '../kinds';
 import {
@@ -30,8 +33,10 @@ import { rdpPath } from '../paths';
 import { resolveCluster, useConsoleSession } from '../useConsoleSession';
 import { mountRemoteDesktop, RDP_PROTOCOL, RemoteDesktop } from './client';
 import { connectError, sessionEnd } from './endReason';
+import { pastedPicture } from './hostClipboard';
 import { connectionDesktopSize, DesktopSize, readUserName, userNameKey, writeUserName } from './signIn';
 import { headlampSocket } from './socket';
+import { useRdpClipboard } from './useRdpClipboard';
 
 /** What a connection needs from the sign-in; dropped once IronRDP has it. */
 export interface Credentials {
@@ -106,6 +111,8 @@ export function RdpConsole(props: RdpConsoleProps) {
   const [focusSignIn, setFocusSignIn] = React.useState(autoFocus);
   const live = React.useRef({ autoFocus });
   live.current = { autoFocus };
+  const [clipAnchor, setClipAnchor] = React.useState<HTMLElement | null>(null);
+  const clip = useRdpClipboard({ screenRef, desktop: () => desktopRef.current, vmName: name });
 
   const active = session.phase === 'connecting' || session.phase === 'connected';
   const connected = session.phase === 'connected';
@@ -120,6 +127,7 @@ export function RdpConsole(props: RdpConsoleProps) {
     let desktop: RemoteDesktop | null = null;
     byUser.current = false;
     setDisconnecting(false);
+    clip.session();
     const fail = (e: unknown) => {
       if (!disposed) dispatch({ type: 'failed', epoch, message: connectError(e) });
     };
@@ -129,7 +137,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         return;
       }
       try {
-        desktop = await mountRemoteDesktop(host, ironrdp);
+        desktop = await mountRemoteDesktop(host, ironrdp, { clipboard: clip.hooks });
         if (disposed) {
           desktop.dispose();
           return;
@@ -175,6 +183,7 @@ export function RdpConsole(props: RdpConsoleProps) {
       if (desktopRef.current === desktop) desktopRef.current = null;
       setResolution(null);
       setFocused(false);
+      clip.ended();
     };
     // A new connection per epoch; the rest is read through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -210,7 +219,9 @@ export function RdpConsole(props: RdpConsoleProps) {
     reconnect();
   };
 
-  const statusExtra = connected && resolution ? `${resolution.width}×${resolution.height}` : undefined;
+  const statusExtra = !connected
+    ? undefined
+    : clip.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
   const canType = view.interactive;
   const notConnected = 'Available when the remote desktop is connected';
 
@@ -234,6 +245,18 @@ export function RdpConsole(props: RdpConsoleProps) {
           tooltip={canType ? 'Send Ctrl+Alt+Del' : notConnected}
         />
         <ToolTextButton
+          icon="mdi:clipboard-text-outline"
+          label="Clipboard"
+          dot={clip.state.vm?.unseen ? '#2FBF71' : undefined}
+          onClick={e => {
+            setClipAnchor(e.currentTarget);
+            clip.seen();
+          }}
+          aria-haspopup="dialog"
+          aria-expanded={!!clipAnchor}
+          tooltip={clip.status.tooltip}
+        />
+        <ToolTextButton
           icon="mdi:lan-disconnect"
           label="Disconnect"
           onClick={disconnect}
@@ -249,7 +272,14 @@ export function RdpConsole(props: RdpConsoleProps) {
         />
       </ConsoleToolbar>
       <Bezel focused={focused}>
-        <Box ref={screenRef} sx={{ position: 'absolute', inset: 0, display: 'flex' }} />
+        <Box ref={screenRef} sx={{ position: 'absolute', inset: 0, display: 'flex' }}>
+          <textarea
+            ref={clip.sinkRef}
+            aria-hidden
+            tabIndex={-1}
+            style={{ position: 'absolute', left: -9999, top: 0, width: 1, height: 1, opacity: 0 }}
+          />
+        </Box>
         {session.phase === 'ready' && view.message === null && (
           <SignInForm
             vm={name}
@@ -270,6 +300,18 @@ export function RdpConsole(props: RdpConsoleProps) {
           />
         )}
       </Bezel>
+      <ClipboardTray
+        anchorEl={clipAnchor}
+        onClose={() => setClipAnchor(null)}
+        status={clip.status}
+        vmText={clip.vmText}
+        vmTextAt={clip.state.vm?.at ?? null}
+        vmPicture={clip.vmPicture}
+        canType={connected && clip.status.shared}
+        onSend={clip.sendFromTray}
+        onCopy={clip.copyVmToHost}
+        pictureFromPaste={pastedPicture}
+      />
     </ConsoleShell>
   );
 }

@@ -7,6 +7,7 @@
  */
 
 import type { IronRdp, IronRdpBackend } from '../ironrdp';
+import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
 import type { DesktopSize } from './signIn';
 
 /** The websocket subprotocol of the guest bridge's rdp subresource. */
@@ -78,6 +79,8 @@ export interface RemoteDesktop {
   focus(): void;
   /** Removes the element. */
   dispose(): void;
+  /** The running session's clipboard and keyboard (clipboardChannel.ts); null when mounted without clipboard hooks. */
+  clipboard: ClipboardChannel | null;
 }
 
 /** IronRDP's UserInteraction, as far as the console uses it. */
@@ -91,11 +94,17 @@ interface UserInteraction {
 
 /**
  * Puts an <iron-remote-desktop> in host and waits until it is ready to
- * connect.
+ * connect. With clipboard hooks, its sessions share the clipboard through
+ * Hangar (clipboardChannel.ts).
  */
-export function mountRemoteDesktop(host: HTMLElement, ironrdp: IronRdp, timeoutMs = 15000): Promise<RemoteDesktop> {
+export function mountRemoteDesktop(
+  host: HTMLElement,
+  ironrdp: IronRdp,
+  { clipboard, timeoutMs = 15000 }: { clipboard?: ClipboardHooks; timeoutMs?: number } = {}
+): Promise<RemoteDesktop> {
   const el = document.createElement('iron-remote-desktop') as HTMLElement & { module?: unknown };
-  el.module = ironrdp.backend.Backend;
+  const wrapped = clipboard ? withClipboard(ironrdp.backend.Backend as IronBackendModule, clipboard) : null;
+  el.module = wrapped ? wrapped.module : ironrdp.backend.Backend;
   el.setAttribute('scale', 'fit');
   el.setAttribute('flexcenter', 'true');
   el.setAttribute('verbose', 'false');
@@ -112,7 +121,7 @@ export function mountRemoteDesktop(host: HTMLElement, ironrdp: IronRdp, timeoutM
       e => {
         clearTimeout(timer);
         const ui = (e as CustomEvent<{ irgUserInteraction: UserInteraction }>).detail.irgUserInteraction;
-        resolve(remoteDesktop(el, ui, ironrdp.backend));
+        resolve(remoteDesktop(el, ui, ironrdp.backend, wrapped?.channel ?? null));
       },
       { once: true }
     );
@@ -120,8 +129,14 @@ export function mountRemoteDesktop(host: HTMLElement, ironrdp: IronRdp, timeoutM
   });
 }
 
-function remoteDesktop(el: HTMLElement, ui: UserInteraction, backend: IronRdpBackend): RemoteDesktop {
+function remoteDesktop(
+  el: HTMLElement,
+  ui: UserInteraction,
+  backend: IronRdpBackend,
+  clipboard: ClipboardChannel | null
+): RemoteDesktop {
   return {
+    clipboard,
     async connect(o) {
       const info = await ui.connect(sessionConfig(ui.configBuilder(), backend as Extensions, o));
       ui.setVisibility(true);
