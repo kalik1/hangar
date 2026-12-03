@@ -204,7 +204,7 @@ func TestWebsocketRefusals(t *testing.T) {
 		{"a caller without the permission", proxyCert, "vm-local/echosocket", asUser("alice"), http.StatusForbidden},
 		{"not through the API server", nil, "vm-local/echosocket", asUser("root"), http.StatusUnauthorized},
 		{"a missing VMI", proxyCert, "vm-missing/echosocket", asUser("root"), http.StatusNotFound},
-		{"a subresource the bridge does not serve", proxyCert, "vm-local/rdp", asUser("root"), http.StatusNotFound},
+		{"a subresource the bridge does not serve", proxyCert, "vm-local/vnc", asUser("root"), http.StatusNotFound},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

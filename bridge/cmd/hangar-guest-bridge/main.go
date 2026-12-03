@@ -1,7 +1,7 @@
 // Command hangar-guest-bridge is Hangar's guest bridge: an aggregated API,
-// served by a DaemonSet, that gives each VM's guest agent to the users RBAC
-// allows, as subresources of KubeVirt's virtualmachineinstances in the group
-// subresources.hangar.magesgate.com.
+// served by a DaemonSet, that gives each VM's guest agent and remote desktop
+// to the users RBAC allows, as subresources of KubeVirt's
+// virtualmachineinstances in the group subresources.hangar.magesgate.com.
 package main
 
 import (
@@ -23,6 +23,7 @@ import (
 	"github.com/kalik1/hangar/bridge/internal/guestfiles"
 	"github.com/kalik1/hangar/bridge/internal/guestinfo"
 	"github.com/kalik1/hangar/bridge/internal/launcher"
+	"github.com/kalik1/hangar/bridge/internal/rdp"
 )
 
 // version is set at build time: -ldflags "-X main.version=v0.2.0".
@@ -78,8 +79,9 @@ func main() {
 }
 
 // handlers serves guestinfo and guestfiles through one libvirt connection
-// per launcher pod on this node. guestfiles records its changes as Events
-// on the VMIs.
+// per launcher pod on this node, and rdp over the cluster network.
+// guestfiles records its changes as Events on the VMIs. RDP sessions end
+// when the bridge stops.
 func handlers(podsDir string) app.HandlersFunc {
 	return func(ctx context.Context, env app.Env) (map[string]guest.Handler, error) {
 		dialer := &launcher.Dialer{PodsDir: podsDir}
@@ -88,14 +90,17 @@ func handlers(podsDir string) app.HandlersFunc {
 			VMs:    pool,
 			Events: &guestfiles.KubeRecorder{Events: env.Kube.CoreV1(), Node: env.NodeName},
 		}
+		gateway := &rdp.Handler{}
 		go func() {
 			<-ctx.Done()
+			gateway.Close()
 			files.Close()
 			pool.Close()
 		}()
 		return map[string]guest.Handler{
 			v1alpha1.SubresourceGuestInfo:  &guestinfo.Handler{VMs: pool},
 			v1alpha1.SubresourceGuestFiles: files,
+			v1alpha1.SubresourceRDP:        gateway,
 		}, nil
 	}
 }

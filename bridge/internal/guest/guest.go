@@ -3,10 +3,11 @@
 //
 // The server authenticates and authorizes each call, finds the node the VMI
 // runs on, and forwards the call to the bridge on that node when it is not
-// its own. A Handler is called only on the bridge of the VMI's node, with the
-// VMI resolved into a Target, and only with a verb its subresource accepts
-// (see v1alpha1.Subresources). It builds every guest command itself from
-// typed parameters.
+// its own. A Handler is called only on the bridge of the VMI's node (any
+// bridge for a subresource marked AnyNode, which reaches the guest over the
+// cluster network), with the VMI resolved into a Target, and only with a
+// verb its subresource accepts (see v1alpha1.Subresources). It builds every
+// guest command itself from typed parameters.
 package guest
 
 import (
@@ -32,11 +33,16 @@ type Target struct {
 	UID       types.UID
 	// Phase is the VMI's status.phase, such as "Running".
 	Phase string
-	// Node is the node the VMI runs on. A Handler always runs on it.
+	// Node is the node the VMI runs on. A Handler runs on it, unless its
+	// subresource is AnyNode.
 	Node string
 	// Pods are the UIDs of the VMI's virt-launcher pods on Node, from
 	// status.activePods, sorted. There is one, except around a migration.
 	Pods []types.UID
+	// Address is the guest's IP on the cluster network: the pod IP with
+	// masquerade binding on the pod network, or else the first IP the
+	// guest agent reports. Empty when the VMI reports none.
+	Address string
 }
 
 // String returns "namespace/name".

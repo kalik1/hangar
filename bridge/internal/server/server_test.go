@@ -209,6 +209,8 @@ func (f *fakeSAR) review(sar *authorizationv1.SubjectAccessReview) {
 			allowed = ok && ra.Subresource == "guestinfo" && ra.Verb == "get" && ra.Name == "vm-local"
 		case "bob": // hangar-guest-admin
 			allowed = ok && ra.Subresource == "guestfiles"
+		case "olga": // hangar-vm-operator: guestinfo and rdp
+			allowed = ok && (ra.Subresource == "guestinfo" || ra.Subresource == "rdp") && ra.Verb == "get"
 		case "root":
 			allowed = ok
 		}
@@ -636,6 +638,7 @@ func TestDiscovery(t *testing.T) {
 	want := []metav1.APIResource{
 		{Name: "virtualmachineinstances/guestinfo", Namespaced: true, Kind: "GuestInfo", Verbs: metav1.Verbs{"get"}},
 		{Name: "virtualmachineinstances/guestfiles", Namespaced: true, Kind: "GuestFiles", Verbs: metav1.Verbs{"get", "create", "update", "delete"}},
+		{Name: "virtualmachineinstances/rdp", Namespaced: true, Kind: "RDPSession", Verbs: metav1.Verbs{"get"}},
 	}
 	if list.GroupVersion != "subresources.hangar.magesgate.com/v1alpha1" || fmt.Sprint(list.APIResources) != fmt.Sprint(want) {
 		t.Errorf("APIResourceList %+v", list)
@@ -674,7 +677,7 @@ func TestDiscovery(t *testing.T) {
 	for _, s := range parent.Subresources {
 		subs = append(subs, fmt.Sprintf("%s:%s:%v", s.Subresource, s.ResponseKind.Kind, s.Verbs))
 	}
-	if strings.Join(subs, " ") != "guestinfo:GuestInfo:[get] guestfiles:GuestFiles:[get create update delete]" {
+	if strings.Join(subs, " ") != "guestinfo:GuestInfo:[get] guestfiles:GuestFiles:[get create update delete] rdp:RDPSession:[get]" {
 		t.Errorf("subresources %v", subs)
 	}
 
