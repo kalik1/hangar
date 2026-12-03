@@ -487,14 +487,20 @@ export function driveServer({
     for await (const child of src.handle.values()) if (!SWAP_FILE.test(child.name)) await copyEntry(entryOf(child), dst, child.name);
   }
 
-  /** Moves with the browser's move() where it can, else copies and removes (folders in some browsers). */
+  /**
+   * Moves with the browser's move() where it can, else copies and removes:
+   * Chromium has no move() for folders in some versions, and headless
+   * Chrome 124 refuses every move() with NotAllowedError. Without the
+   * folder's permission the copy fails the same way; the copy goes through
+   * the browser's own checks of written files.
+   */
   async function moveEntry(src: Entry, from: FolderHandle, fromName: string, to: FolderHandle, toName: string) {
     if (typeof src.handle.move === 'function') {
       try {
         await src.handle.move(to, toName);
         return;
       } catch (e) {
-        if (isNamed(e, 'NotAllowedError', 'SecurityError', 'NotFoundError', 'NoModificationAllowedError', 'QuotaExceededError')) throw e;
+        if (isNamed(e, 'NotFoundError', 'NoModificationAllowedError', 'QuotaExceededError')) throw e;
       }
     }
     await copyEntry(src, to, toName);

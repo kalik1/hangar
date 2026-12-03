@@ -344,6 +344,17 @@ describe('renaming', () => {
     }
   });
 
+  it("renames by copying where the browser refuses move() (headless Chrome 124 refuses it everywhere)", async () => {
+    const d = await drive({ '~WRL0001.tmp': 'saved text', docs: { 'a.txt': 'x' } }, { refuseMove: true, moveDirs: true });
+    const file = await d.open('\\~WRL0001.tmp');
+    expect((await d.call(file, { op: 'rename', to: '\\report.docx', replace: false })).status).toBe(NT.SUCCESS);
+    await d.close(file);
+    const dir = await d.open('\\docs', OPEN, DIRECTORY);
+    expect((await d.call(dir, { op: 'rename', to: '\\papers', replace: false })).status).toBe(NT.SUCCESS);
+    await d.close(dir);
+    expect([d.fs.names('shared'), d.fs.text('shared/report.docx'), d.fs.text('shared/papers/a.txt')]).toEqual([['papers', 'report.docx'], 'saved text', 'x']);
+  });
+
   it('refuses to move a folder into itself', async () => {
     const d = await drive({ docs: { sub: {} } });
     const id = await d.open('\\docs', OPEN, DIRECTORY);

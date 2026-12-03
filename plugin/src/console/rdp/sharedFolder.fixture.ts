@@ -69,6 +69,8 @@ export interface MemoryFolderOptions {
   /** Whether handles have move() (Chromium: files; folders maybe not). */
   moveFiles?: boolean;
   moveDirs?: boolean;
+  /** move() refuses with NotAllowedError, as headless Chrome 124 does in every case. */
+  refuseMove?: boolean;
 }
 
 /**
@@ -111,6 +113,7 @@ export function memoryFolder(tree: Tree, options: MemoryFolderOptions = {}) {
   function move(path: string[], kind: 'file' | 'directory') {
     return async (dest: { _path: string[] }, name: string) => {
       guard();
+      if (options.refuseMove) throw domError('NotAllowedError');
       checkName(name);
       const parent = dirAt(path.slice(0, -1));
       const node = parent.children.get(path[path.length - 1]);
