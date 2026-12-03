@@ -54,8 +54,8 @@ export const RDP_OPTIONS = {
     default: true,
     applies: 'next-connection',
     label: 'Relative mouse',
-    help: 'For 3D applications and games, on guests that support it (Windows 11 24H2 and later).',
-    offered: false,
+    help: 'A captured mouse turns the camera of 3D applications and games, on guests that support it (Windows 11 24H2 and later).',
+    offered: true,
   },
   // #59
   audio: {

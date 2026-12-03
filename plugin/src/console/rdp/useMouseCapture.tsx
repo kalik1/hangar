@@ -4,8 +4,11 @@
  * browser hides its own pointer and freezes its position, so the console
  * moves the VM's pointer itself from the mouse's movement (absolute
  * positions, kept in step with the VM's own pointer moves: pointer.ts) and
- * draws the VM's pointer shape where it is. Right Ctrl + Right Alt
- * releases the mouse (releaseKeys.ts); the keys never reach the VM.
+ * draws the VM's pointer shape where it is. While the VM hides its pointer
+ * (a 3D application's camera), a guest that announced relative mouse gets
+ * the movement and the buttons as relative events instead (relativeMouse.ts).
+ * Right Ctrl + Right Alt releases the mouse (releaseKeys.ts); the keys never
+ * reach the VM.
  *
  * Capture and fullscreen are independent: the captureFullscreen setting
  * makes Capture mouse go fullscreen too, and releasing then leaves the
@@ -19,12 +22,19 @@ import { useTokens } from '../../ui/useTokens';
 import type { Fullscreen } from '../useFullscreen';
 import { isConsoleMove, RemoteDesktop } from './client';
 import { EmulatedPointer, Point, pointerImageBlank, pointerOfCss } from './pointer';
+import {
+  RELATIVE_UNSUPPORTED,
+  RelativeMouse,
+  RelativeMouseSupport,
+  relativeMouseSupport,
+} from './relativeMouse';
 import { KeyChange, keyStrokes, releaseKeys } from './releaseKeys';
 
 /** How long a key of the release combination waits for its partner before the VM gets it. */
 export const HOLD_MS = 300;
-/** How long a hint stays. */
+/** How long a hint stays; a longer one longer. */
 const HINT_MS = 3500;
+const LONG_HINT_MS = 6000;
 
 export const CAPTURED_HINT = 'Mouse captured. Right Ctrl + Right Alt releases it.';
 export const RECAPTURE_HINT = 'Click the remote desktop to capture the mouse again.';
@@ -61,6 +71,8 @@ export interface MouseCapture {
   onPointerPosition(x: number, y: number): void;
   /** The image the VM's pointer is drawn with while captured (CapturedPointer). */
   cursorRef: React.RefObject<HTMLImageElement>;
+  /** The session's relative mouse (relativeMouse.ts); null without a session. */
+  relativeMouse: RelativeMouseSupport | null;
 }
 
 export function useMouseCapture(o: {
@@ -71,12 +83,15 @@ export function useMouseCapture(o: {
   fullscreen: Fullscreen;
   /** Capturing goes fullscreen too. */
   captureFullscreen: boolean;
+  /** The relativeMouse setting the session opened with. */
+  relativeMouse: boolean;
 }): MouseCapture {
   const live = React.useRef(o);
   live.current = o;
   const [captured, setCaptured] = React.useState(false);
   const [hint, setHint] = React.useState<string | null>(null);
   const [pointerHidden, setPointerHidden] = React.useState(false);
+  const [relative, setRelative] = React.useState<RelativeMouseSupport | null>(null);
   const cursorRef = React.useRef<HTMLImageElement>(null);
 
   const s = React.useRef({
@@ -95,16 +110,26 @@ export function useMouseCapture(o: {
     hintTimer: undefined as number | undefined,
     /** The VM's pointer as drawn; null when it is hidden. */
     shape: ARROW as Drawn | null,
+    /** The session's relative mouse, as the guest's input flags said when last read. */
+    relative: 'off' as RelativeMouseSupport,
   });
   const emulated = React.useRef(
     new EmulatedPointer(() => live.current.desktop()?.geometry() ?? null)
   );
   const keys = React.useRef(releaseKeys());
+  const rel = React.useRef(new RelativeMouse());
 
-  const showHint = React.useCallback((text: string | null) => {
+  const showHint = React.useCallback((text: string | null, ms = HINT_MS) => {
     window.clearTimeout(s.current.hintTimer);
     setHint(text);
-    if (text) s.current.hintTimer = window.setTimeout(() => setHint(null), HINT_MS);
+    if (text) s.current.hintTimer = window.setTimeout(() => setHint(null), ms);
+  }, []);
+
+  /** Reads the guest's input flags again: a reactivation (a new desktop size) brings new ones. */
+  const readRelative = React.useCallback(() => {
+    const flags = live.current.desktop()?.serverInputFlags() ?? null;
+    s.current.relative = relativeMouseSupport(live.current.relativeMouse, flags);
+    setRelative(s.current.relative);
   }, []);
 
   /** The VM's pointer, where it is, while captured. */
@@ -130,10 +155,13 @@ export function useMouseCapture(o: {
     const d = live.current.desktop();
     if (!d) return;
     d.focus();
-    d.lockPointer().catch(() => {
-      s.current.armed = true;
-      showHint(REFUSED_HINT);
-    });
+    // Raw movement for relative events (a game's camera); the system's pointer movement otherwise.
+    d.lockPointer(s.current.relative === 'on' ? { unadjustedMovement: true } : undefined).catch(
+      () => {
+        s.current.armed = true;
+        showHint(REFUSED_HINT);
+      }
+    );
   }, [showHint]);
 
   const capture = React.useCallback(async () => {
@@ -189,8 +217,27 @@ export function useMouseCapture(o: {
   React.useEffect(() => {
     if (!o.connected) return;
     const st = s.current;
+    readRelative();
+    /**
+     * The movement and the buttons go as relative events now: the guest takes
+     * them and hides its pointer (a 3D application's camera). With the pointer
+     * shown, absolute positions keep the drawn pointer where the VM has it.
+     */
+    const relativeNow = () => st.captured && st.relative === 'on' && st.shape === null;
     const send = (changes: KeyChange[]) => {
       if (changes.length) live.current.desktop()?.clipboard?.keys(keyStrokes(changes));
+    };
+    /** A button that goes as a relative event (relativeMouse.ts) is sent, and kept from IronRDP. */
+    const buttonRelative = (e: MouseEvent, pressed: boolean) => {
+      if (!rel.current.button(e.button, pressed, relativeNow())) return;
+      e.stopPropagation();
+      e.preventDefault();
+      live.current.desktop()?.relativeButton(e.button, pressed);
+    };
+    /** The capture ended: the buttons still down through relative events go up. */
+    const releaseRelative = () => {
+      for (const b of rel.current.held()) live.current.desktop()?.relativeButton(b, false);
+      rel.current.reset();
     };
     const sendHeld = () => {
       window.clearTimeout(st.hold);
@@ -208,10 +255,15 @@ export function useMouseCapture(o: {
       window.clearTimeout(st.hold);
       if (locked) {
         st.armed = !!document.fullscreenElement;
+        readRelative();
+        rel.current.reset();
         const start = emulated.current.start(st.lastClient);
         if (start) d!.moveMouse(start.x, start.y);
-        showHint(CAPTURED_HINT);
+        if (st.relative === 'unsupported')
+          showHint(`${CAPTURED_HINT} ${RELATIVE_UNSUPPORTED}`, LONG_HINT_MS);
+        else showHint(CAPTURED_HINT);
       } else {
+        releaseRelative();
         emulated.current.stop();
         if (st.byUser || !document.fullscreenElement) st.armed = false;
         if (st.byUser && st.enteredFullscreen) live.current.fullscreen.exit();
@@ -233,13 +285,22 @@ export function useMouseCapture(o: {
       }
       // IronRDP would send the position the browser froze.
       e.stopPropagation();
+      const d = live.current.desktop();
+      // Kept up to date in both modes: where the pointer is when the VM shows it again.
       const p = emulated.current.move(e.movementX, e.movementY);
-      if (p) live.current.desktop()?.moveMouse(p.x, p.y);
+      if (relativeNow()) {
+        const r = rel.current.move(e.movementX, e.movementY);
+        if (!r || d?.moveMouseBy(r.dx, r.dy)) return;
+        // The session dropped it: the guest's flags changed (a reactivation). Positions from now on.
+        readRelative();
+      }
+      if (p) d?.moveMouse(p.x, p.y);
       draw();
     };
     const onDown = (e: MouseEvent) => {
       if (st.captured) {
         sendHeld();
+        buttonRelative(e, true);
         return;
       }
       if (
@@ -254,7 +315,10 @@ export function useMouseCapture(o: {
       }
     };
     const onUp = (e: MouseEvent) => {
-      if (!st.swallowUp) return;
+      if (!st.swallowUp) {
+        buttonRelative(e, false);
+        return;
+      }
       st.swallowUp = false;
       e.stopPropagation();
       e.preventDefault();
@@ -307,6 +371,9 @@ export function useMouseCapture(o: {
       window.removeEventListener('blur', onBlur);
       window.clearTimeout(st.hold);
       // The session ended: what the capture did goes away with it.
+      rel.current.reset();
+      st.relative = 'off';
+      setRelative(null);
       if (st.captured && document.pointerLockElement) document.exitPointerLock();
       if (st.enteredFullscreen) live.current.fullscreen.exit();
       st.captured = false;
@@ -320,7 +387,7 @@ export function useMouseCapture(o: {
       showHint(null);
       draw();
     };
-  }, [o.connected, draw, lock, showHint]);
+  }, [o.connected, draw, lock, showHint, readRelative]);
 
   // Leaving fullscreen ends what it armed.
   React.useEffect(() => {
@@ -339,6 +406,7 @@ export function useMouseCapture(o: {
     pointerHidden,
     onPointerPosition,
     cursorRef,
+    relativeMouse: relative,
   };
 }
 

@@ -19,7 +19,8 @@
  * The guest's sound plays through Web Audio (useRdpSound.ts), started by
  * the Connect click, with Mute in the toolbar.
  * Fullscreen fills the display with the desktop (the toolbar slides in at
- * the top edge), and the mouse can be captured (useMouseCapture.tsx).
+ * the top edge), and the mouse can be captured (useMouseCapture.tsx), with
+ * relative mouse on guests that take it (relativeMouse.ts).
  */
 
 import Box from '@mui/material/Box';
@@ -52,6 +53,7 @@ import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { connectError, sessionEnd } from './endReason';
 import { pastedPicture } from './hostClipboard';
 import { RdpSettingsMenu } from './RdpSettingsMenu';
+import { RELATIVE_UNSUPPORTED_SETTING } from './relativeMouse';
 import { DIAGNOSTICS_LOG_LEVEL, readDiagnostics, settingsKey, writeDiagnostics } from './settings';
 import {
   coolDownKey,
@@ -170,6 +172,7 @@ export function RdpConsole(props: RdpConsoleProps) {
     connected,
     fullscreen,
     captureFullscreen: settings.values.captureFullscreen,
+    relativeMouse: !!sessionSettings?.relativeMouse,
   });
 
   // A session of this VM that ended a moment ago in another page of this
@@ -520,6 +523,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         onReconnect={reconnectNow}
         diagnostics={diagnostics}
         onDiagnostics={showDiagnostics}
+        unavailable={mouse.relativeMouse === 'unsupported' ? { relativeMouse: RELATIVE_UNSUPPORTED_SETTING } : undefined}
         container={fullscreen.on ? shellRef.current : null}
       />
     </ConsoleShell>

@@ -1,7 +1,8 @@
 /*
  * Fullscreen and mouse capture in the remote desktop console, end to end in
  * the page: the toolbar's buttons, the captureFullscreen setting, the
- * release keys and the captured pointer following the VM's own moves.
+ * release keys, the captured pointer following the VM's own moves, and
+ * relative mouse gated on the guest's input flags.
  * IronRDP is a fake <iron-remote-desktop> with a 1280×800 canvas shown at
  * 640×400; the browser's Pointer Lock and Fullscreen are stand-ins (jsdom
  * has neither).
@@ -15,6 +16,7 @@ import { Obj } from '../../model/types';
 import { powerState } from '../../model/vm';
 import type { IronRdp } from '../ironrdp';
 import { RdpConsole } from './RdpConsole';
+import { RELATIVE_UNSUPPORTED, RELATIVE_UNSUPPORTED_SETTING } from './relativeMouse';
 import { CAPTURED_HINT } from './useMouseCapture';
 
 const watch = vi.hoisted(() => ({ vm: null as Obj | null, vmi: null as Obj | null }));
@@ -43,7 +45,20 @@ let endSession: (() => void) | null = null;
 /** What reached IronRDP's keyboard handler (a window listener) and its canvas's mousemove handler. */
 let ironKeys: string[] = [];
 let canvasMoves: [number, number][] = [];
+/** The buttons that reached IronRDP's canvas handlers. */
+let canvasButtons: string[] = [];
 let fullscreenRequests: Element[] = [];
+/** What Pointer Lock was asked for. */
+let lockOptions: unknown[] = [];
+/** The guest's input flags ([MS-RDPBCGR] 2.2.7.1.6), as Hangar's IronRDP patch 0004 reports them. */
+let serverFlags: number | null = 0;
+/** The relative mouse events the session sent (patch 0003). */
+let relativeEvents: unknown[] = [];
+
+// Windows 11 25H2's input flags as the prototype's lab logged them, with relative mouse (0x0080); Windows 10 22H2
+// announces no relative mouse (here the same set without it and without QoE timestamps, with fast-path input).
+const WINDOWS_11_25H2 = 0x03f5;
+const WINDOWS_10_22H2 = 0x017d;
 
 function fakeUserInteraction() {
   const builder: Record<string, unknown> = {};
@@ -71,6 +86,14 @@ function fakeUserInteraction() {
     setVisibility: () => undefined,
     ctrlAltDel: () => undefined,
     shutdown: () => endSession?.(),
+    invokeExtension: (ext: { serverInputFlags?: true; relative?: unknown }) => {
+      if (ext.serverInputFlags) return serverFlags;
+      if (ext.relative === undefined) return undefined;
+      // The session drops a relative event the guest's flags leave out (patch 0004).
+      if (serverFlags === null || !(serverFlags & 0x0080)) return false;
+      relativeEvents.push(ext.relative);
+      return true;
+    },
   };
 }
 
@@ -92,12 +115,15 @@ if (!customElements.get('iron-remote-desktop')) {
         canvas.width = 1280;
         canvas.height = 800;
         canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 400, right: 640, bottom: 400, x: 0, y: 0, toJSON: () => '' });
-        canvas.requestPointerLock = (() => {
+        canvas.requestPointerLock = ((o?: unknown) => {
+          lockOptions.push(o);
           setLock(this);
           return Promise.resolve();
         }) as typeof canvas.requestPointerLock;
-        // IronRDP's getMousePos.
+        // IronRDP's getMousePos and setMouseButtonState.
         canvas.addEventListener('mousemove', e => canvasMoves.push([Math.round(e.clientX * 2), Math.round(e.clientY * 2)]));
+        canvas.addEventListener('mousedown', e => canvasButtons.push(`down ${e.button}`));
+        canvas.addEventListener('mouseup', e => canvasButtons.push(`up ${e.button}`));
         this.attachShadow({ mode: 'open' }).appendChild(canvas);
         setTimeout(() => this.dispatchEvent(new CustomEvent('ready', { detail: { irgUserInteraction: fakeUserInteraction() } })));
       }
@@ -111,6 +137,10 @@ const ironrdp: IronRdp = {
     Backend: {},
     gfxH264: (on: boolean) => ({ gfxH264: on }),
     pointerPosition: (cb: (x: number, y: number) => void) => ({ pointerPosition: cb }),
+    relativeMouse: (on: boolean) => ({ relativeMouse: on }),
+    relativeMouseMove: (dx: number, dy: number) => ({ relative: { dx, dy } }),
+    relativeMouseButton: (button: number, pressed: boolean) => ({ relative: { button, pressed } }),
+    serverInputFlags: () => ({ serverInputFlags: true }),
   },
 };
 
@@ -133,6 +163,19 @@ async function connect() {
 
 const desktopElement = () => document.querySelector('iron-remote-desktop')!;
 const canvas = () => desktopElement().shadowRoot!.querySelector('canvas')!;
+/** The VM shows or hides its pointer: IronRDP sets its canvas's CSS cursor. */
+const vmPointer = async (css: 'none' | 'default') => {
+  await act(async () => {
+    canvas().style.cursor = css;
+    // MutationObserver reports after this task's microtasks.
+    await new Promise(r => setTimeout(r));
+  });
+};
+/** A mouse button on the remote desktop while captured. */
+const button = (type: 'mousedown' | 'mouseup', b: number) =>
+  act(() => {
+    canvas().dispatchEvent(new MouseEvent(type, { button: b, bubbles: true, composed: true, cancelable: true }));
+  });
 const shell = () => screen.getByRole('region', { name: 'Remote desktop of win' });
 const captureButton = () => screen.getByRole('button', { name: 'Capture mouse' });
 
@@ -163,7 +206,11 @@ beforeEach(() => {
   endSession = null;
   ironKeys = [];
   canvasMoves = [];
+  canvasButtons = [];
   fullscreenRequests = [];
+  lockOptions = [];
+  serverFlags = WINDOWS_11_25H2;
+  relativeEvents = [];
   watch.vmi = windowsVmi();
   watch.vmi.metadata.name = 'win';
   vmWith();
@@ -291,5 +338,100 @@ describe('mouse capture', () => {
     await waitFor(() => expect(screen.getByText('Session ended')).toBeTruthy());
     expect(document.pointerLockElement).toBeNull();
     expect(document.fullscreenElement).toBeNull();
+  });
+});
+
+describe('relative mouse', () => {
+  it("on a guest that announces it, sends the captured mouse's movement and buttons as relative events while the VM hides its pointer", async () => {
+    await connect();
+    expect(extensions).toContainEqual({ relativeMouse: true });
+    await captureMouse();
+    // Raw movement for a game's camera, where the browser has it.
+    expect(lockOptions).toEqual([{ unadjustedMovement: true }]);
+    expect(screen.getByText(CAPTURED_HINT)).toBeTruthy();
+    // A game turns its camera: the VM hides its pointer.
+    await vmPointer('none');
+    await moveBy(10, -5);
+    await moveBy(-3, 0);
+    await button('mousedown', 0);
+    await button('mouseup', 0);
+    expect(relativeEvents).toEqual([
+      { dx: 10, dy: -5 },
+      { dx: -3, dy: 0 },
+      { button: 0, pressed: true },
+      { button: 0, pressed: false },
+    ]);
+    // IronRDP sent nothing with a position: only the capture's starting point.
+    expect(canvasMoves).toEqual([[640, 400]]);
+    expect(canvasButtons).toEqual([]);
+  });
+
+  it('with the VM\'s pointer shown (a desktop, a menu), moves it with positions, so the pointer drawn is where the VM has it', async () => {
+    await connect();
+    await captureMouse();
+    await moveBy(10, -5);
+    await button('mousedown', 2);
+    expect(relativeEvents).toEqual([]);
+    expect(canvasMoves.at(-1)).toEqual([660, 390]);
+    expect(canvasButtons).toEqual(['down 2']);
+  });
+
+  it('a button pressed during the camera is released the same way when the VM shows its pointer, and when the capture ends', async () => {
+    await connect();
+    await captureMouse();
+    await vmPointer('none');
+    await button('mousedown', 0);
+    await button('mousedown', 2);
+    // A game's menu opens on the click: the pointer comes back.
+    await vmPointer('default');
+    await button('mouseup', 0);
+    expect(relativeEvents).toEqual([
+      { button: 0, pressed: true },
+      { button: 2, pressed: true },
+      { button: 0, pressed: false },
+    ]);
+    // Released while the right button is still down: the VM gets its release.
+    await key('keydown', 'ControlRight');
+    await key('keydown', 'AltRight');
+    expect(document.pointerLockElement).toBeNull();
+    expect(relativeEvents.at(-1)).toEqual({ button: 2, pressed: false });
+    expect(canvasButtons).toEqual([]);
+  });
+
+  it('on a guest that does not announce it (Windows 10), the capture stays emulated and the console says relative mouse is not supported', async () => {
+    serverFlags = WINDOWS_10_22H2;
+    await connect();
+    await captureMouse();
+    expect(screen.getByText(`${CAPTURED_HINT} ${RELATIVE_UNSUPPORTED}`)).toBeTruthy();
+    // The system's pointer movement, as for any emulated capture.
+    expect(lockOptions).toEqual([undefined]);
+    await vmPointer('none');
+    await moveBy(10, -5);
+    await button('mousedown', 0);
+    expect(relativeEvents).toEqual([]);
+    expect(canvasMoves.at(-1)).toEqual([660, 390]);
+    expect(canvasButtons).toEqual(['down 0']);
+    // The settings menu says so too, on the option.
+    await key('keydown', 'ControlRight');
+    await key('keydown', 'AltRight');
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const option = screen.getByRole('checkbox', { name: 'Relative mouse' }) as HTMLInputElement;
+    expect(option.disabled).toBe(true);
+    expect(screen.getByText(RELATIVE_UNSUPPORTED_SETTING)).toBeTruthy();
+  });
+
+  it("with the setting off (the VM's default), never sends relative events and has nothing to say about the guest", async () => {
+    vmWith({ 'hangar.magesgate.com/rdp-defaults': '{"relativeMouse": false}' });
+    serverFlags = WINDOWS_10_22H2;
+    await connect();
+    expect(extensions).toContainEqual({ relativeMouse: false });
+    await captureMouse();
+    expect(screen.getByText(CAPTURED_HINT)).toBeTruthy();
+    await vmPointer('none');
+    await moveBy(10, -5);
+    expect(relativeEvents).toEqual([]);
+    expect(canvasMoves.at(-1)).toEqual([660, 390]);
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    expect((screen.getByRole('checkbox', { name: 'Relative mouse' }) as HTMLInputElement).disabled).toBe(false);
   });
 });

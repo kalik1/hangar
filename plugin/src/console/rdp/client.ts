@@ -5,7 +5,8 @@
  * desktop on a canvas, scaled to fit, and sends the keyboard (while it has
  * the focus) and the mouse (absolute positions). A captured mouse is
  * Pointer Lock on that canvas; the console then moves the VM's pointer
- * itself (useMouseCapture.tsx).
+ * itself (useMouseCapture.tsx), with absolute positions or, where the
+ * guest takes them, relative events (relativeMouse.ts).
  */
 
 import type { RdpConsoleSettings } from '../../model/rdpOptions';
@@ -67,10 +68,13 @@ interface ConfigBuilder {
 }
 
 type Extensions = Partial<
-  Record<'gfxH264' | 'displayControl', (enable: boolean) => unknown> &
+  Record<'gfxH264' | 'displayControl' | 'relativeMouse', (enable: boolean) => unknown> &
     Record<'desktopScaleFactor', (percent: number) => unknown> &
     Record<'audioPlayback', (callback: (message: unknown) => void) => unknown> &
-    Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown>
+    Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown> &
+    Record<'relativeMouseMove', (dx: number, dy: number) => unknown> &
+    Record<'relativeMouseButton', (button: number, pressed: boolean) => unknown> &
+    Record<'serverInputFlags', () => unknown>
 >;
 
 /**
@@ -82,8 +86,10 @@ type Extensions = Partial<
  * asked for: automatic resolution can be turned on during the session.
  * With the sound setting on, the guest's sound (uncompressed PCM) goes to
  * the console's player. Where the build has Hangar's patch 0002, the
- * console hears where the VM moves its pointer. The one place where the
- * settings negotiated at connection time reach IronRDP.
+ * console hears where the VM moves its pointer; with patch 0003, relative
+ * mouse input is announced while the relative mouse setting is on (the
+ * guest says in its input flags whether it takes it). The one place where
+ * the settings negotiated at connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -105,6 +111,9 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
   }
   if (o.onPointerPosition && typeof backend.pointerPosition === 'function') {
     b = b.withExtension(backend.pointerPosition(o.onPointerPosition));
+  }
+  if (typeof backend.relativeMouse === 'function') {
+    b = b.withExtension(backend.relativeMouse(o.settings.relativeMouse));
   }
   return b.build();
 }
@@ -151,6 +160,19 @@ export interface RemoteDesktop {
   moveMouse(x: number, y: number): void;
   /** Calls `cb` with the CSS cursor IronRDP shows for the VM's pointer (pointer.ts), now and at each change. */
   watchPointer(cb: (css: string) => void): () => void;
+  /**
+   * The input flags the guest announced for the running session
+   * ([MS-RDPBCGR] 2.2.7.1.6; Hangar's IronRDP patch 0004); null when unknown.
+   */
+  serverInputFlags(): number | null;
+  /**
+   * Moves the VM's pointer by (dx, dy) units of mouse movement, a relative
+   * event (patch 0003): whether it went out (the session drops it when the
+   * guest's input flags leave relative mouse out).
+   */
+  moveMouseBy(dx: number, dy: number): boolean;
+  /** Presses or releases a button (MouseEvent.button) as a relative event: whether it went out. */
+  relativeButton(button: number, pressed: boolean): boolean;
 }
 
 /** IronRDP's UserInteraction, as far as the console uses it. */
@@ -164,6 +186,8 @@ interface UserInteraction {
   resize(width: number, height: number, scale?: number): void;
   ctrlAltDel(): void;
   shutdown(): void;
+  /** A session extension; returns its answer. */
+  invokeExtension(ext: unknown): unknown;
 }
 
 /** IronRDP's ScreenScale.Fit: the picture scaled to the element, its aspect kept. */
@@ -241,10 +265,24 @@ function remoteDesktop(
   };
   // The picture: the canvas in the element's (open) shadow root.
   const canvas = () => el.shadowRoot?.querySelector('canvas') ?? null;
+  const ext = backend as Extensions;
+  // A session extension's answer; undefined without the extension (an older build) or the session.
+  const ask = <K extends 'serverInputFlags' | 'relativeMouseMove' | 'relativeMouseButton'>(
+    name: K,
+    ...args: Parameters<NonNullable<Extensions[K]>>
+  ): unknown => {
+    const make = ext[name] as ((...a: unknown[]) => unknown) | undefined;
+    if (typeof make !== 'function') return undefined;
+    try {
+      return ui.invokeExtension(make(...args));
+    } catch {
+      return undefined;
+    }
+  };
   return {
     clipboard,
     async connect(o) {
-      const info = await ui.connect(sessionConfig(ui.configBuilder(), backend as Extensions, o));
+      const info = await ui.connect(sessionConfig(ui.configBuilder(), ext, o));
       ui.setVisibility(true);
       canvasWatch?.disconnect();
       canvasWatch = watchCanvas(el, size => {
@@ -317,5 +355,11 @@ function remoteDesktop(
       observer.observe(c, { attributes: true, attributeFilter: ['style'] });
       return () => observer.disconnect();
     },
+    serverInputFlags() {
+      const flags = ask('serverInputFlags');
+      return typeof flags === 'number' ? flags : null;
+    },
+    moveMouseBy: (dx, dy) => ask('relativeMouseMove', dx, dy) === true,
+    relativeButton: (button, pressed) => ask('relativeMouseButton', button, pressed) === true,
   };
 }
