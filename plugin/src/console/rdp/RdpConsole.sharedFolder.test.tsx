@@ -118,10 +118,11 @@ describe('the shared folder', () => {
 
     fireEvent.click(shareButton()!);
     fireEvent.click(screen.getByRole('button', { name: 'Choose a folder…' }));
-    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Shared folder' }).textContent).toContain('“Projects” is shared with win'));
-    // Named as Windows shows it: "<drive> on <client name>".
-    expect(screen.getByRole('dialog', { name: 'Shared folder' }).textContent).toContain(
-      'the drive “Shared on Hangar” in This PC, or \\\\tsclient\\Shared.'
+    // The drive named as Windows shows it: "<drive> on <client name>".
+    await waitFor(() =>
+      expect(screen.getByRole('dialog', { name: 'Shared folder' }).textContent).toContain(
+        '“Projects” is shared with win for this session: the drive “Shared on Hangar” in This PC, or \\\\tsclient\\Shared.'
+      )
     );
     expect(picker).toHaveBeenCalledWith({ id: 'hangar-shared-folder', mode: 'readwrite' });
 
