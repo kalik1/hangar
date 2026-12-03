@@ -47,6 +47,11 @@ function Disable-NetFirewallRule([string]$Name) { $firewall[$Name] = 'False' }
 func TestScripts(t *testing.T) {
 	pwsh, err := exec.LookPath("pwsh")
 	if err != nil {
+		// CI has PowerShell: a skip there would hide that the scripts, which
+		// run as SYSTEM in guests, were never run.
+		if os.Getenv("CI") != "" {
+			t.Fatal("no pwsh to run the scripts with")
+		}
 		t.Skip("no pwsh to run the scripts with")
 	}
 	off := facts{Server: 1, Deny: 1, DenyPolicy: absent, NLA: absent, NLAPolicy: absent, Start: 4, Running: 0, Rules: 3, RulesOn: 1,
