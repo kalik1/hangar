@@ -86,6 +86,8 @@ jobs:
     name: CI
     needs: version
     uses: ./.github/workflows/ci.yaml
+    with:
+      bridge-version: ${{ needs.version.outputs.version }}
 
   image:
     name: Image
@@ -142,9 +144,14 @@ jobs:
             echo "Digest: \`${DIGEST}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  bridge-image:
-    name: Guest bridge image
+  # One runner per architecture, as in CI: each pushes its image by digest
+  # only, then bridge-image tags the index of both.
+  bridge-image-build:
+    name: Guest bridge image (${{ matrix.arch }})
     needs: [version, ci]
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -167,28 +174,87 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push
+      - name: Build and push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Containerfile.bridge
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/${{ matrix.arch }}
           build-args: |
             BRIDGE_VERSION=${{ needs.version.outputs.version }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
-          push: true
           provenance: false
-          # No floating tags: hangar-guest-bridge.yaml pins a version.
-          tags: |
-            ${{ env.BRIDGE_IMAGE_NAME }}:${{ needs.version.outputs.version }}
-          cache-from: type=gha,scope=bridge-image
+          outputs: type=image,name=${{ env.BRIDGE_IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=bridge-image-${{ matrix.arch }}
+
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bridge-image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  bridge-image:
+    name: Guest bridge image
+    needs: [version, bridge-image-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Download the digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: bridge-image-digest-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # No floating tags: hangar-guest-bridge.yaml pins a version.
+      - name: Tag the index of both architectures
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          IMAGES=()
+          for digest in *; do
+            IMAGES+=("${BRIDGE_IMAGE_NAME}@sha256:${digest}")
+          done
+          docker buildx imagetools create -t "${BRIDGE_IMAGE_NAME}:${VERSION}" "${IMAGES[@]}"
+
+      - name: Both architectures are published
+        id: index
+        run: |
+          MANIFEST="$(docker buildx imagetools inspect "${BRIDGE_IMAGE_NAME}:${VERSION}" --format '{{json .Manifest}}')"
+          PLATFORMS="$(jq -r '[.manifests[].platform | select(.os != "unknown") | .os + "/" + .architecture] | sort | join(" ")' <<<"${MANIFEST}")"
+          if [ "${PLATFORMS}" != "linux/amd64 linux/arm64" ]; then
+            echo "::error::${BRIDGE_IMAGE_NAME}:${VERSION} has '${PLATFORMS}', not linux/amd64 and linux/arm64"
+            exit 1
+          fi
+          echo "digest=$(jq -r .digest <<<"${MANIFEST}")" >> "$GITHUB_OUTPUT"
 
       - name: Summary
         env:
-          VERSION: ${{ needs.version.outputs.version }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.index.outputs.digest }}
         run: |
           {
             echo "### Guest bridge image"
