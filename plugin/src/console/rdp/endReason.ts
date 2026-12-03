@@ -24,8 +24,7 @@ export const RDCLEANPATH = {
   NO_ADDRESS: 16384,
   NOT_RDP: 16385,
   NO_TLS: 16386,
-  // 16387 is left to the session limits.
-  DISABLED: 16388,
+  DISABLED: 16387,
 } as const;
 
 const WSA_TIMED_OUT = 10060;

@@ -31,7 +31,7 @@ describe('why a remote desktop could not connect', () => {
     expect(rdcp({ errorCode: 16386 })).toBe(
       'The VM offers only standard RDP security, without TLS, which Hangar does not support. Turn on Network Level Authentication in the guest.'
     );
-    expect(rdcp({ errorCode: 16388 })).toBe('Remote desktop is off for this VM. Switch it on in Configure → Remote desktop (RDP).');
+    expect(rdcp({ errorCode: 16387 })).toBe('Remote desktop is off for this VM. Switch it on in Configure → Remote desktop (RDP).');
     expect(rdcp({ errorCode: 105, tlsAlertCode: 40 })).toBe('The secure connection to the VM failed (TLS alert 40).');
     expect(rdcp({ errorCode: 105 })).toBe('The secure connection to the VM failed.');
     expect(rdcp({ errorCode: 1, httpStatusCode: 501 })).toBe('The guest bridge refused the connection (HTTP 501).');
