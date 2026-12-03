@@ -125,7 +125,10 @@ history keeps growing, the tasks keep being followed.
     IronRDP has it. Connect opens IronRDP's `<iron-remote-desktop>` in the
     screen at the screen's size (fixed for the session, scaled to fit),
     asking for H.264 (EGFX AVC420 through WebCodecs; IronRDP offers it only
-    where the browser decodes it). The toolbar: status (with the desktop's
+    where the browser decodes it, and Hangar's IronRDP patch 0001 offers it
+    with the RDP 10 capability sets too, the only ones Windows 10 confirms
+    H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
+    Windows' AVC 444 policy unset). The toolbar: status (with the desktop's
     size), Send Ctrl+Alt+Del, Disconnect, the keyboard indicator; the
     keyboard goes to the guest while the desktop has the focus, the mouse
     with absolute positions. When a session ends or cannot open, an
