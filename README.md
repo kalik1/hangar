@@ -208,7 +208,13 @@ that host; the remote desktop (`rdp`) is served by any bridge pod, which
 dials the VM over the cluster network. The bridge makes its own CA and serving certificate (the Secret
 `hangar-guest-bridge-tls`) and sets the APIService's `caBundle`; it needs no
 cert-manager. Each pod requests 10m CPU and 64 MiB of memory (limit
-128 MiB).
+128 MiB). The bundle also puts remote desktop sessions in a priority
+level of their own in the API server (`flowcontrol.yaml`, the FlowSchema
+and PriorityLevelConfiguration `hangar-remote-desktop`): each session
+holds one of kube-apiserver's request seats for its whole life, and there
+they compete only with each other, with 66 seats on each kube-apiserver
+at its default settings. They are optional: without them sessions share
+the `global-default` level with the cluster's other calls.
 
 Undo, the APIService first (an APIService without its server leaves the
 cluster's API discovery incomplete), then the rest but the namespace, which

@@ -11,21 +11,29 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	flowcontrolv1 "k8s.io/api/flowcontrol/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/apiserver/pkg/apis/flowcontrol/bootstrap"
+	"k8s.io/apiserver/pkg/server/options"
 
+	"github.com/kalik1/hangar/bridge/internal/apis/v1alpha1"
 	"github.com/kalik1/hangar/bridge/internal/app"
 	"github.com/kalik1/hangar/bridge/internal/certs"
 	"github.com/kalik1/hangar/bridge/internal/launcher"
 	"github.com/kalik1/hangar/bridge/internal/peer"
+	"github.com/kalik1/hangar/bridge/internal/rdp"
 )
 
 const bundleDir = "../../../distribution/guest-bridge"
@@ -33,7 +41,7 @@ const bundleDir = "../../../distribution/guest-bridge"
 func bundleObjects(t *testing.T) map[string]*unstructured.Unstructured {
 	t.Helper()
 	out := map[string]*unstructured.Unstructured{}
-	for _, file := range []string{"guest-bridge.yaml", "rbac.yaml"} {
+	for _, file := range []string{"guest-bridge.yaml", "rbac.yaml", "flowcontrol.yaml"} {
 		raw, err := os.ReadFile(filepath.Join(bundleDir, file))
 		if err != nil {
 			t.Fatal(err)
@@ -232,4 +240,64 @@ func rulesOf(t *testing.T, objs map[string]*unstructured.Unstructured, key strin
 		lines = append(lines, str("resources")+" "+str("verbs")+" "+str("resourceNames"))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// An RDP session holds a seat of kube-apiserver's priority and fairness for
+// its whole life (the API server does not count the rdp subresource as
+// long-running). The bundle gives the sessions a priority level of their
+// own, so that they compete only with each other, sized for one bridge
+// pod's sessions.
+func TestRemoteDesktopSessionsHaveAPriorityLevel(t *testing.T) {
+	objs := bundleObjects(t)
+	var fs flowcontrolv1.FlowSchema
+	typed(t, get(t, objs, "FlowSchema /hangar-remote-desktop"), &fs)
+	var pl flowcontrolv1.PriorityLevelConfiguration
+	typed(t, get(t, objs, "PriorityLevelConfiguration /"+fs.Spec.PriorityLevelConfiguration.Name), &pl)
+
+	// Every user's (and ServiceAccount's) rdp websocket, and nothing else.
+	want := []flowcontrolv1.PolicyRulesWithSubjects{{
+		Subjects: []flowcontrolv1.Subject{{Kind: flowcontrolv1.SubjectKindGroup, Group: &flowcontrolv1.GroupSubject{Name: "system:authenticated"}}},
+		ResourceRules: []flowcontrolv1.ResourcePolicyRule{{
+			Verbs: []string{"get"}, APIGroups: []string{v1alpha1.GroupName},
+			Resources: []string{v1alpha1.Resource + "/" + v1alpha1.SubresourceRDP}, Namespaces: []string{"*"},
+		}},
+	}}
+	if !reflect.DeepEqual(fs.Spec.Rules, want) {
+		t.Errorf("rules %+v, want %+v", fs.Spec.Rules, want)
+	}
+	// Ahead of the default schemas that would take users' and
+	// ServiceAccounts' calls (a Headlamp in kube-system among them).
+	for _, d := range bootstrap.SuggestedFlowSchemas {
+		switch d.Name {
+		case "kube-system-service-accounts", "service-accounts", "global-default":
+			if fs.Spec.MatchingPrecedence >= d.Spec.MatchingPrecedence {
+				t.Errorf("matchingPrecedence %d is not ahead of %s's %d", fs.Spec.MatchingPrecedence, d.Name, d.Spec.MatchingPrecedence)
+			}
+		}
+	}
+
+	// Limited, and never borrows: sessions do not hold other levels' seats.
+	l := pl.Spec.Limited
+	if pl.Spec.Type != flowcontrolv1.PriorityLevelEnablementLimited || l == nil || l.NominalConcurrencyShares == nil {
+		t.Fatalf("priority level %+v", pl.Spec)
+	}
+	if l.BorrowingLimitPercent == nil || *l.BorrowingLimitPercent != 0 {
+		t.Errorf("borrowingLimitPercent %v, want 0", l.BorrowingLimitPercent)
+	}
+	// One bridge pod's sessions fit in its seats on a kube-apiserver with
+	// the default concurrency (--max-requests-inflight plus
+	// --max-mutating-requests-inflight) beside the default levels.
+	run := options.NewServerRunOptions()
+	server := float64(run.MaxRequestsInFlight + run.MaxMutatingRequestsInFlight)
+	shares := float64(*l.NominalConcurrencyShares)
+	for _, d := range slices.Concat(bootstrap.MandatoryPriorityLevelConfigurations, bootstrap.SuggestedPriorityLevelConfigurations) {
+		if d.Spec.Limited != nil {
+			shares += float64(*d.Spec.Limited.NominalConcurrencyShares)
+		}
+	}
+	seats := int(math.Ceil(server * float64(*l.NominalConcurrencyShares) / shares))
+	if seats < rdp.DefaultMaxSessions {
+		t.Errorf("%d seats for %d sessions", seats, rdp.DefaultMaxSessions)
+	}
+	t.Logf("%d seats of %v", seats, server)
 }

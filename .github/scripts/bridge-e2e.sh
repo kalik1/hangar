@@ -13,12 +13,15 @@
 #     reaches the bridge for guestinfo, not for guestfiles or rdp; a
 #     hangar-guest-admin reaches it for guestfiles; a hangar-vm-operator
 #     reaches it for rdp (a websocket: a plain call gets the bridge's 400);
+#   - kube-apiserver puts rdp calls in the bundle's FlowSchema
+#     hangar-remote-desktop (its own priority level);
 #   - calls for VMIs on either node never fail in the forwarding between
 #     bridge pods;
 #   - applying the bundle again, client-side or server-side, keeps the
 #     caBundle;
-#   - removing the bridge, APIService first, leaves discovery clean and
-#     hangar-system in place for the node agent.
+#   - removing the bridge, APIService first, leaves discovery clean, no
+#     FlowSchema or priority level behind, and hangar-system in place for
+#     the node agent.
 #
 # Needs kind, kubectl, jq and docker (CONTAINER_TOOL=podman with
 # KIND_EXPERIMENTAL_PROVIDER=podman works too). KIND_NODE_IMAGE picks the
@@ -153,6 +156,15 @@ expect "hangar-viewer: rdp is forbidden" "$(call e2e-viewer "$group/namespaces/$
 expect "hangar-vm-operator: rdp reaches the bridge" "$(call e2e-operator "$group/namespaces/$vms/virtualmachineinstances/missing/rdp")" "is a websocket"
 endstep
 
+step "remote desktops in their own priority level"
+# kube-apiserver names the FlowSchema of each call in a response header.
+want=$(k get flowschema hangar-remote-desktop -o jsonpath='{.metadata.uid}')
+k get --raw "$group/namespaces/$vms/virtualmachineinstances/missing/rdp" --as=e2e-operator -v=8 >"$work/rdp-call.log" 2>&1 || true
+got=$(sed -n 's/.*X-Kubernetes-Pf-Flowschema-Uid: *//I;T;p;q' "$work/rdp-call.log" | tr -d '\r')
+[ -n "$want" ] && [ "$got" = "$want" ] || fail "an rdp call went to the FlowSchema '$got', want hangar-remote-desktop ($want)"
+echo "ok: rdp calls in hangar-remote-desktop"
+endstep
+
 step "calls for VMIs on both nodes"
 # Running VMIs, as KubeVirt reports them, one per node (no launcher: what
 # the bridge then answers is its handlers' business). The Service spreads
@@ -205,6 +217,8 @@ k api-resources >/dev/null 2>"$work/discovery.err" || fail "discovery after remo
 if k get --raw /apis | jq -e '.groups[] | select(.name == "subresources.hangar.magesgate.com")' >/dev/null; then
   fail "/apis still lists the group"
 fi
+left=$(k get flowschemas,prioritylevelconfigurations -l app.kubernetes.io/name=hangar-guest-bridge -o name)
+[ -z "$left" ] || fail "left in the cluster: $left"
 k get namespace hangar-system >/dev/null || fail "hangar-system is gone"
 k -n hangar-system get daemonset hangar-node-agent >/dev/null || fail "the node agent is gone"
 left=$(k -n hangar-system get all,serviceaccounts,roles,rolebindings,secrets,leases -l app.kubernetes.io/name=hangar-guest-bridge -o name)

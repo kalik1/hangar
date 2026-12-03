@@ -774,6 +774,29 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   desktop backend port, the token protocol of browser-kept kubeconfigs),
   so the console lets `ApiProxy.stream()` build them with a WebSocket that
   only records them (`console/rdp/socket.ts`).
+- Remote desktop sessions have a priority level of their own in
+  kube-apiserver's API Priority and Fairness
+  (`distribution/guest-bridge/flowcontrol.yaml`: the FlowSchema and the
+  PriorityLevelConfiguration `hangar-remote-desktop`, for every
+  authenticated user's `get` of `virtualmachineinstances/rdp`).
+  kube-apiserver counts the websocket as an ordinary request (an
+  aggregated API cannot make it long-running), so each session holds a
+  seat for its whole life; in `global-default` (about 49 seats by default)
+  sessions would compete with Headlamp's own calls. Sizing, from the
+  bridge's cap of 64 sessions per pod: kube-apiserver shares its seats
+  (600 by default: `--max-requests-inflight` 400 plus
+  `--max-mutating-requests-inflight` 200) in proportion to the levels'
+  `nominalConcurrencyShares` (245 for the default levels), and 30 shares
+  give ceil(600 × 30 / 275) = 66 seats on each kube-apiserver: one bridge
+  pod's sessions and two to spare. The level never borrows (sessions
+  compete only with each other) and lends 90 % of its seats while they are
+  unused (seats in use are never taken back; lent ones return at the next
+  adjustment, every 10 s), so the other levels lose nothing while nobody
+  has a remote desktop open. A session that finds no seat waits up to
+  15 s, then gets 429. More sessions per kube-apiserver need more shares.
+  The two objects are optional: without them sessions sit in
+  `global-default`, as KubeVirt's VNC does (`bridge/internal/app`
+  bundle and envtest tests check the match and the size).
 
 ## 7. Known limits
 
@@ -798,7 +821,9 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   uses NTLM inside CredSSP (no Kerberos). Standard RDP security without
   TLS, preconnection blobs and Hyper-V-style VMConnect are not supported.
   Each open session holds one request seat of kube-apiserver's priority
-  and fairness, as KubeVirt's VNC does. On Headlamp desktop IronRDP may
+  and fairness for its whole life, in the level `hangar-remote-desktop`:
+  66 seats on each kube-apiserver at its default settings, past which a
+  new session waits 15 s and is refused. On Headlamp desktop IronRDP may
   not load.
 - Clipboard sharing needs spice-vdagent in the guest and an unlocked
   desktop session (a locked screen or the login screen has no agent), the

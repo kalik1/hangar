@@ -112,7 +112,10 @@ describe('cluster bundles', () => {
         'ClusterRoleBinding /hangar-guest-bridge',
         'ClusterRoleBinding /hangar-guest-bridge:auth-delegator',
         'DaemonSet hangar-system/hangar-guest-bridge',
+        // Remote desktop sessions' seats in kube-apiserver: flowcontrol.yaml.
+        'FlowSchema /hangar-remote-desktop',
         'Namespace /hangar-system',
+        'PriorityLevelConfiguration /hangar-remote-desktop',
         'Role hangar-system/hangar-guest-bridge',
         'RoleBinding hangar-system/hangar-guest-bridge',
         'RoleBinding kube-system/hangar-guest-bridge:extension-apiserver-authentication-reader',

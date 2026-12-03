@@ -6,3 +6,5 @@ kind: Kustomization
 resources:
   - guest-bridge.yaml
   - rbac.yaml
+  # Remote desktop sessions in kube-apiserver's priority and fairness.
+  - flowcontrol.yaml
