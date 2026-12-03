@@ -201,6 +201,9 @@ for (const name of ['cancelDownload', 'cancelUpload'])
   if (typeof backend.RdpFileTransferProvider?.prototype?.[name] !== 'function')
     throw new Error(`iron-remote-desktop-rdp.js: RdpFileTransferProvider has no ${name}()`);
 if (typeof backend.detectStorageBackend !== 'function') throw new Error('iron-remote-desktop-rdp.js exports no detectStorageBackend()');
+// The printer (console/rdp/printJobs.ts): the job callbacks and the one printer's name, driver and device.
+for (const name of ['printJobStreamCallbacks', 'printerName', 'printerDriverName', 'printerDeviceId'])
+  if (typeof backend[name] !== 'function') throw new Error(`iron-remote-desktop-rdp.js exports no ${name}()`);
 if (!read('iron-remote-desktop.js').includes('customElements.define("iron-remote-desktop"'))
   throw new Error('iron-remote-desktop.js does not define <iron-remote-desktop>');
 for (const f of fs.readdirSync(dir)) console.log(`${String(fs.statSync(path.join(dir, f)).size).padStart(9)}  ${f}`);
