@@ -21,7 +21,8 @@
  * ways through the VM's clipboard (useRdpFiles.ts): dropped on the screen
  * or sent from the Files panel, and saved from there.
  * Fullscreen fills the display with the desktop (the toolbar slides in at
- * the top edge), and the mouse can be captured (useMouseCapture.tsx).
+ * the top edge), and the mouse can be captured (useMouseCapture.tsx), with
+ * relative mouse on guests that take it (relativeMouse.ts).
  * With the Shared folder option on, in Chrome and Edge, a folder of this
  * computer is shared with the VM for the session (useSharedFolder.ts).
  * With the Printer option on, the VM has the printer "Hangar (browser)":
@@ -62,6 +63,7 @@ import { ironStorage } from './fileProvider';
 import { FilesPanel } from './FilesPanel';
 import { pastedPicture } from './hostClipboard';
 import { RdpSettingsMenu } from './RdpSettingsMenu';
+import { RELATIVE_UNSUPPORTED_SETTING } from './relativeMouse';
 import { DIAGNOSTICS_LOG_LEVEL, readDiagnostics, settingsKey, writeDiagnostics } from './settings';
 import { SharedFolderButton } from './SharedFolderButton';
 import {
@@ -197,6 +199,7 @@ export function RdpConsole(props: RdpConsoleProps) {
     connected,
     fullscreen,
     captureFullscreen: settings.values.captureFullscreen,
+    relativeMouse: !!sessionSettings?.relativeMouse,
   });
 
   // A session of this VM that ended a moment ago in another page of this
@@ -681,6 +684,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         onDiagnostics={showDiagnostics}
         container={fullscreen.on ? shellRef.current : null}
         unavailable={{
+          ...(mouse.relativeMouse === 'unsupported' ? { relativeMouse: RELATIVE_UNSUPPORTED_SETTING } : {}),
           ...(share.unavailable ? { sharedFolder: share.unavailable } : {}),
           ...(noPrinter ? { printer: noPrinter } : {}),
         }}

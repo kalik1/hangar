@@ -186,6 +186,17 @@ describe('the IronRDP session configuration', () => {
     expect(extensions(none.calls)).not.toContainEqual(expect.objectContaining({ ext: 'pointer_position' }));
   });
 
+  it('announces relative mouse input with the relative mouse setting on (the default), and not with it off', () => {
+    const withRelative = { ...backend, relativeMouse: (on: boolean) => ({ ext: 'relative_mouse', on }) };
+    const on = recorder();
+    sessionConfig(on.builder as any, withRelative, options);
+    expect(extensions(on.calls)).toContainEqual({ ext: 'relative_mouse', on: true });
+    const off = recorder();
+    sessionConfig(off.builder as any, withRelative, { ...options, settings: { ...builtInRdpSettings(), relativeMouse: false } });
+    expect(extensions(off.calls)).toContainEqual({ ext: 'relative_mouse', on: false });
+    expect(extensions(off.calls)).not.toContainEqual({ ext: 'relative_mouse', on: true });
+  });
+
   describe('sound', () => {
     const withSound = { ...backend, audioPlayback: (cb: unknown) => ({ ext: 'audio_playback', cb }) };
     const play = () => undefined;
@@ -216,6 +227,8 @@ describe('the IronRDP session configuration', () => {
 
 /** What the fake <iron-remote-desktop> was asked, in order. */
 let uiCalls: unknown[][] = [];
+/** What IronRDP's session extensions answer (invokeExtension), by extension. */
+let extensionAnswer: (ext: { ext: string }) => unknown = () => undefined;
 /** IronRDP throws on resize (its session is gone). */
 let resizeThrows = false;
 
@@ -254,6 +267,10 @@ if (!customElements.get('iron-remote-desktop')) {
           },
           ctrlAltDel: record('ctrlAltDel'),
           shutdown: record('shutdown'),
+          invokeExtension: (ext: { ext: string }) => {
+            uiCalls.push(['invokeExtension', ext]);
+            return extensionAnswer(ext);
+          },
         };
         setTimeout(() => this.dispatchEvent(new CustomEvent('ready', { detail: { irgUserInteraction: ui } })));
       }
@@ -261,13 +278,23 @@ if (!customElements.get('iron-remote-desktop')) {
   );
 }
 
-const ironrdp: IronRdp = { backend: { init: async () => undefined, Backend: {} } };
+const ironrdp: IronRdp = {
+  backend: {
+    init: async () => undefined,
+    Backend: {},
+    // Hangar's patches 0003 and 0004.
+    relativeMouseMove: (dx: number, dy: number) => ({ ext: 'relative_mouse_event', dx, dy }),
+    relativeMouseButton: (button: number, pressed: boolean) => ({ ext: 'relative_mouse_event', button, pressed }),
+    serverInputFlags: () => ({ ext: 'server_input_flags' }),
+  },
+};
 /** Mutation observers report after the current task's microtasks. */
 const settle = () => new Promise(r => setTimeout(r));
 
 async function connected() {
   uiCalls = [];
   resizeThrows = false;
+  extensionAnswer = () => undefined;
   const host = document.createElement('div');
   document.body.appendChild(host);
   const sizes: { width: number; height: number }[] = [];
@@ -384,6 +411,42 @@ describe("the remote desktop's picture and pointer", () => {
     await settle();
     expect(seen).toEqual(['default', 'none']);
     desktop.dispose();
+  });
+});
+
+describe("the remote desktop's relative mouse (Hangar's IronRDP patches 0003 and 0004)", () => {
+  it("reads the guest's input flags from the running session", async () => {
+    const { desktop } = await connected();
+    extensionAnswer = ext => (ext.ext === 'server_input_flags' ? 0x0089 : undefined);
+    expect(desktop.serverInputFlags()).toBe(0x0089);
+    expect(uiCalls).toEqual([['invokeExtension', { ext: 'server_input_flags' }]]);
+  });
+
+  it('knows no flags without a session answer or without the patch', async () => {
+    const { desktop } = await connected();
+    expect(desktop.serverInputFlags()).toBeNull();
+    extensionAnswer = () => {
+      throw new Error('unknown extension: server_input_flags');
+    };
+    expect(desktop.serverInputFlags()).toBeNull();
+  });
+
+  it('sends relative moves and buttons, and says whether the session sent them', async () => {
+    const { desktop } = await connected();
+    extensionAnswer = () => true;
+    expect(desktop.moveMouseBy(12, -7)).toBe(true);
+    expect(desktop.relativeButton(2, true)).toBe(true);
+    expect(uiCalls).toEqual([
+      ['invokeExtension', { ext: 'relative_mouse_event', dx: 12, dy: -7 }],
+      ['invokeExtension', { ext: 'relative_mouse_event', button: 2, pressed: true }],
+    ]);
+    // The session drops what the guest's flags leave out (patch 0004), or it is gone.
+    extensionAnswer = () => false;
+    expect(desktop.moveMouseBy(1, 1)).toBe(false);
+    extensionAnswer = () => {
+      throw new Error('session closed');
+    };
+    expect(desktop.relativeButton(0, false)).toBe(false);
   });
 });
 

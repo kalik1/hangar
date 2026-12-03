@@ -5,10 +5,11 @@
  * desktop on a canvas, scaled to fit, and sends the keyboard (while it has
  * the focus) and the mouse (absolute positions). A captured mouse is
  * Pointer Lock on that canvas; the console then moves the VM's pointer
- * itself (useMouseCapture.tsx). With the File transfer setting on, each
- * session gets IronRDP's file transfer provider (fileProvider.ts); with the
- * Printer setting on, the VM gets the printer "Hangar (browser)", whose jobs
- * come to the console (printJobs.ts).
+ * itself (useMouseCapture.tsx), with absolute positions or, where the
+ * guest takes them, relative events (relativeMouse.ts). With the File
+ * transfer setting on, each session gets IronRDP's file transfer provider
+ * (fileProvider.ts); with the Printer setting on, the VM gets the printer
+ * "Hangar (browser)", whose jobs come to the console (printJobs.ts).
  */
 
 import type { RdpConsoleSettings } from '../../model/rdpOptions';
@@ -91,10 +92,13 @@ interface ConfigBuilder {
 }
 
 type Extensions = Partial<
-  Record<'gfxH264' | 'displayControl', (enable: boolean) => unknown> &
+  Record<'gfxH264' | 'displayControl' | 'relativeMouse', (enable: boolean) => unknown> &
     Record<'desktopScaleFactor', (percent: number) => unknown> &
     Record<'audioPlayback', (callback: (message: unknown) => void) => unknown> &
-    Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown> & {
+    Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown> &
+    Record<'relativeMouseMove', (dx: number, dy: number) => unknown> &
+    Record<'relativeMouseButton', (button: number, pressed: boolean) => unknown> &
+    Record<'serverInputFlags', () => unknown> & {
       drives: (list: { deviceId: number; name: string }[]) => unknown;
       driveRequestCallback: (cb: (req: DriveRequest) => void) => unknown;
       driveReply: (reply: DriveReply) => unknown;
@@ -117,10 +121,12 @@ export const PRINTER_EXTENSIONS = ['printJobStreamCallbacks', 'printerName', 'pr
  * asked for: automatic resolution can be turned on during the session.
  * With the sound setting on, the guest's sound (uncompressed PCM) goes to
  * the console's player. Where the build has Hangar's patch 0002, the
- * console hears where the VM moves its pointer. With the shared folder
- * setting on (and a drive to serve it), the drive is announced to the VM;
- * with the printer setting on, the printer "Hangar (browser)" with the
- * "Microsoft Print to PDF" driver: the VM makes each job a PDF. The one
+ * console hears where the VM moves its pointer; with patch 0003, relative
+ * mouse input is announced while the relative mouse setting is on (the
+ * guest says in its input flags whether it takes it). With the shared
+ * folder setting on (and a drive to serve it), the drive is announced to
+ * the VM; with the printer setting on, the printer "Hangar (browser)" with
+ * the "Microsoft Print to PDF" driver: the VM makes each job a PDF. The one
  * place where the settings negotiated at connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
@@ -143,6 +149,9 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
   }
   if (o.onPointerPosition && typeof backend.pointerPosition === 'function') {
     b = b.withExtension(backend.pointerPosition(o.onPointerPosition));
+  }
+  if (typeof backend.relativeMouse === 'function') {
+    b = b.withExtension(backend.relativeMouse(o.settings.relativeMouse));
   }
   if (o.settings.sharedFolder && o.drive && typeof backend.drives === 'function' && typeof backend.driveRequestCallback === 'function') {
     b = b
@@ -210,6 +219,19 @@ export interface RemoteDesktop {
   moveMouse(x: number, y: number): void;
   /** Calls `cb` with the CSS cursor IronRDP shows for the VM's pointer (pointer.ts), now and at each change. */
   watchPointer(cb: (css: string) => void): () => void;
+  /**
+   * The input flags the guest announced for the running session
+   * ([MS-RDPBCGR] 2.2.7.1.6; Hangar's IronRDP patch 0004); null when unknown.
+   */
+  serverInputFlags(): number | null;
+  /**
+   * Moves the VM's pointer by (dx, dy) units of mouse movement, a relative
+   * event (patch 0003): whether it went out (the session drops it when the
+   * guest's input flags leave relative mouse out).
+   */
+  moveMouseBy(dx: number, dy: number): boolean;
+  /** Presses or releases a button (MouseEvent.button) as a relative event: whether it went out. */
+  relativeButton(button: number, pressed: boolean): boolean;
   /** Answers a request of the shared folder's drive; false when IronRDP did not take it. */
   driveReply(reply: DriveReply): boolean;
 }
@@ -226,6 +248,7 @@ interface UserInteraction {
   resize(width: number, height: number, scale?: number): void;
   ctrlAltDel(): void;
   shutdown(): void;
+  /** A session extension; returns its answer. */
   invokeExtension(ext: unknown): unknown;
 }
 
@@ -327,11 +350,25 @@ function remoteDesktop(
   };
   // The picture: the canvas in the element's (open) shadow root.
   const canvas = () => el.shadowRoot?.querySelector('canvas') ?? null;
+  const ext = backend as Extensions;
+  // A session extension's answer; undefined without the extension (an older build) or the session.
+  const ask = <K extends 'serverInputFlags' | 'relativeMouseMove' | 'relativeMouseButton'>(
+    name: K,
+    ...args: Parameters<NonNullable<Extensions[K]>>
+  ): unknown => {
+    const make = ext[name] as ((...a: unknown[]) => unknown) | undefined;
+    if (typeof make !== 'function') return undefined;
+    try {
+      return ui.invokeExtension(make(...args));
+    } catch {
+      return undefined;
+    }
+  };
   return {
     clipboard,
     async connect(o) {
       const files = enableFiles(ui, backend, o.settings.fileTransfer, fileHooks);
-      const info = await ui.connect(sessionConfig(ui.configBuilder(), backend as Extensions, o));
+      const info = await ui.connect(sessionConfig(ui.configBuilder(), ext, o));
       ui.setVisibility(true);
       canvasWatch?.disconnect();
       canvasWatch = watchCanvas(el, size => {
@@ -347,7 +384,6 @@ function remoteDesktop(
     ctrlAltDel: () => ui.ctrlAltDel(),
     shutdown: () => ui.shutdown(),
     driveReply(reply) {
-      const ext = backend as Extensions;
       if (typeof ext.driveReply !== 'function') return false;
       try {
         // Without a running session IronRDP drops it (undefined); a reply it cannot read throws.
@@ -417,5 +453,11 @@ function remoteDesktop(
       observer.observe(c, { attributes: true, attributeFilter: ['style'] });
       return () => observer.disconnect();
     },
+    serverInputFlags() {
+      const flags = ask('serverInputFlags');
+      return typeof flags === 'number' ? flags : null;
+    },
+    moveMouseBy: (dx, dy) => ask('relativeMouseMove', dx, dy) === true,
+    relativeButton: (button, pressed) => ask('relativeMouseButton', button, pressed) === true,
   };
 }
