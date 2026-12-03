@@ -253,12 +253,12 @@ history keeps growing, the tasks keep being followed.
     stat, list (`\dir\pattern`, with `*`, `?` and the DOS wildcards,
     ignoring case), volume (a fixed 1 TiB), set-basic (accepted, not
     kept), set-size, set-delete (on the last close; not a folder with
-    entries) and rename (the browser's move(), or copy and remove for
-    folders where move() is missing). Every path is confined to the folder
-    before it is touched (`drivePath.ts`): `..` is refused (access
-    denied), and so are drive letters, UNC and device paths, `/`, streams,
-    wildcards and control characters in names (name invalid); the folder
-    itself is never deleted or renamed. Requests run one after the other
+    entries) and rename (the browser's move(), or copy and remove where
+    move() is missing or refused: headless Chrome 124 refuses it). Every
+    path is confined to the folder before it is touched (`drivePath.ts`):
+    `..` is refused (access denied), and so are drive letters, UNC and
+    device paths, `/`, streams, wildcards and control characters in names
+    (name invalid); the folder itself is never deleted or renamed. Requests run one after the other
     in their order, as IronRDP requires. Writes go to the file's writable
     (Chromium's `.crswap` swap file, hidden from the VM) and reach the file
     when the VM closes it, reads it, renames or deletes it, or the folder
