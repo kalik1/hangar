@@ -239,8 +239,9 @@ name is remembered per VM in your browser, the password is never stored
 and is typed for each connection. The sign-in (Network Level
 Authentication) runs between your browser and the guest; the bridge never
 sees it. The picture uses H.264 where the browser decodes it (WebCodecs),
-and RDP's other codecs elsewhere. One connection at a time; when a session
-ends the console says why and offers Reconnect.
+on Windows 10 as on Windows 11, and RDP's other codecs elsewhere. One
+connection at a time; when a session ends the console says why and offers
+Reconnect.
 
 Before you sign in, the console checks whether the VM answers RDP (the
 bridge's `rdpprobe`: one exchange with the guest's RDP server, no sign-in)
@@ -271,7 +272,11 @@ Server; Home has no RDP server):
   RDP security without TLS is not supported;
 - an account that may sign in remotely: an administrator, or a member of
   Remote Desktop Users. With a Microsoft account, sign in as its e-mail
-  address and its password (not the PIN).
+  address and its password (not the PIN);
+- H.264 needs nothing in the guest. Leave the policy "Prioritize H.264/AVC
+  444 graphics mode for Remote Desktop connections" unset: the browser
+  decodes H.264 4:2:0 only, and with that policy Windows sends 4:4:4
+  pictures the console cannot show.
 
 Windows desktop editions have one interactive session: signing in over RDP
 locks the VM's own screen (the graphical console shows the lock screen),
