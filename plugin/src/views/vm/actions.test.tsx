@@ -15,6 +15,8 @@ vi.mock('./hooks', () => ({ useOpenConsole: vi.fn(), useTakeSnapshot: vi.fn() })
 vi.mock('../../console', async () => ({ ...(await import('../../console/kinds')), useConsoleAccess: vi.fn() }));
 
 const vm = linuxVm() as Obj;
+// RDP: automatic, so off for this Linux guest; on when switched on.
+const rdpOn = { ...vm, metadata: { ...vm.metadata, annotations: { ...vm.metadata.annotations, 'hangar.magesgate.com/rdp': 'on' } } } as Obj;
 const data = (vmi?: Obj) =>
   ({
     idx: { vmi: new Map(vmi ? [[`${vm.metadata.namespace}/${vm.metadata.name}`, vmi]] : []), migrations: new Map() },
@@ -28,25 +30,30 @@ const consoles = (acts: ReturnType<typeof vmActions>) =>
 describe('VM actions: consoles', () => {
   it('opens each console kind of a running VM', () => {
     const openConsole = vi.fn();
-    const acts = vmActions(vm, data(linuxVmi() as Obj), () => undefined, { openConsole });
+    const acts = vmActions(rdpOn, data(linuxVmi() as Obj), () => undefined, { openConsole });
     expect(consoles(acts)).toEqual([
       { id: 'console', label: 'Open console', icon: 'mdi:monitor', enabled: true, why: 'The VM is not running' },
       { id: 'serial', label: 'Open serial console', icon: 'mdi:console-line', enabled: true, why: 'The VM is not running' },
       { id: 'rdp', label: 'Open remote desktop', icon: 'mdi:remote-desktop', enabled: true, why: 'The VM is not running' },
     ]);
     acts.find(a => a.id === 'serial')?.run();
-    expect(openConsole).toHaveBeenCalledWith(vm, 'serial');
+    expect(openConsole).toHaveBeenCalledWith(rdpOn, 'serial');
     acts.find(a => a.id === 'rdp')?.run();
-    expect(openConsole).toHaveBeenCalledWith(vm, 'rdp');
+    expect(openConsole).toHaveBeenCalledWith(rdpOn, 'rdp');
+  });
+
+  it('offers no remote desktop for a VM that has RDP off (a Linux guest, until it is switched on)', () => {
+    const acts = vmActions(vm, data(linuxVmi() as Obj), () => undefined, { openConsole: vi.fn() });
+    expect(consoles(acts).map(a => a.id)).toEqual(['console', 'serial']);
   });
 
   it('disables the consoles of a VM that is not running', () => {
-    const acts = vmActions(vm, data(), () => undefined, { openConsole: vi.fn() });
+    const acts = vmActions(rdpOn, data(), () => undefined, { openConsole: vi.fn() });
     expect(consoles(acts).map(a => a.enabled)).toEqual([false, false, false]);
   });
 
   it('disables each console kind the role does not allow, and says why', () => {
-    const acts = vmActions(vm, data(linuxVmi() as Obj), () => undefined, { openConsole: vi.fn(), consoles: { vnc: true, serial: false, rdp: false } });
+    const acts = vmActions(rdpOn, data(linuxVmi() as Obj), () => undefined, { openConsole: vi.fn(), consoles: { vnc: true, serial: false, rdp: false } });
     expect(consoles(acts).map(a => [a.id, a.enabled, a.enabled ? undefined : a.why])).toEqual([
       ['console', true, undefined],
       ['serial', false, 'Your role does not allow this'],

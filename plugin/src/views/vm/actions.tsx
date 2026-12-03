@@ -16,7 +16,7 @@ import { useHistory } from 'react-router-dom';
 import * as A from '../../api/actions';
 import { HangarData, useHangar } from '../../api/data';
 import { ALL_PERMS, NOT_ALLOWED, useVmPerms, VmPerms } from '../../api/permissions';
-import { CONSOLE_KINDS, ConsoleAccess, ConsoleKindId, useConsoleAccess } from '../../console';
+import { CONSOLE_KINDS, ConsoleAccess, ConsoleKind, ConsoleKindId, useConsoleAccess } from '../../console';
 import { isProtected } from '../../model/protection';
 import { Obj } from '../../model/types';
 import { isTemplate, key, powerActions, powerState, runStrategy } from '../../model/vm';
@@ -121,7 +121,9 @@ export function vmActions(
     );
     if (extra.openConsole) {
       const running = p.kind === 'on' || p.kind === 'paused' || p.kind === 'starting';
-      for (const k of CONSOLE_KINDS) {
+      for (const k of CONSOLE_KINDS as readonly ConsoleKind[]) {
+        // The remote desktop of a VM that has RDP off is not offered (its Console tab says why).
+        if (k.offered && !k.offered(vm, vmi ?? null)) continue;
         const allowed = extra.consoles?.[k.id] !== false;
         out.push({
           // The path of its Console tab: 'console', 'serial', …
@@ -131,7 +133,7 @@ export function vmActions(
           group: 'console',
           enabled: running && allowed,
           why: allowed ? 'The VM is not running' : NOT_ALLOWED,
-          run: () => extra.openConsole?.(vm, k.id),
+          run: () => extra.openConsole?.(vm, k.id as ConsoleKindId),
         });
       }
     }
