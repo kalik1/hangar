@@ -273,6 +273,14 @@ the VM; read-only for others), as annotations of the VirtualMachine:
 
 The console's options, with Hangar's defaults:
 
+- `autoResolution` (Automatic resolution): on. The VM's desktop follows
+  the console: its size in your screen's pixels (an even width, 640–8192
+  × 480–8192) at your screen's scale (high-DPI screens and browser zoom,
+  in 25 % steps), so the picture is pixel for pixel, fullscreen included.
+  A new size goes to the VM once the console has kept its size for 1.5 s,
+  at least 4 s after the previous one (Windows' remote display driver
+  fails on quick successive changes). Off, the desktop keeps the size it
+  connected with, scaled to fit. Applies at once.
 - `h264` (H.264 video): on.
 - `audio` (Sound): on. The VM's sound plays in your browser, at the VM's
   own volume (its volume slider), uncompressed: about 1.4 Mbit/s while

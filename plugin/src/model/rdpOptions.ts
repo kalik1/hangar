@@ -39,8 +39,8 @@ export const RDP_OPTIONS = {
     default: true,
     applies: 'now',
     label: 'Automatic resolution',
-    help: 'The desktop takes the size of the console window.',
-    offered: false,
+    help: 'The desktop follows the size of the console window and the scale of this screen.',
+    offered: true,
   },
   h264: {
     default: true,

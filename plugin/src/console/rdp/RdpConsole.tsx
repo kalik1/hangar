@@ -3,9 +3,11 @@
  * guest bridge's rdp subresource, through Headlamp's proxy and auth. The
  * user signs in with the guest's own account in a form on the screen; the
  * user name is remembered per VM in this browser, the password is never
- * stored. One connection at a time, at a fixed size; when a session ends,
- * an overlay says why and offers Reconnect, which leads back to the
- * sign-in: nothing reconnects on its own (session.ts, manualConnect).
+ * stored. One connection at a time; while automatic resolution is on, the
+ * guest's desktop follows the console's size (useAutoResolution.ts). When
+ * a session ends, an overlay says why and offers Reconnect, which leads
+ * back to the sign-in: nothing reconnects on its own (session.ts,
+ * manualConnect).
  * Connect waits a few seconds after a session ended (the guest is still
  * closing it), also across a reload or in another tab of this browser; a
  * connection whose websocket gets nothing for a while is closed.
@@ -49,7 +51,6 @@ import { pastedPicture } from './hostClipboard';
 import { RdpSettingsMenu } from './RdpSettingsMenu';
 import { DIAGNOSTICS_LOG_LEVEL, readDiagnostics, settingsKey, writeDiagnostics } from './settings';
 import {
-  connectionDesktopSize,
   coolDownKey,
   DesktopSize,
   readCoolUntil,
@@ -59,6 +60,7 @@ import {
   writeUserName,
 } from './signIn';
 import { headlampSocket, SocketWatch, watchSocket } from './socket';
+import { useAutoResolution } from './useAutoResolution';
 import { useRdpClipboard } from './useRdpClipboard';
 import { useRdpSettings } from './useRdpSettings';
 import { useRdpSound } from './useRdpSound';
@@ -72,12 +74,6 @@ const GOODBYE_MS = 2000;
 export interface Credentials {
   username: string;
   password: string;
-}
-
-/** The size of the console's screen in CSS pixels; null while hidden. */
-function screenOf(el: HTMLElement | null): DesktopSize | null {
-  const r = el?.getBoundingClientRect();
-  return r && r.width > 0 && r.height > 0 ? { width: r.width, height: r.height } : null;
 }
 
 /**
@@ -154,6 +150,7 @@ export function RdpConsole(props: RdpConsoleProps) {
   const [clipAnchor, setClipAnchor] = React.useState<HTMLElement | null>(null);
   const clip = useRdpClipboard({ screenRef, desktop: () => desktopRef.current, vmName: name });
   const sound = useRdpSound();
+  const autoResolution = useAutoResolution(screenRef, settings.values.autoResolution);
 
   const active = session.phase === 'connecting' || session.phase === 'connected';
   const connected = session.phase === 'connected';
@@ -194,6 +191,7 @@ export function RdpConsole(props: RdpConsoleProps) {
     let opened = false;
     let desktop: RemoteDesktop | null = null;
     let watch: SocketWatch | null = null;
+    let stopFollowing: (() => void) | undefined;
     byUser.current = false;
     setDisconnecting(false);
     clip.session();
@@ -217,7 +215,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         return;
       }
       try {
-        desktop = await mountRemoteDesktop(host, ironrdp, { clipboard: clip.hooks });
+        desktop = await mountRemoteDesktop(host, ironrdp, { clipboard: clip.hooks, onDesktopSize: setResolution });
         if (disposed) {
           desktop.dispose();
           return;
@@ -229,13 +227,15 @@ export function RdpConsole(props: RdpConsoleProps) {
         progress();
         watch = watchSocket(socket.url, { progress });
         socketWatch.current = watch;
+        const asked = autoResolution.connectionDesktop();
         const open = await desktop
           .connect({
             ...socket,
             destination: name,
             username: creds.username,
             password: creds.password,
-            desktopSize: connectionDesktopSize(screenOf(host)),
+            desktopSize: asked,
+            scale: asked.scale,
             settings: options,
             audio: sound.player.available ? sound.player.play : undefined,
           })
@@ -252,6 +252,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         clearTimeout(stall);
         dispatch({ type: 'opened', epoch });
         setResolution(open.desktopSize);
+        stopFollowing = autoResolution.follow(desktop, asked);
         if (live.current.autoFocus) desktop.focus();
         let message: string;
         try {
@@ -267,6 +268,7 @@ export function RdpConsole(props: RdpConsoleProps) {
     return () => {
       disposed = true;
       clearTimeout(stall);
+      stopFollowing?.();
       desktop?.shutdown();
       // A connection that has not opened (stalled, or left) is closed at
       // once; an open session first says goodbye to the guest.

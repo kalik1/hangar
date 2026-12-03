@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  connectionDesktopSize,
   coolDownKey,
   readCoolUntil,
   readUserName,
@@ -50,23 +49,6 @@ describe('the remembered user name', () => {
     expect(readUserName(key, broken)).toBe('');
     expect(() => writeUserName(key, 'alice', broken)).not.toThrow();
     expect(readUserName(key, null)).toBe('');
-  });
-});
-
-describe('the desktop size of a connection', () => {
-  it("is the console's screen, with an even width", () => {
-    expect(connectionDesktopSize({ width: 1279.6, height: 801.2 })).toEqual({ width: 1280, height: 801 });
-    expect(connectionDesktopSize({ width: 1281, height: 720 })).toEqual({ width: 1280, height: 720 });
-  });
-
-  it('stays within 640 x 480 and 8192 x 8192', () => {
-    expect(connectionDesktopSize({ width: 300, height: 200 })).toEqual({ width: 640, height: 480 });
-    expect(connectionDesktopSize({ width: 9000, height: 9000 })).toEqual({ width: 8192, height: 8192 });
-  });
-
-  it('is 1280 x 800 while the screen has no size', () => {
-    expect(connectionDesktopSize(null)).toEqual({ width: 1280, height: 800 });
-    expect(connectionDesktopSize({ width: 0, height: 0 })).toEqual({ width: 1280, height: 800 });
   });
 });
 
