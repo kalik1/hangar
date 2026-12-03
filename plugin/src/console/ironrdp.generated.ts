@@ -4,4 +4,4 @@
 export const IRONRDP_COMMIT = '13a0ffaf904e62260f5194659330e822634219bc';
 
 /** The folder of this build in the plugin folder, under ironrdp/. */
-export const IRONRDP_BUILD = '13a0ffaf904e-7aa913d0d87b';
+export const IRONRDP_BUILD = '13a0ffaf904e-3854115e6a3b';

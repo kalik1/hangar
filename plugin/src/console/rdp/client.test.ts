@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { builtInRdpSettings } from '../../model/rdpOptions';
 import type { IronRdp } from '../ironrdp';
-import { mountRemoteDesktop, RDP_PROTOCOL, sessionConfig } from './client';
+import { enableFiles, mountRemoteDesktop, RDP_PROTOCOL, sessionConfig } from './client';
 
 /** IronRDP's ConfigBuilder, recording each call. */
 function recorder() {
@@ -293,5 +293,30 @@ describe("the remote desktop's picture and pointer", () => {
     await settle();
     expect(seen).toEqual(['default', 'none']);
     desktop.dispose();
+  });
+});
+
+describe("the session's file transfer", () => {
+  class Provider {
+    constructor(readonly options: unknown) {}
+  }
+  const storage = { name: 'hangar', createWriteHandle: async () => ({}) as any, dispose: async () => undefined };
+
+  it("with the setting on, IronRDP gets a provider writing to the console's storage before it connects", () => {
+    const enabled: unknown[] = [];
+    const p = enableFiles({ enableFileTransfer: x => enabled.push(x) }, { RdpFileTransferProvider: Provider }, true, { storage });
+    expect(p).toBeInstanceOf(Provider);
+    expect((p as unknown as Provider).options).toEqual({ storageBackend: storage });
+    expect(enabled).toEqual([p]);
+  });
+
+  it('none with the setting off, or in a build without it', () => {
+    const enabled: unknown[] = [];
+    const ui = { enableFileTransfer: (x: unknown) => enabled.push(x) };
+    expect(enableFiles(ui, { RdpFileTransferProvider: Provider }, false, { storage })).toBeNull();
+    expect(enableFiles(ui, {}, true, { storage })).toBeNull();
+    expect(enableFiles({}, { RdpFileTransferProvider: Provider }, true, { storage })).toBeNull();
+    expect(enableFiles(ui, { RdpFileTransferProvider: Provider }, true, undefined)).toBeNull();
+    expect(enabled).toEqual([]);
   });
 });

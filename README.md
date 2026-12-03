@@ -292,6 +292,7 @@ The console's options, with Hangar's defaults:
   PulseAudio or PipeWire module.
 - `captureFullscreen` (Capture the mouse in fullscreen): on, **Capture mouse**
   also makes the console fullscreen.
+- `fileTransfer` (File transfer): on.
 
 The console's **Settings** (toolbar) shows each option at its value for
 you: your own choice, else the VM's default, else Hangar's. Your changes
@@ -373,6 +374,24 @@ new waits there), which also sends text or a pasted picture to the VM:
 On a Mac, Cmd+V in the console is not a paste: paste into the panel's
 field. Linux guests with xrdp share text both ways; pictures from your
 computer do not reach them.
+
+Files and folders go both ways through the same clipboard (Windows turns
+file copy off with the policies "Do not allow Clipboard redirection" or "Do
+not allow drive redirection"). **To the VM**: drop files or folders on the
+console, or send them from the console's **Files** panel, then paste them in
+a folder of the VM (Ctrl+V, or Paste in Explorer) within 60 s; the screen
+counts down, with Cancel, and Windows shows its own copy dialog for a large
+copy. Until they are pasted, Ctrl+V in the console pastes the files, not
+your computer's clipboard. **From the VM**: files and folders you copy in
+the VM show in the Files panel (a dot on the button), each with **Save**:
+in Chrome and Edge on https you pick where the file or folder goes and it is
+written there as it arrives; other browsers save each file in their
+downloads (a folder's files without their folders). One save runs at a
+time, with progress and Cancel. Up to 2 GB per file, names with their
+folders up to 259 characters, up to 1000 files and folders per drop; the
+panel says what was left out, failed (not pasted in time, the VM stopped,
+the session ended) or was cancelled. The **File transfer** setting (on by
+default) turns it off from the next connection.
 
 ### The image library
 

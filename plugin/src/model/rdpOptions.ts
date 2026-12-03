@@ -70,8 +70,8 @@ export const RDP_OPTIONS = {
     default: true,
     applies: 'next-connection',
     label: 'File transfer',
-    help: 'Copy files to and from the VM.',
-    offered: false,
+    help: 'Copy files and folders to and from the VM, up to 2 GB each.',
+    offered: true,
   },
   // #62
   printer: {

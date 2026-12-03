@@ -70,6 +70,11 @@ export interface RdpClipboard {
   copyVmToHost(): Promise<boolean>;
   /** The panel's Put on the VM's clipboard. */
   sendFromTray(text: string, png?: Uint8Array): void;
+  /**
+   * Files from this computer are on the VM's clipboard (true) or no longer
+   * (false): meanwhile nothing else goes there (fileTransfer.ts).
+   */
+  holdFiles(on: boolean): void;
 }
 
 /**
@@ -141,7 +146,7 @@ export function useRdpClipboard({
       },
       hostRead(content) {
         const r = watchRead(stateRef.current, content, Date.now());
-        dispatch(r.event);
+        if (r.event) dispatch(r.event);
         return r.forward;
       },
     }),
@@ -171,7 +176,11 @@ export function useRdpClipboard({
         dispatch({ type: 'host-sent', content: content! });
         await channel.send(content);
         window.setTimeout(() => channel.keys(strokes), PASTE_SETTLE_MS);
-      } else channel.keys(strokes);
+      } else {
+        // The VM pastes the files from this computer: what was copied here is older.
+        if (stateRef.current.files && content) dispatch({ type: 'host-seen', content });
+        channel.keys(strokes);
+      }
     };
 
     const isPaste = (e: KeyboardEvent) =>
@@ -256,7 +265,7 @@ export function useRdpClipboard({
 
   return {
     state,
-    status: clipboardStatus(state.channel, access),
+    status: clipboardStatus(state.channel, access, state.files),
     note,
     hooks,
     sinkRef,
@@ -277,5 +286,6 @@ export function useRdpClipboard({
       d.clipboard.send(content).then(ok => flash(ok ? 'Sent to the VM clipboard: paste it there' : 'The remote desktop is not connected'));
       d.focus();
     },
+    holdFiles: on => dispatch({ type: on ? 'files-offered' : 'files-done' }),
   };
 }

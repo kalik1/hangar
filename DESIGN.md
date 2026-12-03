@@ -138,8 +138,8 @@ history keeps growing, the tasks keep being followed.
     with the RDP 10 capability sets too, the only ones Windows 10 confirms
     H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
     Windows' AVC 444 policy unset). The toolbar: status (with the desktop's
-    size), Send Ctrl+Alt+Del, Clipboard, Mute, Settings, Disconnect, Capture
-    mouse, Fullscreen, the keyboard indicator; the
+    size), Send Ctrl+Alt+Del, Clipboard, Files, Mute, Settings, Disconnect,
+    Capture mouse, Fullscreen, the keyboard indicator; the
     keyboard goes to the guest while the desktop has the focus, the mouse
     with absolute positions. When a session ends or cannot open, an
     overlay says why in plain words ("The VM refused the user name or
@@ -229,6 +229,40 @@ history keeps growing, the tasks keep being followed.
     the toolbar say what the browser allows: without the clipboard
     permission, Ctrl+V in the console still pastes, the VM's own Paste
     menu does not see this computer's clipboard.
+  - Remote desktop file transfer (`console/rdp/useRdpFiles.ts`, the model
+    in `fileTransfer.ts`): IronRDP's RdpFileTransferProvider over RDP's
+    clipboard channel (FileGroupDescriptorW), one per session when the
+    `fileTransfer` setting is on (`client.ts` `enableFiles`, before
+    connect). To the VM: a drop anywhere on the screen (the provider's
+    `handleDrop`: folders with what is in them, up to 1000 entries) or the
+    Files panel's pickers (files; a folder through `webkitdirectory`) is
+    checked first: files over 2 GB and names over 259 characters with their
+    folders are left out (IronRDP would skip them on the wire and shift the
+    other files' indexes). While the files wait for the paste (offered,
+    answered by the VM's format list response, then 60 s, IronRDP's window)
+    and while the VM pulls them, Hangar sends nothing else to the VM's
+    clipboard, since any other format list replaces the files: the clipboard
+    reducer's `files` hold (Ctrl+V gives the VM only the keys, IronRDP's
+    watch is not forwarded, the Clipboard panel's Send waits). No answer
+    within 10 s means the guest does not take files. Cancel (IronRDP patch
+    0006, `cancelUpload`) withdraws them, answers the VM's further requests
+    with errors and empties the VM's clipboard. Sending waits while files
+    are saved from the VM (offering files releases the VM's locks on its
+    own). From the VM: the provider's `files-available` list, grouped into
+    its top-level files and folders (`copiedItems`), each saved on demand
+    and one at a time (patch 0006 `cancelDownload` stops one): in Chromium
+    on https into the file (`showSaveFilePicker`) or folder
+    (`showDirectoryPicker`, under a name not taken there) the user picks,
+    written as it arrives (Hangar's `DownloadStorage` is the provider's
+    storage backend), elsewhere into IronRDP's own storage (the origin's
+    private file system, else memory) and then the browser's downloads;
+    that storage lives with the console, not the session. What the VM
+    copies next replaces what was not saved. IronRDP's error messages are
+    named in the panel (too large, not pasted in time, the VM stopped,
+    refused, something else copied, unreadable, timed out, storage, session
+    ended, cancelled). The Files panel (`FilesPanel.tsx`) lists generic
+    rows (`transferRows.ts`, direction, progress, buttons by id), so other
+    features that bring files from the VM list theirs in it too.
   - Remote desktop sound (`console/rdp/useRdpSound.ts`, the `audio` option,
     on by default): IronRDP's audio callback hands the console the guest's
     uncompressed PCM (stereo 16-bit at 48, 44.1 or 22.05 kHz, about
