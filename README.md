@@ -16,7 +16,7 @@ names, related objects, YAML).
 | Inventory | Datacenter → folders (namespaces) → VMs and templates; hosts → running VMs; search by name, IP, host, tag, notes |
 | Dashboard | CPU, memory and storage capacity (used, allocated, overcommit), VM states, hosts, alarms, recent tasks |
 | VMs | Power on, shut down (guest), restart (guest), suspend, resume, power off, reset; bulk actions; right-click menu |
-| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264, the clipboard both ways with text and pictures, settings per VM and per user, Diagnostics for troubleshooting (below) |
+| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264, fullscreen with Esc and the Windows key for the guest, mouse capture, the clipboard both ways with text and pictures, settings per VM and per user, Diagnostics for troubleshooting (below) |
 | Create | Wizard: library image, ISO install, disk image URL, container registry, empty disk; CPU/memory or size profile; firmware, Secure Boot, TPM; disks and datastore; networks; cloud-init |
 | Configure | CPU, memory, size profile, firmware, persistent UEFI variables and TPM; CPU flags, reservation and limits, hot-add of CPUs and memory; add, attach, expand, eject, remove disks and CD/DVDs, also while the VM runs (hot-plug); disk cache, I/O mode, I/O threads, serial, read-only, shareable, error policy, block size; network adapters (network, model, link up/down, multi-queue); devices (headless, video card, audio, RNG, watchdog, crash reports, VSOCK, host metrics); shared folders (virtiofs); boot order; power policy; behaviour on host maintenance; shutdown timeout; host pinning; tags; cloud-init; notes |
 | Options | Delete protection, start paused, guest clock (UTC, time zone, offset), tablet pointer, ACPI, SMBIOS (UUID, serial, chassis), guest OS tuning; machine type (the versions the hosts offer and KubeVirt accepts) |
@@ -274,6 +274,8 @@ the VM; read-only for others), as annotations of the VirtualMachine:
 The console's options, with Hangar's defaults:
 
 - `h264` (H.264 video): on.
+- `captureFullscreen` (Capture the mouse in fullscreen): on, **Capture mouse**
+  also makes the console fullscreen.
 
 The console's **Settings** (toolbar) shows each option at its value for
 you: your own choice, else the VM's default, else Hangar's. Your changes
@@ -319,6 +321,21 @@ speaks TLS:
 gnome-remote-desktop (recommended), or xrdp with `security_layer=tls`
 (xrdp opens a session of its own). On Headlamp desktop the remote desktop
 client may not load: the console then says it is unavailable there.
+
+**Fullscreen** (toolbar) fills the screen with the VM's desktop; the
+toolbar slides in when the pointer reaches the top edge. In Chrome and
+Edge, Esc, the Windows key and system shortcuts such as Alt+Tab go to the
+VM too; hold Esc, or use the toolbar, to leave fullscreen. **Capture
+mouse** keeps the pointer in the console, so every movement goes to the VM,
+also at the edge of the screen (3D applications and games): the pointer
+you see is the VM's, and it follows the VM when an application moves it.
+**Right Ctrl + Right Alt** releases the mouse; these keys never reach the
+VM, and AltGr (Left Ctrl + Right Alt on Windows) still types. A short note
+on the screen says so when the mouse is captured. Fullscreen and capture
+are independent: by default capturing also goes fullscreen and releasing
+leaves it (the option above), while Fullscreen alone keeps the pointer
+free. In fullscreen, when the browser lets go of the mouse (another window
+took the focus), a click on the desktop captures it again.
 
 The clipboard is shared both ways while connected: text, formatted text
 and pictures (screenshots), through RDP's own clipboard channel, so the

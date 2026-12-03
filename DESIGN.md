@@ -129,7 +129,8 @@ history keeps growing, the tasks keep being followed.
     with the RDP 10 capability sets too, the only ones Windows 10 confirms
     H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
     Windows' AVC 444 policy unset). The toolbar: status (with the desktop's
-    size), Send Ctrl+Alt+Del, Clipboard, Settings, Disconnect, the keyboard indicator; the
+    size), Send Ctrl+Alt+Del, Clipboard, Settings, Disconnect, Capture mouse,
+    Fullscreen, the keyboard indicator; the
     keyboard goes to the guest while the desktop has the focus, the mouse
     with absolute positions. When a session ends or cannot open, an
     overlay says why in plain words ("The VM refused the user name or
@@ -219,7 +220,29 @@ history keeps growing, the tasks keep being followed.
     the toolbar say what the browser allows: without the clipboard
     permission, Ctrl+V in the console still pastes, the VM's own Paste
     menu does not see this computer's clipboard.
-  - Clipboard sharing (Configure → Clipboard sharing, or the wizard's last
+  - Remote desktop fullscreen and mouse capture (`console/useFullscreen.ts`,
+    `console/FullscreenToolbar.tsx`, `console/rdp/useMouseCapture.tsx`):
+    Fullscreen puts the whole console unit on the display, without the
+    bezel, with Keyboard Lock (Chromium: Esc, the Windows key and system
+    shortcuts go to the guest; holding Esc leaves); the toolbar then sits
+    above the screen and slides in at the top edge (a 6 px strip), with a
+    keyboard focus inside it, or while its Clipboard or Settings panel is
+    open (the panels open inside the fullscreen element); it shows for 2 s
+    when fullscreen starts. Capture mouse is Pointer Lock on IronRDP's
+    canvas; a note at the top of the screen says "Right Ctrl + Right Alt
+    releases it" for a few seconds. Those keys, by physical key code in
+    either order, release the mouse and never reach the guest: the first
+    one is held back until its partner comes (then neither goes) or
+    anything else happens (another key, a click, the wheel, 300 ms: then
+    the guest gets it first), so AltGr, which Windows reports as Left Ctrl
+    + Right Alt, and Right Ctrl shortcuts type as usual
+    (`console/rdp/releaseKeys.ts`). The `captureFullscreen` option
+    (default on) makes Capture mouse go fullscreen too; releasing leaves
+    the fullscreen the capture entered, not one the user chose with the
+    Fullscreen button. In fullscreen, a capture the browser ended (the
+    window lost the focus) comes back with a click on the desktop, which
+    the guest does not get. The session ending releases the mouse too.
+
     step): a KubeVirt hook sidecar (feature gate `Sidecar`, KubeVirt's
     sidecar-shim image, a script in the ConfigMap `hangar-clipboard-hook`
     of the folder) gives the VM a `qemu-vdagent` port with copy/paste and
@@ -772,7 +795,7 @@ plugin/
   src/wizard/                New VM wizard and its catalog (OS, size profiles, images)
   src/console/               console kinds (kinds.ts: VNC, serial, RDP), screenshots, console windows;
                              rdp/: the remote desktop (sign-in, IronRDP's element, end reasons, clipboard,
-                             settings, Diagnostics)
+                             settings, Diagnostics, mouse capture and release keys)
   src/api/                   resources, client, data provider, actions, metrics, guest
                              agent, permissions
   src/model/                 pure logic with unit tests: vm, vmspec, edit, vmoptions
@@ -904,6 +927,22 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   IronRDP's log level is set once per page by its first load, so the page
   loads it at INFO (not WARN) while Diagnostics is on; DEBUG would log
   every screen update.
+- A captured mouse without relative input (`console/rdp/pointer.ts`):
+  the browser freezes the pointer's position under Pointer Lock, so the
+  console keeps the VM's pointer position itself, moves it by the mouse's
+  movement scaled to the desktop (as fast as the pointer moved over the
+  picture, kept on it) and sends absolute positions through IronRDP's own
+  mousemove handler (a synthetic event on its canvas, so its input state
+  stays whole); IronRDP never sees the frozen positions. When the VM moves
+  its pointer itself (a game centring it under its camera), Hangar's
+  IronRDP patch 0002 reports the position (`pointerPosition`, IronRDP
+  dropped it: "not applicable for web") and the next move goes on from
+  there. The browser hides its pointer, so the console draws the VM's
+  pointer image (the CSS cursor IronRDP sets on its canvas) at that
+  position; an image whose most opaque pixel has alpha below 16 counts as
+  hidden (GLFW 3.4 hides the cursor over RDP with a one-pixel alpha 1
+  image). Pointer Lock asks for no raw movement here, so the movement
+  keeps the system's pointer acceleration and feels like the pointer.
 - IronRDP opens its websocket itself and cannot take Headlamp's. Headlamp
   does not export how it builds stream URLs and protocols (base path,
   desktop backend port, the token protocol of browser-kept kubeconfigs),
