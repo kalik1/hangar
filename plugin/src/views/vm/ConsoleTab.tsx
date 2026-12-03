@@ -18,11 +18,13 @@ import {
   ConsoleKindToggle,
   consolePopupKey,
   ConsoleUnavailable,
-  kindAvailability,
+  KindAction,
   KindConsole,
   resolveCluster,
   useConsoleAccess,
+  useConsoleAvailability,
   useConsolePopupOpen,
+  useShownAvailability,
 } from '../../console';
 import { Obj } from '../../model/types';
 import { PowerState } from '../../model/vm';
@@ -33,7 +35,7 @@ import { useOpenConsole } from './hooks';
 /** Smallest console in the tab (toolbar + screen): it fits a 1280x720 window under the faceplate. */
 export const CONSOLE_MIN = 180;
 
-export function ConsoleTab({ vm, kind }: { vm: Obj; p: PowerState; kind: ConsoleKind }) {
+export function ConsoleTab({ vm, vmi, kind }: { vm: Obj; vmi?: Obj | null; p: PowerState; kind: ConsoleKind }) {
   const t = useTokens();
   const history = useHistory();
   const openConsole = useOpenConsole();
@@ -42,15 +44,18 @@ export function ConsoleTab({ vm, kind }: { vm: Obj; p: PowerState; kind: Console
   const popupKey = consolePopupKey(resolveCluster(), ns, name);
   const inWindow = useConsolePopupOpen(popupKey);
   const allowed = useConsoleAccess(ns);
-  const availability = kindAvailability(kind, vm);
+  const availabilities = useConsoleAvailability(vm, vmi);
+  const availability = useShownAvailability(`${kind.id}/${vm.metadata.uid}/${vmi?.metadata.uid ?? ''}`, availabilities[kind.id]);
   const show = (k: ConsoleKind) => history.replace(hrefFor('vm', ns, name, k.tab));
+  const act = (a: KindAction) =>
+    'kind' in a ? show(consoleKind(a.kind)) : history.push(`${hrefFor('vm', ns, name, 'configure')}#${a.configure}`);
   const powerOn = React.useCallback(() => A.powerOn(vm).catch(() => undefined), [vm]);
   const resume = React.useCallback(() => A.resume(vm).catch(() => undefined), [vm]);
   return (
     // Fills the space VmPage gives it (flex), whatever the heights above.
     <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 2, py: 0.75, borderBottom: `1px solid ${t.rule}`, background: t.surface }}>
-        <ConsoleKindToggle value={kind.id} onChange={show} allowed={allowed} />
+        <ConsoleKindToggle value={kind.id} onChange={show} allowed={allowed} availability={availabilities} />
         <Box sx={{ flex: 1 }} />
         <Button
           size="small"
@@ -80,8 +85,8 @@ export function ConsoleTab({ vm, kind }: { vm: Obj; p: PowerState; kind: Console
               </Box>
             </Box>
           </Box>
-        ) : availability.state === 'unavailable' ? (
-          <ConsoleUnavailable reason={availability} minHeight={180} onAction={id => show(consoleKind(id))} />
+        ) : availability.state !== 'available' ? (
+          <ConsoleUnavailable reason={availability} minHeight={180} onAction={act} />
         ) : (
           // autoFocus here gives the console the keyboard, as a console should.
           // eslint-disable-next-line jsx-a11y/no-autofocus

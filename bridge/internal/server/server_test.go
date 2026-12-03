@@ -205,12 +205,12 @@ func (f *fakeSAR) review(sar *authorizationv1.SubjectAccessReview) {
 		ra := s.ResourceAttributes
 		ok := ra.Group == v1alpha1.GroupName && ra.Resource == v1alpha1.Resource && ra.Namespace == "vms"
 		switch s.User {
-		case "alice": // hangar-viewer on one VM
-			allowed = ok && ra.Subresource == "guestinfo" && ra.Verb == "get" && ra.Name == "vm-local"
+		case "alice": // hangar-viewer on one VM: guestinfo and rdpprobe
+			allowed = ok && (ra.Subresource == "guestinfo" || ra.Subresource == "rdpprobe") && ra.Verb == "get" && ra.Name == "vm-local"
 		case "bob": // hangar-guest-admin
 			allowed = ok && ra.Subresource == "guestfiles"
-		case "olga": // hangar-vm-operator: guestinfo and rdp
-			allowed = ok && (ra.Subresource == "guestinfo" || ra.Subresource == "rdp") && ra.Verb == "get"
+		case "olga": // hangar-vm-operator: guestinfo, rdpprobe and rdp
+			allowed = ok && (ra.Subresource == "guestinfo" || ra.Subresource == "rdpprobe" || ra.Subresource == "rdp") && ra.Verb == "get"
 		case "root":
 			allowed = ok
 		}
@@ -639,6 +639,7 @@ func TestDiscovery(t *testing.T) {
 		{Name: "virtualmachineinstances/guestinfo", Namespaced: true, Kind: "GuestInfo", Verbs: metav1.Verbs{"get"}},
 		{Name: "virtualmachineinstances/guestfiles", Namespaced: true, Kind: "GuestFiles", Verbs: metav1.Verbs{"get", "create", "update", "delete"}},
 		{Name: "virtualmachineinstances/rdp", Namespaced: true, Kind: "RDPSession", Verbs: metav1.Verbs{"get"}},
+		{Name: "virtualmachineinstances/rdpprobe", Namespaced: true, Kind: "RDPProbe", Verbs: metav1.Verbs{"get"}},
 	}
 	if list.GroupVersion != "subresources.hangar.magesgate.com/v1alpha1" || fmt.Sprint(list.APIResources) != fmt.Sprint(want) {
 		t.Errorf("APIResourceList %+v", list)
@@ -677,7 +678,7 @@ func TestDiscovery(t *testing.T) {
 	for _, s := range parent.Subresources {
 		subs = append(subs, fmt.Sprintf("%s:%s:%v", s.Subresource, s.ResponseKind.Kind, s.Verbs))
 	}
-	if strings.Join(subs, " ") != "guestinfo:GuestInfo:[get] guestfiles:GuestFiles:[get create update delete] rdp:RDPSession:[get]" {
+	if strings.Join(subs, " ") != "guestinfo:GuestInfo:[get] guestfiles:GuestFiles:[get create update delete] rdp:RDPSession:[get] rdpprobe:RDPProbe:[get]" {
 		t.Errorf("subresources %v", subs)
 	}
 

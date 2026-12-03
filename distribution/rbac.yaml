@@ -5,7 +5,8 @@
 #                       ServiceAccounts (the wizard's pick for k4all's metadata service),
 #                       published ports (Services, EndpointSlices, address pools,
 #                       Ingresses and their classes, cert-manager Certificates and issuers),
-#                       what a VM's guest agent reports (guestinfo, with the guest bridge)
+#                       what a VM's guest agent reports and whether it answers remote
+#                       desktop (guestinfo and rdpprobe, with the guest bridge)
 #   hangar-vm-operator  + power operations, consoles (graphical, serial, and
 #                       remote desktop with the guest bridge), migrations,
 #                       snapshots, publishing a VM's ports (Services, Ingresses)
@@ -32,9 +33,11 @@ rules:
   - apiGroups: [subresources.kubevirt.io]
     resources: [virtualmachineinstances/guestosinfo, virtualmachineinstances/userlist, virtualmachineinstances/filesystemlist]
     verbs: [get]
-  # The guest bridge (distribution/guest-bridge): what the guest agent reports.
+  # The guest bridge (distribution/guest-bridge): what the guest agent
+  # reports, and whether the VM answers remote desktop (RDP), without
+  # connecting to it.
   - apiGroups: [subresources.hangar.magesgate.com]
-    resources: [virtualmachineinstances/guestinfo]
+    resources: [virtualmachineinstances/guestinfo, virtualmachineinstances/rdpprobe]
     verbs: [get]
   - apiGroups: [snapshot.kubevirt.io, clone.kubevirt.io, export.kubevirt.io, pool.kubevirt.io]
     resources: ['*']

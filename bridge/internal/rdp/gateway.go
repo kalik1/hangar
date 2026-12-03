@@ -1,17 +1,22 @@
 // Package rdp is the guest bridge's RDP gateway: the rdp subresource, a
 // websocket that carries IronRDP's RDCleanPath protocol from the browser
-// to the guest's RDP server.
+// to the guest's RDP server, and the rdpprobe subresource, which tells
+// whether the guest answers RDP (probe.go).
+//
+// Both honour the VM's RDP settings, annotations of its VirtualMachine
+// (settings.go): RDP on, off, or automatic (on for Windows guests), and
+// the port. With RDP off the bridge never connects to the VM.
 //
 // The browser sends its X.224 Connection Request in an RDCleanPath
-// request. The gateway dials the VM's own address (never the destination
-// the client names), forwards the request, and opens the tunnel only after
-// a valid X.224 Connection Confirm: it does the TLS handshake with the
-// guest itself (TLS 1.2 at most: Windows 11 25H2 ends TLS 1.3 sessions
-// with an "internal error" alert before CredSSP), answers with the
-// Connection Confirm and the guest's certificate chain, then relays
-// plaintext RDP between the websocket and the TLS connection. CredSSP
-// (NLA) runs between the browser and the guest: the gateway never sees
-// the user's credentials, and it logs no session content.
+// request. The gateway dials the VM's own address and RDP port (never the
+// destination the client names), forwards the request, and opens the
+// tunnel only after a valid X.224 Connection Confirm: it does the TLS
+// handshake with the guest itself (TLS 1.2 at most: Windows 11 25H2 ends
+// TLS 1.3 sessions with an "internal error" alert before CredSSP), answers
+// with the Connection Confirm and the guest's certificate chain, then
+// relays plaintext RDP between the websocket and the TLS connection.
+// CredSSP (NLA) runs between the browser and the guest: the gateway never
+// sees the user's credentials, and it logs no session content.
 //
 // The guest's certificate is accepted as it is: the browser to bridge leg
 // is authenticated by Kubernetes, the bridge to guest leg stays in the
@@ -30,14 +35,15 @@ import (
 	"net/http"
 	"os"
 	"reflect"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/clock"
 
 	"github.com/kalik1/hangar/bridge/internal/guest"
 )
@@ -62,9 +68,13 @@ const (
 	relayBuffer = 64 << 10
 )
 
-// Handler serves the rdp subresource. The zero value is ready.
+// Handler serves the rdp subresource, and rdpprobe (Probe). It needs VMs.
 type Handler struct {
-	// Port is the guest's RDP port; zero is DefaultPort.
+	// VMs reads KubeVirt's VirtualMachines and their instances, where each
+	// VM's RDP settings are (endpointOf).
+	VMs dynamic.Interface
+	// Port is the RDP port of a VM whose rdp-port annotation names none;
+	// zero is DefaultPort. Only tests change it.
 	Port int
 	// DialTimeout bounds the TCP connection to the guest; zero is 10 s.
 	DialTimeout time.Duration
@@ -75,6 +85,15 @@ type Handler struct {
 	// PingInterval is how often the gateway pings the browser, so that an
 	// idle session is not cut by a proxy on the way; zero is 30 s.
 	PingInterval time.Duration
+	// ProbeTimeout bounds the probe's connection and X.224 exchange; zero
+	// is 5 s.
+	ProbeTimeout time.Duration
+	// ProbeTTL is how long a probe's answer is kept; zero is 30 s.
+	ProbeTTL time.Duration
+	// Clock is the probe's clock; nil is the real one.
+	Clock clock.PassiveClock
+
+	probes probeCache
 
 	once    sync.Once
 	closing chan struct{}
@@ -89,20 +108,6 @@ func (h *Handler) init() {
 func (h *Handler) Close() {
 	h.init()
 	h.stop.Do(func() { close(h.closing) })
-}
-
-// destination is the one place that says where the gateway connects for
-// a VMI: its address on the cluster network and the RDP port. The
-// destination the client names is never used.
-func (h *Handler) destination(t guest.Target) (string, error) {
-	if t.Address == "" {
-		return "", errors.New("the VM reports no address on the cluster network")
-	}
-	port := h.Port
-	if port == 0 {
-		port = DefaultPort
-	}
-	return net.JoinHostPort(t.Address, strconv.Itoa(port)), nil
 }
 
 func orDefault(d, def time.Duration) time.Duration {
@@ -195,10 +200,19 @@ func (s *session) open(ctx context.Context) (*tls.Conn, PDU, *refusal) {
 		return nil, PDU{}, refuse(Error{Code: ErrorGeneral, HTTPStatus: http.StatusBadRequest}, err)
 	}
 
-	addr, err := s.h.destination(s.call.Target)
-	if err != nil {
-		return nil, PDU{}, refuse(Error{Code: ErrorNoAddress}, err)
+	// Where the VM's settings say, never the destination the client names.
+	readCtx, cancelRead := context.WithTimeout(ctx, handshake)
+	ep, err := s.h.endpointOf(readCtx, s.call.Target)
+	cancelRead()
+	switch {
+	case err != nil:
+		return nil, PDU{}, refuse(Error{Code: ErrorGeneral, HTTPStatus: http.StatusInternalServerError}, err)
+	case !ep.Enabled:
+		return nil, PDU{}, refuse(Error{Code: ErrorDisabled}, fmt.Errorf("RDP is off for the VM (mode %s)", ep.Mode))
+	case ep.Address == "":
+		return nil, PDU{}, refuse(Error{Code: ErrorNoAddress}, errors.New("the VM reports no address on the cluster network"))
 	}
+	addr := ep.hostPort()
 	s.log = s.log.WithValues("address", addr)
 	dialCtx, cancelDial := context.WithTimeout(ctx, orDefault(s.h.DialTimeout, defaultDialTimeout))
 	defer cancelDial()

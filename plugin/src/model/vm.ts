@@ -467,8 +467,10 @@ export function guestOs(vm: VM, vmi?: VMI | null, hint?: string): GuestOs {
   }
   const pref = vm.spec?.preference?.name as string | undefined;
   const ann = vm.metadata.annotations?.[A_OS] || vm.metadata.annotations?.['vm.kubevirt.io/os'];
+  // The first by name: the guest bridge decides alike (model/rdp.ts).
   const labelOs = Object.keys(vm.metadata.labels ?? {})
-    .find(k => k.startsWith('os.template.kubevirt.io/'))
+    .filter(k => k.startsWith('os.template.kubevirt.io/'))
+    .sort()[0]
     ?.split('/')[1];
   const id = osIdFrom(ann || pref || labelOs || hint);
   return { name: id ? OS_NAMES[id] : 'Unknown OS', id, fromAgent: false };

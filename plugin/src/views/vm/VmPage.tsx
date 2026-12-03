@@ -134,7 +134,7 @@ export function VmPage({ namespace, name, tab }: { namespace: string; name: stri
       </Box>
       <Box sx={current === 'console' ? { flex: 1, minHeight: 44 + CONSOLE_MIN, display: 'flex', flexDirection: 'column' } : { flex: 1, p: 2 }}>
         {current === 'summary' && <SummaryTab vm={vm} />}
-        {current === 'console' && shownKind && <ConsoleTab vm={vm} p={p} kind={shownKind} />}
+        {current === 'console' && shownKind && <ConsoleTab vm={vm} vmi={vmi} p={p} kind={shownKind} />}
         {current === 'guest' && <GuestTab vm={vm} />}
         {current === 'files' && <FilesTab vm={vm} />}
         {current === 'configure' && <ConfigureTab vm={vm} />}
