@@ -354,8 +354,11 @@ and signing in there ends the RDP session. Linux guests work on a best
 effort basis, with RDP switched on in Configure, and an RDP server that
 speaks TLS:
 gnome-remote-desktop (recommended), or xrdp with `security_layer=tls`
-(xrdp opens a session of its own). On Headlamp desktop the remote desktop
-client may not load: the console then says it is unavailable there.
+(xrdp opens a session of its own). Hangar speaks TLS 1.2 with every
+guest: an RDP server that knows only TLS 1.0 or 1.1 (a very old xrdp,
+Windows Server 2008 R2 without its updates) is refused. On Headlamp
+desktop the remote desktop client may not load (untested): the console
+then says it is unavailable there.
 
 **Fullscreen** (toolbar) fills the screen with the VM's desktop; the
 toolbar slides in when the pointer reaches the top edge. In Chrome and

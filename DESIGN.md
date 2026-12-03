@@ -93,7 +93,10 @@ history keeps growing, the tasks keep being followed.
     (`console/kinds.ts`: name, icon, paths, permission, session behaviour,
     component); a type the user's role does not allow (its subresource:
     `vnc`, `console`, or the guest bridge's `rdp`) stays in the switch,
-    disabled, with the reason.
+    disabled, with the reason. Each type checks its own subresource, in
+    the switch and in the Actions menu: "Open serial console" follows
+    `console` (it followed `vnc` before Hangar 0.3.0; Hangar's roles grant
+    both together, so only a hand-made role sees a difference).
   - Resize the desktop to the window (a toolbar switch next to Fit): the
     console asks for the size of its screen over VNC (RFB SetDesktopSize,
     the ExtendedDesktopSize extension; QEMU passes it to the display
@@ -302,7 +305,10 @@ history keeps growing, the tasks keep being followed.
     anything else happens (another key, a click, the wheel, 300 ms: then the
     guest gets it first), so AltGr, which Windows reports as Left Ctrl +
     Right Alt, and Right Ctrl shortcuts type as usual
-    (`console/rdp/releaseKeys.ts`). The `captureFullscreen` option (default
+    (`console/rdp/releaseKeys.ts`). A partner that comes after the 300 ms
+    still releases the mouse, but the first key has reached the guest by
+    then (pressed, and released with the release): on purpose, so a game
+    that uses Right Ctrl alone is never held up for long. The `captureFullscreen` option (default
     on) makes Capture mouse go fullscreen too; releasing leaves the
     fullscreen the capture entered, not one the user chose with the
     Fullscreen button. In fullscreen, a capture the browser ended (the
@@ -907,6 +913,9 @@ health and usable space after replication.
 ```
 plugin/
   scripts/gen-icons.mjs      bundles the mdi icons the sources use (prebuild)
+  scripts/gen-ironrdp.mjs    names the IronRDP build (pin + hash of its inputs), into
+                             src/console/ironrdp.generated.ts (prebuild)
+  vendor/ironrdp/            the built IronRDP web client (third_party/ironrdp/build.sh; git-ignored)
   src/index.tsx              registrations: sidebar entry, the route
   src/shell/                 HangarApp (layout), TopBar, Inventory, TasksDock, nav, settings
   src/views/                 dashboard, vms, vm (page, faceplate, tabs, dialogs, options,
@@ -928,16 +937,21 @@ plugin/
                              inventory, capacity, alarms, ...
   src/ui/                    tokens, LED, kit (panels, meters, …), DataTable, dialogs
 distribution/node-agent/     the host agent: DaemonSet, agent.sh (bind, inventory), render.awk (JSON)
-distribution/guest-bridge/   the guest bridge's DaemonSet, Service, APIService and RBAC
+distribution/guest-bridge/   the guest bridge's DaemonSet, Service, APIService and RBAC;
+                             flowcontrol.yaml: the remote desktop's API priority level
 bridge/                      the guest bridge (Go): an aggregated API server for the guest agent,
-                             and the RDP gateway (internal/rdp)
+                             and the RDP gateway (internal/rdp); cmd/fake-rdp and internal/fakerdp:
+                             a fake RDP server for tests and CI's kind e2e
+third_party/ironrdp/         IronRDP's pin (upstream.env), Hangar's patch queue (patches/) and
+                             build.sh, which builds the web client into plugin/vendor/ironrdp
 distribution/protection-policy.yaml   the delete protection ValidatingAdmissionPolicy
 ```
 
 ```bash
+third_party/ironrdp/build.sh      # IronRDP for the RDP console (README.md, Build)
 cd plugin
 npm ci
-npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
+npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, ironrdp/
 ```
 
 ## 6. Decisions
@@ -983,8 +997,8 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   user's RBAC on `virtualmachineinstances/rdp` decides, as for KubeVirt's
   `vnc`, and nothing needs a network path to the VM. The bridge speaks
   RDCleanPath: it does the X.224 exchange and the TLS handshake with the
-  guest (TLS 1.2 at most: Windows 11 25H2 ends TLS 1.3 sessions from Go
-  before CredSSP), hands the guest's certificate chain to the browser and
+  guest (TLS 1.2 exactly: Windows 11 25H2 ends TLS 1.3 sessions from Go
+  before CredSSP, and 1.0 and 1.1 are not offered), hands the guest's certificate chain to the browser and
   relays plaintext RDP; CredSSP runs between browser and guest, so the
   bridge never sees credentials. It dials only the VM's own address (the
   pod IP with masquerade binding, else the guest agent's first address)
@@ -1038,8 +1052,7 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   it. The settings menu and Configure draw from it; the options agreed at
   connection time reach IronRDP in one place, `sessionConfig`
   (`console/rdp/client.ts`). The annotation accepts every option of the
-  spec, also those the console does not offer yet. Reconnect now goes
-  back to the sign-in rather than keeping the password in the page.
+  spec, also those the console does not offer yet.
 - The shared folder's drive is announced when the session opens, before
   a folder is chosen, and answers "not ready" until then: IronRDP's web
   client announces drives only at connection (its RDPDR channel can add
@@ -1205,8 +1218,13 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   Each open session holds one request seat of kube-apiserver's priority
   and fairness for its whole life, in the level `hangar-remote-desktop`:
   66 seats on each kube-apiserver at its default settings, past which a
-  new session waits 15 s and is refused. On Headlamp desktop IronRDP may
-  not load. Diagnostics turned on during a session does not know the H.264
+  new session waits 15 s and is refused. The guest bridge speaks TLS 1.2
+  only with the guest: an RDP server that knows only TLS 1.0 or 1.1 (a
+  very old xrdp, Windows Server 2008 R2 without its updates) is refused
+  (the TLS handshake fails). On Headlamp desktop (Electron) loading
+  IronRDP is untested: where it does not load, the remote desktop says it
+  is unavailable here, with the load error and without its settings or
+  Diagnostics menu. Diagnostics turned on during a session does not know the H.264
   decoder's profile opened before (the codecs it does know); IronRDP's
   own lines start from the next page load.
 - Remote desktop shared folder: Chrome and Edge on https only. Explorer
