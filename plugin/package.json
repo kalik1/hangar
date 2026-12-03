@@ -15,8 +15,8 @@
     "test": "headlamp-plugin test",
     "i18n": "headlamp-plugin i18n",
     "icons": "node scripts/gen-icons.mjs",
-    "prebuild": "node scripts/gen-icons.mjs",
-    "prestart": "node scripts/gen-icons.mjs"
+    "prebuild": "node scripts/gen-icons.mjs && node scripts/gen-ironrdp.mjs",
+    "prestart": "node scripts/gen-icons.mjs && node scripts/gen-ironrdp.mjs"
   },
   "keywords": [
     "headlamp",
@@ -33,6 +33,11 @@
       "prettier",
       "plugin:jsx-a11y/recommended"
     ]
+  },
+  "headlamp": {
+    "extraDist": {
+      "ironrdp": "vendor/ironrdp"
+    }
   },
   "overrides": {
     "typescript": "5.6.2"
