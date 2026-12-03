@@ -91,8 +91,9 @@ history keeps growing, the tasks keep being followed.
     blocks pop-ups the console opens in an in-page window (Headlamp
     activity) that says so. The console types come from one list
     (`console/kinds.ts`: name, icon, paths, permission, session behaviour,
-    component); a type the user's role does not allow (its subresource,
-    `vnc` or `console`) stays in the switch, disabled, with the reason.
+    component); a type the user's role does not allow (its subresource:
+    `vnc`, `console`, or the guest bridge's `rdp`) stays in the switch,
+    disabled, with the reason.
   - Resize the desktop to the window (a toolbar switch next to Fit): the
     console asks for the size of its screen over VNC (RFB SetDesktopSize,
     the ExtendedDesktopSize extension; QEMU passes it to the display
@@ -115,6 +116,25 @@ history keeps growing, the tasks keep being followed.
     where the `VideoConfig` gate is on. Windows is offered the checkbox
     unchecked (it needs viogpudo from virtio-win) until its lab test,
     kalik1/hangar#19, passes (`WINDOWS_VIRTIO_VIDEO_DEFAULT`).
+  - Remote desktop (RDP), the third console type (`console/rdp/`), with
+    the guest bridge. While the VM runs and no session is open, its screen
+    is a sign-in form ("Sign in to <vm>": user name, password, Connect);
+    the user name is remembered per VM in the browser
+    (`hangar.console.rdp-user/<cluster>/<namespace>/<vm>`, next to the
+    resize choice), the password is never stored and is dropped once
+    IronRDP has it. Connect opens IronRDP's `<iron-remote-desktop>` in the
+    screen at the screen's size (fixed for the session, scaled to fit),
+    asking for H.264 (EGFX AVC420 through WebCodecs; IronRDP offers it only
+    where the browser decodes it). The toolbar: status (with the desktop's
+    size), Send Ctrl+Alt+Del, Disconnect, the keyboard indicator; the
+    keyboard goes to the guest while the desktop has the focus, the mouse
+    with absolute positions. When a session ends or cannot open, an
+    overlay says why in plain words ("The VM refused the user name or
+    password", "Nothing answers on the RDP port of the VM…", the guest's
+    own reason) with Reconnect, which leads back to the sign-in. The first
+    open downloads IronRDP ("Loading the remote desktop client"); where it
+    cannot load (Headlamp desktop) the console says the remote desktop is
+    unavailable here. A viewer sees the type in the switch, disabled.
   - Clipboard sharing (Configure → Clipboard sharing, or the wizard's last
     step): a KubeVirt hook sidecar (feature gate `Sidecar`, KubeVirt's
     sidecar-shim image, a script in the ConfigMap `hangar-clipboard-hook`
@@ -666,7 +686,8 @@ plugin/
                              templates), library (images), networks, tasks, settings (features,
                              delete protection)
   src/wizard/                New VM wizard and its catalog (OS, size profiles, images)
-  src/console/               console kinds (kinds.ts: VNC, serial), screenshots, console windows
+  src/console/               console kinds (kinds.ts: VNC, serial, RDP), screenshots, console windows;
+                             rdp/: the remote desktop (sign-in, IronRDP's element, end reasons)
   src/api/                   resources, client, data provider, actions, metrics, guest
                              agent, permissions
   src/model/                 pure logic with unit tests: vm, vmspec, edit, vmoptions
@@ -678,7 +699,8 @@ plugin/
   src/ui/                    tokens, LED, kit (panels, meters, …), DataTable, dialogs
 distribution/node-agent/     the host agent: DaemonSet, agent.sh (bind, inventory), render.awk (JSON)
 distribution/guest-bridge/   the guest bridge's DaemonSet, Service, APIService and RBAC
-bridge/                      the guest bridge (Go): an aggregated API server for the guest agent
+bridge/                      the guest bridge (Go): an aggregated API server for the guest agent,
+                             and the RDP gateway (internal/rdp)
 distribution/protection-policy.yaml   the delete protection ValidatingAdmissionPolicy
 ```
 
@@ -726,6 +748,33 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   next start. A launcher pod's VM is its owner (the VMI), for the same
   reason.
 
+- The remote desktop is IronRDP's web client in the browser, tunnelled by
+  the guest bridge (`bridge/internal/rdp`), not a gateway of its own: the
+  user's RBAC on `virtualmachineinstances/rdp` decides, as for KubeVirt's
+  `vnc`, and nothing needs a network path to the VM. The bridge speaks
+  RDCleanPath: it does the X.224 exchange and the TLS handshake with the
+  guest (TLS 1.2 at most: Windows 11 25H2 ends TLS 1.3 sessions from Go
+  before CredSSP), hands the guest's certificate chain to the browser and
+  relays plaintext RDP; CredSSP runs between browser and guest, so the
+  bridge never sees credentials. It dials only the VM's own address (the
+  pod IP with masquerade binding, else the guest agent's first address)
+  and port, whatever the client asks, and opens the tunnel only after a
+  valid X.224 Connection Confirm: it is not a TCP proxy into the cluster.
+  Any bridge pod serves it (no forwarding to the VM's host). The guest's
+  certificate is accepted without a prompt (the browser to bridge leg is
+  Kubernetes', the rest stays in the cluster network); its SHA-256 is
+  logged per session, the content never.
+- One RDP connection at a time and no automatic reconnect (the session
+  reducer's `manualConnect`): in the prototype, Windows 11's remote display
+  driver crashed after two overlapping connections and after quick
+  resizes. The password is typed for each connection: Reconnect goes back
+  to the sign-in rather than keeping it in the page.
+- IronRDP opens its websocket itself and cannot take Headlamp's. Headlamp
+  does not export how it builds stream URLs and protocols (base path,
+  desktop backend port, the token protocol of browser-kept kubeconfigs),
+  so the console lets `ApiProxy.stream()` build them with a WebSocket that
+  only records them (`console/rdp/socket.ts`).
+
 ## 7. Known limits
 
 - CPU models across makers: a VM with a named model both makers offer
@@ -743,6 +792,14 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   follows the display (GNOME, KDE on Wayland; Windows with the VirtIO GPU
   driver, viogpudo) and changes the desktop for every console of the VM.
 - "Type text" types for a US keyboard layout in the guest.
+- Remote desktop: the desktop keeps the size it had when the session
+  opened (scaled to the window). Windows desktop editions allow one
+  interactive session: an RDP sign-in locks the VM's own screen. Sign-in
+  uses NTLM inside CredSSP (no Kerberos). Standard RDP security without
+  TLS, preconnection blobs and Hyper-V-style VMConnect are not supported.
+  Each open session holds one request seat of kube-apiserver's priority
+  and fairness, as KubeVirt's VNC does. On Headlamp desktop IronRDP may
+  not load.
 - Clipboard sharing needs spice-vdagent in the guest and an unlocked
   desktop session (a locked screen or the login screen has no agent), the
   KubeVirt `Sidecar` feature gate (cluster-wide: anyone who may edit VMs can
