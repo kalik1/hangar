@@ -14,7 +14,10 @@
  * A kind whose connections the user starts (`manualConnect`: RDP, which
  * needs a sign-in) waits in "ready" while the VM runs, connects on the
  * user's "connect", one connection at a time, and stops with the reason
- * when it ends: nothing reconnects on its own.
+ * when it ends: nothing reconnects on its own. With `coolDownMs`, Connect
+ * counts again only that long after a connection ended (the guest is
+ * still closing it); with `stallMs`, a connection that makes no progress
+ * for that long is closed ("stalled", sent by the component's timer).
  */
 
 export type SessionPhase =
@@ -37,6 +40,8 @@ export type StopReason =
   | 'in-use'
   /** Attempts kept failing. */
   | 'unreachable'
+  /** The connection made no progress for `stallMs` and was closed. */
+  | 'stalled'
   /** The server closed the session (serial console: no polite reconnect exists). */
   | 'closed'
   /** The console protocol failed; `message` says how. */
@@ -55,6 +60,14 @@ export interface SessionOptions {
    * or fails stops with the reason, and Reconnect leads back to "ready".
    */
   manualConnect?: boolean;
+  /**
+   * manualConnect: after a connection ends or fails, "connect" counts only
+   * this long afterwards (`coolUntil`), the time the guest takes to close
+   * it.
+   */
+  coolDownMs?: number;
+  /** manualConnect: a connection with no progress for this long is closed. */
+  stallMs?: number;
 }
 
 export interface SessionState {
@@ -80,6 +93,8 @@ export interface SessionState {
    * keeps saying "in use", and a refusal goes straight back to it.
    */
   quiet?: boolean;
+  /** Until then (ms) "connect" does not count: the last connection is still closing. */
+  coolUntil?: number;
 }
 
 export type CheckResult = 'in-use' | 'not-running' | 'unreachable';
@@ -94,8 +109,14 @@ export type SessionEvent =
    * `message`: why, when the protocol says (shown by manualConnect kinds).
    */
   | { type: 'closed'; epoch: number; opened: boolean; now: number; message?: string }
-  /** The console protocol failed. */
-  | { type: 'failed'; epoch: number; message: string }
+  /** The console protocol failed. `now`: when (ms), for the cool-down. */
+  | { type: 'failed'; epoch: number; message: string; now?: number }
+  /** The connection of `epoch` made no progress for `stallMs`: it is closed. */
+  | { type: 'stalled'; epoch: number; now: number }
+  /** A connection to this VM ended elsewhere (a page before a reload, another tab): cool down until then. */
+  | { type: 'cool'; until: number }
+  /** The cool-down that lasts until `until` is over. */
+  | { type: 'cooled'; until: number }
   /** The retry timer fired. */
   | { type: 'retry' }
   /** Answer to "checking". */
@@ -139,6 +160,11 @@ function failure(s: SessionState, failures: number, max: number): SessionState {
   return { ...s, phase: 'retrying', failures };
 }
 
+/** The end of the cool-down after a connection that ended at `now`, if the kind has one. */
+function coolUntil(opts: SessionOptions, now: number | undefined): number | undefined {
+  return opts.manualConnect && opts.coolDownMs && now !== undefined ? now + opts.coolDownMs : undefined;
+}
+
 export function sessionReducer(
   s: SessionState,
   e: SessionEvent,
@@ -146,6 +172,7 @@ export function sessionReducer(
 ): SessionState {
   const max = opts.maxFailures ?? DEFAULT_MAX_FAILURES;
   const settle = opts.settleMs ?? DEFAULT_SETTLE_MS;
+  const busy = s.phase === 'connecting' || s.phase === 'connected';
   switch (e.type) {
     case 'vmi': {
       if (!e.available) {
@@ -200,7 +227,13 @@ export function sessionReducer(
       if (!s.available) return { ...s, phase: 'idle', quiet: false };
       if (opts.manualConnect) {
         const opened = e.opened || s.phase === 'connected';
-        return { ...s, phase: 'stopped', reason: opened ? 'closed' : 'failed', message: e.message };
+        return {
+          ...s,
+          phase: 'stopped',
+          reason: opened ? 'closed' : 'failed',
+          message: e.message,
+          coolUntil: coolUntil(opts, e.now),
+        };
       }
       // Still held elsewhere.
       if (s.quiet && s.phase === 'connecting') {
@@ -219,8 +252,25 @@ export function sessionReducer(
     }
 
     case 'failed':
-      if (e.epoch !== s.epoch) return s;
-      return { ...s, phase: 'stopped', reason: 'failed', message: e.message };
+      if (e.epoch !== s.epoch || (opts.manualConnect && !busy)) return s;
+      return {
+        ...s,
+        phase: 'stopped',
+        reason: 'failed',
+        message: e.message,
+        coolUntil: opts.manualConnect ? coolUntil(opts, e.now) : s.coolUntil,
+      };
+
+    case 'stalled':
+      if (!opts.manualConnect || !opts.stallMs || e.epoch !== s.epoch || s.phase !== 'connecting') return s;
+      return { ...s, phase: 'stopped', reason: 'stalled', message: undefined, coolUntil: coolUntil(opts, e.now) };
+
+    case 'cool':
+      if (!opts.manualConnect || !opts.coolDownMs || busy || (s.coolUntil ?? 0) >= e.until) return s;
+      return { ...s, coolUntil: e.until };
+
+    case 'cooled':
+      return s.coolUntil === e.until ? { ...s, coolUntil: undefined } : s;
 
     case 'retry':
       return s.phase === 'retrying' ? connect(s) : s;
@@ -239,6 +289,7 @@ export function sessionReducer(
 
     case 'connect':
       if (!opts.manualConnect || !s.available || (s.phase !== 'ready' && s.phase !== 'stopped')) return s;
+      if (s.coolUntil !== undefined) return s;
       return connect(s, { takeover: true, failures: 0 });
 
     case 'poll':

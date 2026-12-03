@@ -10,7 +10,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/clock"
 
 	"github.com/kalik1/hangar/bridge/internal/apis/v1alpha1"
 	"github.com/kalik1/hangar/bridge/internal/guest"
@@ -58,19 +57,12 @@ func (h *Handler) serveProbe(w http.ResponseWriter, r *http.Request, call guest.
 	guest.WriteObject(w, http.StatusOK, answer)
 }
 
-func (h *Handler) clock() clock.PassiveClock {
-	if h.Clock == nil {
-		return clock.RealClock{}
-	}
-	return h.Clock
-}
-
 // decided is an answer the probe gives without connecting.
 func (h *Handler) decided(ep endpoint, reason string) v1alpha1.RDPProbe {
 	return v1alpha1.RDPProbe{
 		TypeMeta: metav1.TypeMeta{Kind: "RDPProbe", APIVersion: v1alpha1.SchemeGroupVersion.String()},
 		Reason:   reason, Address: ep.Address, Port: ep.Port, Protocols: []string{},
-		CheckedAt: metav1.NewTime(h.clock().Now()),
+		CheckedAt: metav1.NewTime(h.now()),
 	}
 }
 
@@ -89,7 +81,7 @@ type probeCache struct {
 func (h *Handler) probeCached(ctx context.Context, t guest.Target, ep endpoint) v1alpha1.RDPProbe {
 	ttl := orDefault(h.ProbeTTL, defaultProbeTTL)
 	key := t.String() + "/" + string(t.UID) + "/" + ep.hostPort()
-	now := h.clock().Now()
+	now := h.now()
 	h.probes.mu.Lock()
 	e, ok := h.probes.entries[key]
 	h.probes.mu.Unlock()

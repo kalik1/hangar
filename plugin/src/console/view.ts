@@ -150,10 +150,14 @@ export function screenView(vm: VmStatus, s: SessionState, kind: ConsoleKindRef):
       });
     }
     if (s.phase === 'stopped') {
+      const stalled =
+        s.reason === 'stalled'
+          ? `The remote desktop stopped answering for ${Math.round((k.session.stallMs ?? 0) / 1000)} seconds, so the connection was closed. The VM may still be closing an earlier session: wait a moment, then reconnect.`
+          : undefined;
       return view('fault', 'Not connected', {
         tone: 'fault',
         title: 'Could not connect',
-        detail: s.message || 'The connection failed.',
+        detail: stalled || s.message || 'The connection failed.',
         action: 'reconnect',
       });
     }

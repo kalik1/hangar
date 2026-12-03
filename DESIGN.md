@@ -133,8 +133,12 @@ history keeps growing, the tasks keep being followed.
     keyboard goes to the guest while the desktop has the focus, the mouse
     with absolute positions. When a session ends or cannot open, an
     overlay says why in plain words ("The VM refused the user name or
-    password", "Nothing answers on the RDP port of the VM…", the guest's
-    own reason) with Reconnect, which leads back to the sign-in. The first
+    password", "Nothing answers on the RDP port of the VM…", "You signed
+    out of the VM", "Another connection took over this session…", how the
+    guest bridge closed the connection) with Reconnect, which leads back to
+    the sign-in; Connect waits 3 s after a session ended ("The VM is still
+    closing the last session"), and a connection with nothing from the
+    bridge for 20 s is closed with a message. The first
     open downloads IronRDP ("Loading the remote desktop client"); where it
     cannot load (Headlamp desktop) the console says the remote desktop is
     unavailable here. A viewer sees the type in the switch, disabled.
@@ -826,7 +830,26 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   reducer's `manualConnect`): in the prototype, Windows 11's remote display
   driver crashed after two overlapping connections and after quick
   resizes. The password is typed for each connection: Reconnect goes back
-  to the sign-in rather than keeping it in the page.
+  to the sign-in rather than keeping it in the page. Connect counts again
+  only 3 s after a connection ended (`coolDownMs`; the end time is kept
+  per VM in the browser, so a reload or another tab waits too), and a
+  connection whose websocket brings nothing for 20 s before the session
+  opens is closed (`stallMs`): in the prototype a reconnect 5 s after a
+  reload hung after CredSSP while Windows was still closing the old
+  session, which showed as a black screen. The console watches IronRDP's
+  own websocket (IronRDP opens it from the URL the console gives,
+  `console/rdp/socket.ts`) for that progress, to close it, and to read how
+  the guest bridge closed it; Windows' end reasons arrive as IronRDP's
+  text of the ErrorInfo code, which `console/rdp/endReason.ts` matches.
+- A guest bridge pod serves at most 64 RDP sessions (`rdp.Handler`
+  `MaxSessions`): the sessions cost the pod memory (128 MiB limit) and one
+  kube-apiserver seat each. Above it the bridge still upgrades and answers
+  the client's RDCleanPath request with an error (general, HTTP 429): a
+  browser never sees why a websocket handshake failed. Each session that
+  opens leaves two Events on the VMI, `RDPSessionStarted` and
+  `RDPSessionEnded` (the user, the duration, why it ended, the bytes each
+  way), through the recorder guestfiles uses; refused connections leave
+  none, and only the bridge's log says why.
 - The remote desktop's clipboard is Hangar's, not IronRDP's component's:
   that one decides once per element from the browser (no clipboard at all
   on plain http, text only in Firefox and Safari), while a paste event
@@ -838,6 +861,29 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   desktop backend port, the token protocol of browser-kept kubeconfigs),
   so the console lets `ApiProxy.stream()` build them with a WebSocket that
   only records them (`console/rdp/socket.ts`).
+- Remote desktop sessions have a priority level of their own in
+  kube-apiserver's API Priority and Fairness
+  (`distribution/guest-bridge/flowcontrol.yaml`: the FlowSchema and the
+  PriorityLevelConfiguration `hangar-remote-desktop`, for every
+  authenticated user's `get` of `virtualmachineinstances/rdp`).
+  kube-apiserver counts the websocket as an ordinary request (an
+  aggregated API cannot make it long-running), so each session holds a
+  seat for its whole life; in `global-default` (about 49 seats by default)
+  sessions would compete with Headlamp's own calls. Sizing, from the
+  bridge's cap of 64 sessions per pod: kube-apiserver shares its seats
+  (600 by default: `--max-requests-inflight` 400 plus
+  `--max-mutating-requests-inflight` 200) in proportion to the levels'
+  `nominalConcurrencyShares` (245 for the default levels), and 30 shares
+  give ceil(600 × 30 / 275) = 66 seats on each kube-apiserver: one bridge
+  pod's sessions and two to spare. The level never borrows (sessions
+  compete only with each other) and lends 90 % of its seats while they are
+  unused (seats in use are never taken back; lent ones return at the next
+  adjustment, every 10 s), so the other levels lose nothing while nobody
+  has a remote desktop open. A session that finds no seat waits up to
+  15 s, then gets 429. More sessions per kube-apiserver need more shares.
+  The two objects are optional: without them sessions sit in
+  `global-default`, as KubeVirt's VNC does (`bridge/internal/app`
+  bundle and envtest tests check the match and the size).
 
 ## 7. Known limits
 
@@ -871,7 +917,9 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   uses NTLM inside CredSSP (no Kerberos). Standard RDP security without
   TLS, preconnection blobs and Hyper-V-style VMConnect are not supported.
   Each open session holds one request seat of kube-apiserver's priority
-  and fairness, as KubeVirt's VNC does. On Headlamp desktop IronRDP may
+  and fairness for its whole life, in the level `hangar-remote-desktop`:
+  66 seats on each kube-apiserver at its default settings, past which a
+  new session waits 15 s and is refused. On Headlamp desktop IronRDP may
   not load.
 - Clipboard sharing needs spice-vdagent in the guest and an unlocked
   desktop session (a locked screen or the login screen has no agent), the

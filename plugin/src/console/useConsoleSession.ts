@@ -1,6 +1,7 @@
 /*
  * Shared by the consoles: watch the VM, run the session reducer, arm the
- * retry timer and answer "checking" with a look at the VM instance.
+ * retry and cool-down timers and answer "checking" with a look at the VM
+ * instance.
  */
 
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
@@ -90,6 +91,14 @@ export function useConsoleSession(
     const id = setTimeout(() => dispatch({ type: 'poll' }), IN_USE_POLL_MS);
     return () => clearTimeout(id);
   }, [canPreserve, session.phase, session.reason, session.epoch]);
+
+  // After a connection ends (manualConnect kinds with a cool-down): Connect counts again once it is over.
+  useEffect(() => {
+    const until = session.coolUntil;
+    if (until === undefined) return;
+    const id = setTimeout(() => dispatch({ type: 'cooled', until }), Math.max(0, until - Date.now()));
+    return () => clearTimeout(id);
+  }, [session.coolUntil]);
 
   const reconnect = useCallback(() => dispatch({ type: 'reconnect' }), []);
 

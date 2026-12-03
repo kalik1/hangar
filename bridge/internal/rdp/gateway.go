@@ -21,6 +21,10 @@
 // The guest's certificate is accepted as it is: the browser to bridge leg
 // is authenticated by Kubernetes, the bridge to guest leg stays in the
 // cluster network. Its SHA-256 fingerprint is logged for each session.
+//
+// A bridge pod serves at most MaxSessions sessions at once. Each session
+// leaves two Events on its VMI, when the tunnel opens and when it ends:
+// the user, and at the end the duration and the bytes each way.
 package rdp
 
 import (
@@ -55,6 +59,15 @@ const Subprotocol = "rdcleanpath.hangar.magesgate.com"
 // DefaultPort is the guest's RDP port.
 const DefaultPort = 3389
 
+// DefaultMaxSessions is how many RDP sessions a bridge pod serves at once.
+const DefaultMaxSessions = 64
+
+// The reasons of the Events a session leaves on its VMI.
+const (
+	ReasonSessionStarted = "RDPSessionStarted"
+	ReasonSessionEnded   = "RDPSessionEnded"
+)
+
 const (
 	defaultDialTimeout      = 10 * time.Second
 	defaultHandshakeTimeout = 20 * time.Second
@@ -85,23 +98,39 @@ type Handler struct {
 	// PingInterval is how often the gateway pings the browser, so that an
 	// idle session is not cut by a proxy on the way; zero is 30 s.
 	PingInterval time.Duration
+	// MaxSessions bounds the sessions open at once, from the upgrade to
+	// the end; zero is DefaultMaxSessions. Above it the gateway refuses
+	// with an RDCleanPath error: general, HTTP 429.
+	MaxSessions int
+	// Events records each session's start and end on its VMI; nil
+	// records none.
+	Events guest.Recorder
 	// ProbeTimeout bounds the probe's connection and X.224 exchange; zero
 	// is 5 s.
 	ProbeTimeout time.Duration
 	// ProbeTTL is how long a probe's answer is kept; zero is 30 s.
 	ProbeTTL time.Duration
-	// Clock is the probe's clock; nil is the real one.
+	// Clock times the sessions and the probe's answers; nil is the real
+	// clock.
 	Clock clock.PassiveClock
 
 	probes probeCache
 
-	once    sync.Once
-	closing chan struct{}
-	stop    sync.Once
+	once     sync.Once
+	closing  chan struct{}
+	stop     sync.Once
+	sessions atomic.Int64
 }
 
 func (h *Handler) init() {
 	h.once.Do(func() { h.closing = make(chan struct{}) })
+}
+
+func (h *Handler) now() time.Time {
+	if h.Clock == nil {
+		return time.Now()
+	}
+	return h.Clock.Now()
 }
 
 // Close ends every session, as the bridge stops.
@@ -120,13 +149,25 @@ func orDefault(d, def time.Duration) time.Duration {
 // ServeGuest runs one RDP session.
 func (h *Handler) ServeGuest(w http.ResponseWriter, r *http.Request, call guest.Call) {
 	h.init()
+	limit := int64(h.MaxSessions)
+	if limit <= 0 {
+		limit = DefaultMaxSessions
+	}
+	// A connection above the limit does not count, and still gets its
+	// answer: a browser never sees why a websocket handshake failed.
+	full := h.sessions.Add(1) > limit
+	if full {
+		h.sessions.Add(-1)
+	} else {
+		defer h.sessions.Add(-1)
+	}
 	ws, err := guest.UpgradeWebsocket(w, r, Subprotocol)
 	if err != nil {
 		return
 	}
 	defer func() { _ = ws.Close() }()
 	s := &session{
-		h: h, ws: ws, call: call, start: time.Now(),
+		h: h, ws: ws, call: call, start: h.now(), full: full, limit: limit,
 		log: klog.Background().WithValues("vmi", call.Target.String(), "user", call.User.GetName()),
 	}
 	s.run()
@@ -138,6 +179,9 @@ type session struct {
 	call  guest.Call
 	start time.Time
 	log   klog.Logger
+	// full: the bridge already serves its most sessions, limit.
+	full  bool
+	limit int64
 }
 
 // refusal is why a session does not open, and the RDCleanPath error that
@@ -176,7 +220,38 @@ func (s *session) run() {
 	if !s.send(answer) {
 		return
 	}
-	s.relay(ctx, guestConn)
+	// The start is recorded while the session runs, the end after it.
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		s.record(ReasonSessionStarted, userName(s.call)+" opened a remote desktop session")
+	}()
+	e, up, down := s.relay(ctx, guestConn)
+	<-recorded
+	s.record(ReasonSessionEnded, fmt.Sprintf("the remote desktop session of %s ended after %s (%s): %s to the VM, %s from the VM",
+		userName(s.call), s.h.now().Sub(s.start).Round(time.Second), e.event, bytesText(up), bytesText(down)))
+}
+
+// record records an Event on the VMI, if the handler records any.
+func (s *session) record(reason, message string) {
+	if s.h.Events != nil {
+		s.h.Events.Record(s.call.Target, reason, message)
+	}
+}
+
+// userName is the caller's name for an Event.
+func userName(call guest.Call) string {
+	if call.User == nil || call.User.GetName() == "" {
+		return "an unknown user"
+	}
+	return fmt.Sprintf("user %q", call.User.GetName())
+}
+
+func bytesText(n int64) string {
+	if n == 1 {
+		return "1 byte"
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 // open reads the client's request and connects to the guest: TCP, X.224,
@@ -187,6 +262,10 @@ func (s *session) open(ctx context.Context) (*tls.Conn, PDU, *refusal) {
 	req, ref := s.readRequest(ctx, handshake)
 	if ref != nil {
 		return nil, PDU{}, ref
+	}
+	if s.full {
+		return nil, PDU{}, refuse(Error{Code: ErrorGeneral, HTTPStatus: http.StatusTooManyRequests},
+			fmt.Errorf("the guest bridge already serves %d RDP sessions, its most", s.limit))
 	}
 	if len(req.X224) == 0 {
 		return nil, PDU{}, refuse(Error{Code: ErrorGeneral, HTTPStatus: http.StatusNotImplemented},
@@ -338,33 +417,44 @@ func (s *session) close(code int, reason string) {
 	_ = s.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
 }
 
+// end is why a session ended: in the log (why, with the error), in its
+// Event (event), and in the close frame to the browser (code and text;
+// none when the browser is gone).
+type end struct {
+	why, event string
+	code       int
+	text       string
+}
+
+const (
+	browserLeft = "the browser disconnected"
+	guestFailed = "the connection to the VM failed"
+)
+
 // relay copies plaintext RDP both ways until either side ends, or the
-// bridge stops.
-func (s *session) relay(ctx context.Context, conn *tls.Conn) {
+// bridge stops. It returns why, and the bytes sent to the guest and
+// received from it.
+func (s *session) relay(ctx context.Context, conn *tls.Conn) (e end, up, down int64) {
 	s.ws.SetReadLimit(maxMessage)
-	var up, down atomic.Int64
-	type end struct {
-		why  string
-		code int
-		text string
-	}
+	var toGuest, fromGuest atomic.Int64
 	ended := make(chan end, 3)
 
 	go func() { // browser to guest
 		for {
 			kind, msg, err := s.ws.ReadMessage()
 			if err != nil {
-				ended <- end{why: "the browser left: " + err.Error()}
+				ended <- end{why: "the browser left: " + err.Error(), event: browserLeft}
 				return
 			}
 			if kind != websocket.BinaryMessage {
-				ended <- end{why: "the browser sent text", code: websocket.CloseUnsupportedData, text: "RDP is binary"}
+				ended <- end{why: "the browser sent text", event: "the browser sent something that is not RDP",
+					code: websocket.CloseUnsupportedData, text: "RDP is binary"}
 				return
 			}
-			up.Add(int64(len(msg)))
+			toGuest.Add(int64(len(msg)))
 			if _, err := conn.Write(msg); err != nil {
-				ended <- end{why: "writing to the guest: " + err.Error(), code: websocket.CloseInternalServerErr,
-					text: "the connection to the VM failed"}
+				ended <- end{why: "writing to the guest: " + err.Error(), event: guestFailed,
+					code: websocket.CloseInternalServerErr, text: guestFailed}
 				return
 			}
 		}
@@ -374,18 +464,19 @@ func (s *session) relay(ctx context.Context, conn *tls.Conn) {
 		for {
 			n, err := conn.Read(b)
 			if n > 0 {
-				down.Add(int64(n))
+				fromGuest.Add(int64(n))
 				if werr := s.ws.WriteMessage(websocket.BinaryMessage, b[:n]); werr != nil {
-					ended <- end{why: "writing to the browser: " + werr.Error()}
+					ended <- end{why: "writing to the browser: " + werr.Error(), event: browserLeft}
 					return
 				}
 			}
 			if err != nil {
 				if errors.Is(err, io.EOF) {
-					ended <- end{why: "the guest closed the connection", code: websocket.CloseNormalClosure}
+					ended <- end{why: "the guest closed the connection", event: "the VM closed the connection",
+						code: websocket.CloseNormalClosure}
 				} else {
-					ended <- end{why: "reading from the guest: " + err.Error(), code: websocket.CloseInternalServerErr,
-						text: "the connection to the VM failed"}
+					ended <- end{why: "reading from the guest: " + err.Error(), event: guestFailed,
+						code: websocket.CloseInternalServerErr, text: guestFailed}
 				}
 				return
 			}
@@ -394,14 +485,14 @@ func (s *session) relay(ctx context.Context, conn *tls.Conn) {
 
 	ping := time.NewTicker(orDefault(s.h.PingInterval, defaultPingInterval))
 	defer ping.Stop()
-	var e end
 wait:
 	for {
 		select {
 		case e = <-ended:
 			break wait
 		case <-ctx.Done():
-			e = end{why: "the guest bridge is stopping", code: websocket.CloseGoingAway, text: "the guest bridge is stopping"}
+			e = end{why: "the guest bridge is stopping", event: "the guest bridge stopped",
+				code: websocket.CloseGoingAway, text: "the guest bridge is stopping"}
 			break wait
 		case <-ping.C:
 			_ = s.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
@@ -412,8 +503,10 @@ wait:
 	}
 	_ = conn.Close()
 	_ = s.ws.Close()
-	s.log.Info("An RDP session ended", "reason", e.why, "duration", time.Since(s.start).Round(time.Second).String(),
-		"bytesToGuest", up.Load(), "bytesFromGuest", down.Load())
+	up, down = toGuest.Load(), fromGuest.Load()
+	s.log.Info("An RDP session ended", "reason", e.why, "duration", s.h.now().Sub(s.start).Round(time.Second).String(),
+		"bytesToGuest", up, "bytesFromGuest", down)
+	return e, up, down
 }
 
 // unreachable is the RDCleanPath error of a guest the gateway cannot

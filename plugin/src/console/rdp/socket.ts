@@ -10,10 +10,16 @@
  * console asks stream() for them: it lets stream() run with a WebSocket
  * that only records what it is given, and cancels it. Other websockets of
  * the page open as usual meanwhile.
+ *
+ * IronRDP then opens the real one, which it does not expose: the console
+ * watches the page's WebSocket the same way (watchSocket) to see the
+ * session's progress, close a stalled connection and read how the guest
+ * bridge closed it.
  */
 
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import type { StreamFn } from '../channel';
+import type { SocketClose } from './endReason';
 
 export interface SocketTarget {
   /** Absolute ws(s):// URL. */
@@ -47,9 +53,13 @@ class RecordedSocket extends EventTarget {
   close() {}
 }
 
+type SocketClass = new (url: string | URL, protocols?: string | string[]) => unknown;
+
 interface Capture {
-  path: string;
-  done: (t: SocketTarget) => void;
+  /** Whether a socket of this URL is the one wanted. */
+  wants: (url: string) => boolean;
+  /** The socket to give the caller instead. */
+  take: (url: string, protocols: string[], original: SocketClass) => unknown;
 }
 
 /** The captures waiting, and the WebSocket they replaced; one patch for all. */
@@ -58,14 +68,15 @@ let patched: { scope: SocketDeps['scope']; original: unknown } | null = null;
 
 function install(scope: SocketDeps['scope']) {
   if (patched) return;
-  const original = scope.WebSocket as new (url: string | URL, protocols?: string | string[]) => unknown;
+  const original = scope.WebSocket as SocketClass;
   function Recorder(url: string | URL, protocols?: string | string[]) {
     const u = String(url);
     for (const c of waiting) {
-      if (u.endsWith(c.path)) {
+      if (c.wants(u)) {
         waiting.delete(c);
-        c.done({ url: u, protocols: protocols === undefined ? [] : ([] as string[]).concat(protocols) });
-        return new RecordedSocket();
+        const socket = c.take(u, protocols === undefined ? [] : ([] as string[]).concat(protocols), original);
+        uninstall();
+        return socket;
       }
     }
     return protocols === undefined ? new original(url) : new original(url, protocols);
@@ -105,7 +116,13 @@ export function headlampSocket(
         settle();
       }, 0);
     };
-    const capture: Capture = { path, done: t => finish(() => resolve(t)) };
+    const capture: Capture = {
+      wants: u => u.endsWith(path),
+      take: (url, protocols) => {
+        finish(() => resolve({ url, protocols }));
+        return new RecordedSocket();
+      },
+    };
     const fail = () => finish(() => reject(new Error('Headlamp could not open a connection to the cluster')));
     waiting.add(capture);
     install(deps.scope);
@@ -124,4 +141,59 @@ export function headlampSocket(
       fail();
     }
   });
+}
+
+/** The websocket a client opens, watched. */
+export interface SocketWatch {
+  /** Closes the socket (1000) if it is open or opening; stops watching. */
+  close(): void;
+  /** How the socket closed, once it has. */
+  closed(): SocketClose | undefined;
+}
+
+interface LiveSocket {
+  readyState: number;
+  close(code?: number): void;
+  addEventListener(type: string, listener: (e: Event) => void): void;
+}
+
+/**
+ * Watches the next websocket the page opens to `url` (IronRDP's, for the
+ * session): `progress` runs when it opens and on each message, its close
+ * is kept. Only that socket is watched; the page's WebSocket is restored
+ * as soon as it is opened, or on close().
+ */
+export function watchSocket(
+  url: string,
+  on: { progress?: () => void } = {},
+  scope: SocketDeps['scope'] = window as unknown as SocketDeps['scope']
+): SocketWatch {
+  let socket: LiveSocket | null = null;
+  let closed: SocketClose | undefined;
+  const capture: Capture = {
+    wants: u => u === url,
+    take: (u, protocols, original) => {
+      const ws = new original(u, protocols) as LiveSocket;
+      socket = ws;
+      const progress = () => on.progress?.();
+      ws.addEventListener('open', progress);
+      ws.addEventListener('message', progress);
+      ws.addEventListener('close', e => {
+        const c = e as CloseEvent;
+        closed = { code: c.code, reason: c.reason };
+      });
+      return ws;
+    },
+  };
+  waiting.add(capture);
+  install(scope);
+  return {
+    close() {
+      waiting.delete(capture);
+      uninstall();
+      // CONNECTING (0) or OPEN (1).
+      if (socket && socket.readyState < 2) socket.close(1000);
+    },
+    closed: () => closed,
+  };
 }

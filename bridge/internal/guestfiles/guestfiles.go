@@ -60,7 +60,7 @@ type VMSource interface {
 type Handler struct {
 	VMs VMSource
 	// Events records the changes; nil records none.
-	Events Recorder
+	Events guest.Recorder
 	// Clock is the bridge's clock, for the Events' grouping and the
 	// guest-info cache. Nil is the real clock.
 	Clock clock.WithDelayedExecution

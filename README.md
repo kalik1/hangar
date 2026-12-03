@@ -210,7 +210,13 @@ pod, which dials the VM over the cluster network. The bridge reads the VMIs
 and the VMs (their remote desktop settings). The bridge makes its own CA and serving certificate (the Secret
 `hangar-guest-bridge-tls`) and sets the APIService's `caBundle`; it needs no
 cert-manager. Each pod requests 10m CPU and 64 MiB of memory (limit
-128 MiB).
+128 MiB). The bundle also puts remote desktop sessions in a priority
+level of their own in the API server (`flowcontrol.yaml`, the FlowSchema
+and PriorityLevelConfiguration `hangar-remote-desktop`): each session
+holds one of kube-apiserver's request seats for its whole life, and there
+they compete only with each other, with 66 seats on each kube-apiserver
+at its default settings. They are optional: without them sessions share
+the `global-default` level with the cluster's other calls.
 
 Undo, the APIService first (an APIService without its server leaves the
 cluster's API discovery incomplete), then the rest but the namespace, which
@@ -240,8 +246,16 @@ and is typed for each connection. The sign-in (Network Level
 Authentication) runs between your browser and the guest; the bridge never
 sees it. The picture uses H.264 where the browser decodes it (WebCodecs),
 on Windows 10 as on Windows 11, and RDP's other codecs elsewhere. One
-connection at a time; when a session ends the console says why and offers
-Reconnect.
+connection at a time; when a session ends the console says why (you
+signed out, another connection took it over, the network, the guest
+refused the account, an error in the guest) and offers Reconnect. Connect
+waits 3 s after a session ended, the time the guest takes to close it
+(after a reload or in another tab of the same browser too), and a
+connection that gets no answer for 20 s is closed with a message. Each
+guest bridge pod serves up to 64 sessions at once; past that the console
+says the bridge is busy. Each session leaves two Events on the VM
+instance, `RDPSessionStarted` and `RDPSessionEnded` (who, how long, why
+it ended, the bytes each way); what is typed or shown is never logged.
 
 Before you sign in, the console checks whether the VM answers RDP (the
 bridge's `rdpprobe`: one exchange with the guest's RDP server, no sign-in)

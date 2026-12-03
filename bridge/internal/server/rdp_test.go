@@ -2,13 +2,18 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +21,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/kalik1/hangar/bridge/internal/apis/v1alpha1"
 	"github.com/kalik1/hangar/bridge/internal/fakerdp"
@@ -494,3 +500,238 @@ func TestRDPWithoutAHandler(t *testing.T) {
 }
 
 var _ guest.Handler = (*rdp.Handler)(nil)
+
+// openSession opens an RDP session of vm as user and checks that the
+// gateway answers without an error.
+func openSession(t *testing.T, ts *testServer, cert []tls.Certificate, user, vm string) *websocket.Conn {
+	t.Helper()
+	ws, p := trySession(t, ts, cert, user, vm)
+	if p.Error != (rdp.Error{}) {
+		_ = ws.Close()
+		t.Fatalf("error %+v", p.Error)
+	}
+	return ws
+}
+
+// trySession sends a Connection Request and returns the gateway's answer.
+func trySession(t *testing.T, ts *testServer, cert []tls.Certificate, user, vm string) (*websocket.Conn, *rdp.PDU) {
+	t.Helper()
+	ws, resp, err := dialRDP(t, ts, cert, user, vm)
+	if err != nil {
+		t.Fatalf("handshake: %v (%v)", err, resp)
+	}
+	req, _ := clientRequest(t, "")
+	if err := ws.WriteMessage(websocket.BinaryMessage, req); err != nil {
+		t.Fatal(err)
+	}
+	return ws, readPDU(t, ws)
+}
+
+func TestRDPSessionCap(t *testing.T) {
+	guestRDP := startGuest(t, fakerdp.Config{})
+	ts, cert := rdpBridge(t, &rdp.Handler{Port: guestRDP.Port()}, time.Minute)
+
+	var open []*websocket.Conn
+	defer func() {
+		for _, ws := range open {
+			_ = ws.Close()
+		}
+	}()
+	for range 64 {
+		open = append(open, openSession(t, ts, cert, "olga", "vm-local"))
+	}
+
+	// The 65th: refused inside the session, where the console reads why.
+	ws, p := trySession(t, ts, cert, "olga", "vm-local")
+	if want := (rdp.Error{Code: rdp.ErrorGeneral, HTTPStatus: http.StatusTooManyRequests}); p.Error != want {
+		t.Errorf("the 65th session: error %+v, want %+v", p.Error, want)
+	}
+	if code := closedWith(t, ws); code != websocket.CloseNormalClosure {
+		t.Errorf("close code %d, want %d", code, websocket.CloseNormalClosure)
+	}
+	_ = ws.Close()
+	if n := len(guestRDP.Conns()); n != 64 {
+		t.Errorf("the guest saw %d connections, want 64", n)
+	}
+
+	// The 64 still work; once one ends, a new one opens.
+	echoes(t, open[0], []byte("still open"))
+	_ = open[63].Close()
+	open = open[:63]
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ws, p := trySession(t, ts, cert, "olga", "vm-local")
+		if p.Error == (rdp.Error{}) {
+			open = append(open, ws)
+			break
+		}
+		_ = ws.Close()
+		if time.Now().After(deadline) {
+			t.Fatalf("no session opens after one ended: %+v", p.Error)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	echoes(t, open[63], []byte("the new one"))
+}
+
+// memEvents keeps the Events the gateway records.
+type memEvents struct {
+	mu     sync.Mutex
+	events []recordedEvent
+}
+
+type recordedEvent struct {
+	vmi             string
+	reason, message string
+}
+
+func (m *memEvents) Record(t guest.Target, reason, message string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events = append(m.events, recordedEvent{t.String(), reason, message})
+}
+
+// wait returns the Events once there are n.
+func (m *memEvents) wait(t *testing.T, n int) []recordedEvent {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m.mu.Lock()
+		got := append([]recordedEvent(nil), m.events...)
+		m.mu.Unlock()
+		if len(got) >= n || time.Now().After(deadline) {
+			if len(got) != n {
+				t.Fatalf("%d Events, want %d: %+v", len(got), n, got)
+			}
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRDPSessionEvents(t *testing.T) {
+	// The guest reads 10 bytes, answers with 25, and waits for the end.
+	guestRDP := startGuest(t, fakerdp.Config{Session: func(c net.Conn) {
+		if _, err := io.ReadFull(c, make([]byte, 10)); err != nil {
+			return
+		}
+		_, _ = c.Write(bytes.Repeat([]byte("v"), 25))
+		_, _ = io.Copy(io.Discard, c)
+	}})
+	events := &memEvents{}
+	clk := clocktesting.NewFakeClock(time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC))
+	ts, cert := rdpBridge(t, &rdp.Handler{Port: guestRDP.Port(), Events: events, Clock: clk}, time.Minute)
+
+	ws := openSession(t, ts, cert, "olga", "vm-local")
+	started := recordedEvent{"vms/vm-local", "RDPSessionStarted", `user "olga" opened a remote desktop session`}
+	if got := events.wait(t, 1); got[0] != started {
+		t.Errorf("at the start: %+v, want %+v", got[0], started)
+	}
+	if err := ws.WriteMessage(websocket.BinaryMessage, []byte("0123456789")); err != nil {
+		t.Fatal(err)
+	}
+	readBytes(t, ws, 25)
+	clk.Step(90*time.Second + 400*time.Millisecond)
+	_ = ws.Close()
+
+	ended := recordedEvent{"vms/vm-local", "RDPSessionEnded",
+		`the remote desktop session of user "olga" ended after 1m30s (the browser disconnected): 10 bytes to the VM, 25 bytes from the VM`}
+	if got := events.wait(t, 2); got[1] != ended {
+		t.Errorf("at the end: %+v, want %+v", got[1], ended)
+	}
+}
+
+func TestRDPSessionEndEvents(t *testing.T) {
+	cases := []struct {
+		name string
+		// end ends the session from the browser's side, or the bridge's.
+		end   func(ws *websocket.Conn, h *rdp.Handler)
+		guest func(c net.Conn)
+		why   string
+	}{
+		{name: "the VM closes the connection", guest: func(c net.Conn) {}, why: "the VM closed the connection"},
+		{name: "the guest bridge stops", end: func(_ *websocket.Conn, h *rdp.Handler) { h.Close() }, why: "the guest bridge stopped"},
+		{name: "the browser sends text", end: func(ws *websocket.Conn, _ *rdp.Handler) {
+			_ = ws.WriteMessage(websocket.TextMessage, []byte("text"))
+		}, why: "the browser sent something that is not RDP"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			guestRDP := startGuest(t, fakerdp.Config{Session: tc.guest})
+			events := &memEvents{}
+			h := &rdp.Handler{Port: guestRDP.Port(), Events: events}
+			ts, cert := rdpBridge(t, h, time.Minute)
+			ws := openSession(t, ts, cert, "olga", "vm-local")
+			defer func() { _ = ws.Close() }()
+			if tc.end != nil {
+				tc.end(ws, h)
+			}
+			got := events.wait(t, 2)[1]
+			want := `the remote desktop session of user "olga" ended after 0s (` + tc.why + `): 0 bytes to the VM, 0 bytes from the VM`
+			if got.reason != "RDPSessionEnded" || got.message != want {
+				t.Errorf("%s: %q, want %q", got.reason, got.message, want)
+			}
+		})
+	}
+}
+
+func TestRDPRefusalsRecordNoEvents(t *testing.T) {
+	guestRDP := startGuest(t, fakerdp.Config{Behaviour: fakerdp.Refuse})
+	events := &memEvents{}
+	ts, cert := rdpBridge(t, &rdp.Handler{Port: guestRDP.Port(), Events: events, MaxSessions: 1}, time.Minute)
+	for _, vm := range []string{"vm-local", "vm-noaddr"} {
+		ws, p := trySession(t, ts, cert, "olga", vm)
+		_ = ws.Close()
+		if p.Error == (rdp.Error{}) {
+			t.Fatalf("%s: a session opened", vm)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := events.wait(t, 0); len(got) != 0 {
+		t.Errorf("Events for connections that never opened: %+v", got)
+	}
+}
+
+func TestRDPLogsNoSessionContent(t *testing.T) {
+	logs := captureLogs(t)
+	typed := []byte("keystrokes: hunter2")
+	shown := []byte("pixels of a secret document")
+	guestRDP := startGuest(t, fakerdp.Config{Session: func(c net.Conn) {
+		if _, err := io.ReadFull(c, make([]byte, len(typed))); err != nil {
+			return
+		}
+		_, _ = c.Write(shown)
+		_, _ = io.Copy(io.Discard, c)
+	}})
+	events := &memEvents{}
+	ts, cert := rdpBridge(t, &rdp.Handler{Port: guestRDP.Port(), Events: events}, time.Minute)
+
+	ws := openSession(t, ts, cert, "olga", "vm-local") // with a ProxyAuth of "not-a-credential"
+	if err := ws.WriteMessage(websocket.BinaryMessage, typed); err != nil {
+		t.Fatal(err)
+	}
+	if got := readBytes(t, ws, len(shown)); !bytes.Equal(got, shown) {
+		t.Fatalf("got %q", got)
+	}
+	_ = ws.Close()
+	recorded := events.wait(t, 2)
+
+	out := logs()
+	sum := sha256.Sum256(guestRDP.Chain[0])
+	for _, want := range []string{`"An RDP session started"`, `certificateSHA256="` + hex.EncodeToString(sum[:]) + `"`, `"An RDP session ended"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log has no %s", want)
+		}
+	}
+	trail := out
+	for _, e := range recorded {
+		trail += e.message + "\n"
+	}
+	for _, secret := range [][]byte{typed, shown, []byte("not-a-credential")} {
+		for _, form := range []string{string(secret), hex.EncodeToString(secret), base64.StdEncoding.EncodeToString(secret)} {
+			if strings.Contains(trail, form) {
+				t.Errorf("the log or an Event has %q", form)
+			}
+		}
+	}
+}

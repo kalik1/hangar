@@ -2,7 +2,11 @@
  * Why a remote desktop could not connect, or why its session ended, in
  * plain words for the console's overlay. IronRDP rejects with an IronError
  * (a kind, and the RDCleanPath error the guest bridge sent); the bridge's
- * codes are in bridge/internal/rdp/rdcleanpath.go.
+ * codes are in bridge/internal/rdp/rdcleanpath.go. A session that ends
+ * resolves with the guest's reason, as text only: Windows' ErrorInfo code
+ * reaches the page as IronRDP's description of it, which the console
+ * matches. How the guest bridge closed the websocket tells the network
+ * cases apart (bridge/internal/rdp/gateway.go).
  */
 
 /** IronErrorKind of iron-remote-desktop. */
@@ -29,6 +33,8 @@ export const RDCLEANPATH = {
 
 const WSA_TIMED_OUT = 10060;
 const WSA_REFUSED = 10061;
+/** The guest bridge's answer above its cap of sessions per pod. */
+const HTTP_TOO_MANY_REQUESTS = 429;
 
 interface RDCleanPathDetails {
   httpStatusCode?: number;
@@ -78,6 +84,8 @@ function bridgeRefusal(d: RDCleanPathDetails | undefined): string {
         ? `The secure connection to the VM failed (TLS alert ${d.tlsAlertCode}).`
         : 'The secure connection to the VM failed.';
     default:
+      if (d?.errorCode === RDCLEANPATH.GENERAL && d.httpStatusCode === HTTP_TOO_MANY_REQUESTS)
+        return 'The guest bridge is serving as many remote desktop sessions as it can. Close another one, or try again later.';
       return d?.httpStatusCode
         ? `The guest bridge refused the connection (HTTP ${d.httpStatusCode}).`
         : 'The guest bridge refused the connection.';
@@ -105,13 +113,75 @@ export function connectError(e: unknown): string {
   return why ? `The connection failed: ${why}` : 'The connection failed.';
 }
 
+/** How the websocket closed: its close event. */
+export interface SocketClose {
+  code: number;
+  reason?: string;
+}
+
+/** Websocket close codes the guest bridge sends. */
+const CLOSE = { NORMAL: 1000, GOING_AWAY: 1001, INTERNAL_ERROR: 1011 } as const;
+
+/**
+ * Windows' ErrorInfo codes as IronRDP describes them (ironrdp-pdu,
+ * server_error_info.rs; the reason after "[Protocol independent error] "),
+ * and what the console says. Others keep IronRDP's text.
+ */
+const ERROR_INFO: Record<string, string> = {
+  // Signed out, disconnected from inside.
+  'The disconnection was initiated by the user logging off his or her session on the server': 'You signed out of the VM.',
+  "The disconnection was initiated by an administrative tool on the server running in the user's session":
+    'The session was disconnected from inside the VM. Its programs keep running: reconnect to go back to them.',
+  // Taken over.
+  'Another user connected to the server, forcing the disconnection of the current connection':
+    "Another connection took over this session: someone signed in to the VM from another remote desktop, or on the VM's own screen.",
+  // The VM's administrator, limits and power.
+  'The disconnection was initiated by an administrative tool on the server in another session':
+    'An administrator of the VM disconnected the session.',
+  'The disconnection was due to a forced logoff initiated by an administrative tool on the server in another session':
+    'An administrator of the VM signed the session out.',
+  'The idle session limit timer on the server has elapsed': "The session was idle for longer than the VM's limit.",
+  'The active session limit timer on the server has elapsed': "The session reached the VM's time limit.",
+  'The remote server is busy shutting down': 'The VM is shutting down.',
+  'The remote server is busy rebooting': 'The VM is restarting.',
+  // Credentials and rights.
+  'The user cannot connect to the server due to insufficient access privileges':
+    'This account may not sign in remotely. In the VM, add it to the Remote Desktop Users group.',
+  'The server denied the connection': 'The VM refused the connection.',
+};
+
+/** IronRDP's categories of ErrorInfo, and how the console words a code it does not know. */
+const ERROR_INFO_CATEGORY: [prefix: string, lead: string][] = [
+  ['[Protocol independent error] ', "The VM's remote desktop failed: "],
+  ['[Protocol independent licensing error] ', 'The VM refused the session for licensing: '],
+  ['[RDP specific code]: ', 'The VM ended the session after a protocol error: '],
+];
+
+function sentence(lead: string, text: string): string {
+  const body = lead ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+  const out = lead + body;
+  return /[.!?]$/.test(out) ? out : `${out}.`;
+}
+
 /**
  * Why an open session ended: the reason IronRDP's run() gave, or the error
- * it rejected with. `byUser`: the user pressed Disconnect.
+ * it rejected with and how the websocket closed. `byUser`: the user
+ * pressed Disconnect.
  */
-export function sessionEnd(reason: string | undefined, opts: { byUser?: boolean; error?: unknown } = {}): string {
+export function sessionEnd(
+  reason: string | undefined,
+  opts: { byUser?: boolean; error?: unknown; close?: SocketClose } = {}
+): string {
   if (opts.byUser) return 'You disconnected.';
   if (opts.error !== undefined) {
+    switch (opts.close?.code) {
+      case CLOSE.GOING_AWAY:
+        return 'The guest bridge serving the session stopped (a restart or an update). Reconnect to continue.';
+      case CLOSE.INTERNAL_ERROR:
+        return 'The connection between the guest bridge and the VM failed.';
+      case CLOSE.NORMAL:
+        return 'The VM closed the connection.';
+    }
     const why = firstLine(opts.error);
     return why ? `The connection was lost: ${why}` : 'The connection was lost.';
   }
@@ -121,8 +191,16 @@ export function sessionEnd(reason: string | undefined, opts: { byUser?: boolean;
     case 'user initiated disconnect':
       return 'The session was closed.';
   }
-  // The VM's own reason, e.g. "[Protocol independent error] Another user connected ...".
-  const text = (reason ?? '').replace(/^\[[^\]]*\]:?\s*/, '').trim();
-  if (!text) return 'The remote desktop session ended.';
-  return /[.!?]$/.test(text) ? text : `${text}.`;
+  const text = (reason ?? '').trim();
+  for (const [prefix, lead] of ERROR_INFO_CATEGORY) {
+    if (!text.startsWith(prefix)) continue;
+    const info = text.slice(prefix.length).trim();
+    if (!info) break;
+    if (prefix === ERROR_INFO_CATEGORY[0][0] && ERROR_INFO[info]) return ERROR_INFO[info];
+    return sentence(lead, info);
+  }
+  // Another reason of the VM's, without a category we know.
+  const plain = text.replace(/^\[[^\]]*\]:?\s*/, '').trim();
+  if (!plain) return 'The remote desktop session ended.';
+  return sentence('', plain);
 }
