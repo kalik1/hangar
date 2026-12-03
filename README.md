@@ -16,7 +16,7 @@ names, related objects, YAML).
 | Inventory | Datacenter → folders (namespaces) → VMs and templates; hosts → running VMs; search by name, IP, host, tag, notes |
 | Dashboard | CPU, memory and storage capacity (used, allocated, overcommit), VM states, hosts, alarms, recent tasks |
 | VMs | Power on, shut down (guest), restart (guest), suspend, resume, power off, reset; bulk actions; right-click menu |
-| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264, the clipboard both ways with text and pictures, settings per VM and per user, Diagnostics for troubleshooting (below) |
+| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264, the clipboard both ways with text and pictures, a folder of this computer shared as a drive (Chrome, Edge), settings per VM and per user, Diagnostics for troubleshooting (below) |
 | Create | Wizard: library image, ISO install, disk image URL, container registry, empty disk; CPU/memory or size profile; firmware, Secure Boot, TPM; disks and datastore; networks; cloud-init |
 | Configure | CPU, memory, size profile, firmware, persistent UEFI variables and TPM; CPU flags, reservation and limits, hot-add of CPUs and memory; add, attach, expand, eject, remove disks and CD/DVDs, also while the VM runs (hot-plug); disk cache, I/O mode, I/O threads, serial, read-only, shareable, error policy, block size; network adapters (network, model, link up/down, multi-queue); devices (headless, video card, audio, RNG, watchdog, crash reports, VSOCK, host metrics); shared folders (virtiofs); boot order; power policy; behaviour on host maintenance; shutdown timeout; host pinning; tags; cloud-init; notes |
 | Options | Delete protection, start paused, guest clock (UTC, time zone, offset), tablet pointer, ACPI, SMBIOS (UUID, serial, chassis), guest OS tuning; machine type (the versions the hosts offer and KubeVirt accepts) |
@@ -274,13 +274,14 @@ the VM; read-only for others), as annotations of the VirtualMachine:
 The console's options, with Hangar's defaults:
 
 - `h264` (H.264 video): on.
+- `sharedFolder` (Shared folder): off. Chrome and Edge only (below).
 
 The console's **Settings** (toolbar) shows each option at its value for
 you: your own choice, else the VM's default, else Hangar's. Your changes
 are kept for this VM in your browser; **Reset to the VM's defaults**
 forgets them. An option that is agreed with the guest when the session
-opens (H.264) applies from the next connection: the menu says so and
-offers **Reconnect now** (you sign in again). At the bottom of the menu,
+opens (H.264, the shared folder) applies from the next connection: the
+menu says so and offers **Reconnect now** (you sign in again). At the bottom of the menu,
 **Diagnostics** (off by default, for this browser) shows under the screen
 the session's details, the picture's codec (H.264 when the browser decodes
 the VM's H.264 pictures), the video's rate, the throughput each way, the
@@ -340,6 +341,20 @@ new waits there), which also sends text or a pasted picture to the VM:
 On a Mac, Cmd+V in the console is not a paste: paste into the panel's
 field. Linux guests with xrdp share text both ways; pictures from your
 computer do not reach them.
+
+With **Shared folder** on (Settings, or the VM's console defaults), in
+Chrome and Edge on https, a session gets the drive **Hangar** ("Hangar on
+…" in This PC, `\\tsclient\Hangar`); **Share folder** in the toolbar picks
+a folder of your computer for it (the browser asks to let Hangar edit its
+files) until the session ends, or **Stop sharing**. The VM works on the
+files directly and reaches nothing outside that folder. A file the VM
+writes reaches the folder when the program closes it. Explorer in the VM
+does not notice changes made on your computer by itself (press F5); times
+and attributes set in the VM are not kept, the browser gives no dates for
+folders, the drive shows 1 TB free whatever your disk has, and on Linux
+and other case-sensitive file systems names must match in case. Firefox and Safari
+have no Share folder (the browser cannot give a page a folder). Windows
+turns the drive off with the policy "Do not allow drive redirection".
 
 ### The image library
 
