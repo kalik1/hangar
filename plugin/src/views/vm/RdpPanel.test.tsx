@@ -3,6 +3,7 @@ import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { linuxVm, linuxVmi } from '../../model/guestinfo.fixture';
+import { RDP_OPTION_KEYS, RDP_OPTIONS } from '../../model/rdpOptions';
 import { Obj } from '../../model/types';
 import { RdpPanel } from './RdpPanel';
 
@@ -98,5 +99,73 @@ describe('Configure → Remote desktop (RDP)', () => {
     expect(port().disabled).toBe(true);
     expect(screen.getByText(/Your role does not allow changing them/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+});
+
+const option = (name: string) => screen.getByRole('checkbox', { name }) as HTMLInputElement;
+const DEFAULTS = 'hangar.magesgate.com/rdp-defaults';
+
+describe("Configure → Remote desktop (RDP): the console's defaults", () => {
+  it('shows the options the console has, at the built-in defaults when the VM sets none', () => {
+    show(vmWith({}));
+    expect(option('H.264 video').checked).toBe(true);
+    // Options the console does not do yet are not offered.
+    for (const k of RDP_OPTION_KEYS.filter(o => !RDP_OPTIONS[o].offered)) {
+      expect(screen.queryByRole('checkbox', { name: RDP_OPTIONS[k].label })).toBeNull();
+    }
+  });
+
+  it("shows the VM's defaults and saves a change as the rdp-defaults annotation, the rest untouched", async () => {
+    show(vmWith({ [DEFAULTS]: '{"audio": false}' }));
+    fireEvent.click(option('H.264 video'));
+    expect(option('H.264 video').checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await Promise.resolve();
+    expect(state.patches).toEqual([
+      { metadata: { annotations: { 'hangar.magesgate.com/rdp': null, 'hangar.magesgate.com/rdp-port': null, [DEFAULTS]: '{"h264":false,"audio":false}' } } },
+    ]);
+  });
+
+  it('back to the built-in defaults removes the annotation', async () => {
+    show(vmWith({ [DEFAULTS]: '{"h264": false}' }));
+    expect(option('H.264 video').checked).toBe(false);
+    fireEvent.click(option('H.264 video'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await Promise.resolve();
+    expect(state.patches).toEqual([{ metadata: { annotations: { 'hangar.magesgate.com/rdp': null, 'hangar.magesgate.com/rdp-port': null, [DEFAULTS]: null } } }]);
+  });
+
+  it('keeps the keys this Hangar does not know (a later version’s options)', async () => {
+    show(vmWith({ [DEFAULTS]: '{"h264": false, "later": 1}' }));
+    fireEvent.click(option('H.264 video'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await Promise.resolve();
+    expect(state.patches).toEqual([{ metadata: { annotations: { 'hangar.magesgate.com/rdp': null, 'hangar.magesgate.com/rdp-port': null, [DEFAULTS]: '{"later":1}' } } }]);
+  });
+
+  it('a change of mode or port leaves the annotation as it is', async () => {
+    show(vmWith({ [DEFAULTS]: 'written by hand' }));
+    fireEvent.click(modeButton('On'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await Promise.resolve();
+    expect(state.patches).toEqual([{ metadata: { annotations: { 'hangar.magesgate.com/rdp': 'on', 'hangar.magesgate.com/rdp-port': null } } }]);
+  });
+
+  it('says when the annotation written by hand is not valid, and what Hangar uses', () => {
+    show(vmWith({ [DEFAULTS]: '{h264: false}' }));
+    expect(screen.getByText(/“\{h264: false\}” is not a JSON object: the console uses the built-in defaults/)).toBeTruthy();
+    expect(option('H.264 video').checked).toBe(true);
+  });
+
+  it('says which options of the annotation are ignored', () => {
+    show(vmWith({ [DEFAULTS]: '{"h264": "no"}' }));
+    expect(screen.getByText(/h264 is not true or false: ignored/)).toBeTruthy();
+  });
+
+  it('is read-only for a user who cannot change the VM', () => {
+    state.canPatch = false;
+    show(vmWith({ [DEFAULTS]: '{"h264": false}' }));
+    expect(option('H.264 video').checked).toBe(false);
+    expect(option('H.264 video').disabled).toBe(true);
   });
 });

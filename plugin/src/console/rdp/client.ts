@@ -6,6 +6,7 @@
  * the focus) and the mouse (absolute positions).
  */
 
+import type { RdpConsoleSettings } from '../../model/rdpOptions';
 import type { IronRdp, IronRdpBackend } from '../ironrdp';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
 import type { DesktopSize } from './signIn';
@@ -25,6 +26,11 @@ export interface ConnectOptions {
   username: string;
   password: string;
   desktopSize: DesktopSize;
+  /**
+   * The console's settings when the session opens (model/rdpOptions.ts):
+   * the options negotiated at connection time are read here.
+   */
+  settings: RdpConsoleSettings;
 }
 
 /** The parts of IronRDP's ConfigBuilder the console uses. */
@@ -45,8 +51,10 @@ type Extensions = Partial<Record<'gfxH264', (enable: boolean) => unknown>>;
 /**
  * The configuration of a session: through Headlamp to the guest bridge, as
  * the user (CredSSP runs in the browser with the guest), at a fixed size,
- * asking for H.264 through WebCodecs. IronRDP offers H.264 only where the
- * browser decodes it, and the graphics pipeline's other codecs otherwise.
+ * asking for H.264 through WebCodecs when the H.264 setting is on. IronRDP
+ * offers H.264 only where the browser decodes it, and the graphics
+ * pipeline's other codecs otherwise. The one place where the settings
+ * negotiated at connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -57,7 +65,7 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
     .withUsername(o.username)
     .withPassword(o.password)
     .withDesktopSize(o.desktopSize);
-  if (typeof backend.gfxH264 === 'function') b = b.withExtension(backend.gfxH264(true));
+  if (typeof backend.gfxH264 === 'function') b = b.withExtension(backend.gfxH264(o.settings.h264));
   return b.build();
 }
 

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IronRdpUnavailableError } from '../ironrdp';
+import { IronRdp, IronRdpUnavailableError } from '../ironrdp';
 import { loadRdpConsole, SignInForm } from './RdpConsole';
 import { userNameKey } from './signIn';
 
@@ -69,6 +69,17 @@ describe('the remote desktop sign-in', () => {
     expect(screen.queryByText('The VM is still closing the last session. Connect in a moment.')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
     expect(onSignIn).toHaveBeenCalledWith({ username: 'alice', password: 'Pa55-word!' });
+  });
+});
+
+describe('loading IronRDP for the console', () => {
+  it('at its usual log level, or in more detail while Diagnostics is on in this browser', async () => {
+    const load = vi.fn<(level?: string) => Promise<IronRdp>>(async () => ({ backend: { init: async () => undefined, Backend: {} } }));
+    await loadRdpConsole(load);
+    expect(load).toHaveBeenLastCalledWith(undefined);
+    localStorage.setItem('hangar.console.rdp-diagnostics', 'on');
+    await loadRdpConsole(load);
+    expect(load).toHaveBeenLastCalledWith('INFO');
   });
 });
 

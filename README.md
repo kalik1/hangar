@@ -16,7 +16,7 @@ names, related objects, YAML).
 | Inventory | Datacenter → folders (namespaces) → VMs and templates; hosts → running VMs; search by name, IP, host, tag, notes |
 | Dashboard | CPU, memory and storage capacity (used, allocated, overcommit), VM states, hosts, alarms, recent tasks |
 | VMs | Power on, shut down (guest), restart (guest), suspend, resume, power off, reset; bulk actions; right-click menu |
-| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264, the clipboard both ways with text and pictures (below) |
+| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264, the clipboard both ways with text and pictures, settings per VM and per user, Diagnostics for troubleshooting (below) |
 | Create | Wizard: library image, ISO install, disk image URL, container registry, empty disk; CPU/memory or size profile; firmware, Secure Boot, TPM; disks and datastore; networks; cloud-init |
 | Configure | CPU, memory, size profile, firmware, persistent UEFI variables and TPM; CPU flags, reservation and limits, hot-add of CPUs and memory; add, attach, expand, eject, remove disks and CD/DVDs, also while the VM runs (hot-plug); disk cache, I/O mode, I/O threads, serial, read-only, shareable, error policy, block size; network adapters (network, model, link up/down, multi-queue); devices (headless, video card, audio, RNG, watchdog, crash reports, VSOCK, host metrics); shared folders (virtiofs); boot order; power policy; behaviour on host maintenance; shutdown timeout; host pinning; tags; cloud-init; notes |
 | Options | Delete protection, start paused, guest clock (UTC, time zone, offset), tablet pointer, ACPI, SMBIOS (UUID, serial, chassis), guest OS tuning; machine type (the versions the hosts offer and KubeVirt accepts) |
@@ -269,6 +269,25 @@ the VM; read-only for others), as annotations of the VirtualMachine:
 |---|---|
 | `hangar.magesgate.com/rdp` | `auto` (the default): on for Windows guests (Hangar's guest OS detection: the guest agent, else the VM's OS annotations, preference or labels), off for others; `on`; `off`. With RDP off the bridge never connects to the VM. |
 | `hangar.magesgate.com/rdp-port` | the guest's RDP port, 1 to 65535; 3389 when absent |
+| `hangar.magesgate.com/rdp-defaults` | the console's defaults for everyone (Configure's **Console defaults**): a JSON object of options set to `true` or `false`, e.g. `{"h264": false}`. A missing option keeps Hangar's default; unknown keys and other values are ignored (Configure says so), and text that is not a JSON object leaves Hangar's defaults. |
+
+The console's options, with Hangar's defaults:
+
+- `h264` (H.264 video): on.
+
+The console's **Settings** (toolbar) shows each option at its value for
+you: your own choice, else the VM's default, else Hangar's. Your changes
+are kept for this VM in your browser; **Reset to the VM's defaults**
+forgets them. An option that is agreed with the guest when the session
+opens (H.264) applies from the next connection: the menu says so and
+offers **Reconnect now** (you sign in again). At the bottom of the menu,
+**Diagnostics** (off by default, for this browser) shows under the screen
+the session's details, the picture's codec (H.264 when the browser decodes
+the VM's H.264 pictures), the video's rate, the throughput each way, the
+VM's address, the remote desktop client's version and a log of the
+session, with **Copy report** for a problem report. While it is on, the
+remote desktop client also logs its own steps there, from the next page
+load.
 
 It needs the guest bridge (above), the role `hangar-vm-operator` (or
 `hangar-vm-admin`), and in a Windows guest (Pro, Enterprise, Education or

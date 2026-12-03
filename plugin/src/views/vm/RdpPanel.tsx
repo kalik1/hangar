@@ -1,13 +1,14 @@
 /*
  * Configure → Remote desktop (RDP): whether Hangar's remote desktop console
  * reaches this VM, and on which port (model/rdp.ts; the guest bridge honours
- * the same annotations). Read-only for users who cannot change the VM. The
- * console's defaults for the VM (hangar.magesgate.com/rdp-defaults) go in
- * this section too.
+ * the same annotations), and the console's defaults for the VM
+ * (hangar.magesgate.com/rdp-defaults: one switch per option the console
+ * offers, model/rdpOptions.ts). Read-only for users who cannot change the VM.
  */
 
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
+import Switch from '@mui/material/Switch';
 import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
@@ -16,7 +17,16 @@ import React from 'react';
 import { useLocation } from 'react-router-dom';
 import * as A from '../../api/actions';
 import { NOT_ALLOWED, useCan } from '../../api/permissions';
-import { A_RDP, A_RDP_PORT, parseRdpMode, parseRdpPort, portFieldError, RDP_DEFAULT_PORT, RdpMode, rdpPatch, rdpSettings } from '../../model/rdp';
+import { A_RDP, A_RDP_DEFAULTS, A_RDP_PORT, parseRdpMode, parseRdpPort, portFieldError, RDP_DEFAULT_PORT, RdpMode, rdpPatch, rdpSettings } from '../../model/rdp';
+import {
+  effectiveRdpSettings,
+  parseRdpDefaults,
+  RDP_OPTION_KEYS,
+  RDP_OPTIONS,
+  RdpConsoleSettings,
+  rdpDefaultsText,
+  RdpOption,
+} from '../../model/rdpOptions';
 import { Obj } from '../../model/types';
 import { useK8s } from '../../shell/settings';
 import { K8sName, Panel } from '../../ui/kit';
@@ -56,18 +66,27 @@ export function RdpPanel({ vm, vmi }: { vm: Obj; vmi?: Obj | null }) {
   // The field shows the VM's own port; empty when it has none (or one Hangar does not take).
   const savedPortText = (rawPort ?? '').trim() !== '' && !portFieldError(rawPort ?? '') ? String(settings.port) : '';
   // An edit holds while the VM's own values are the ones it started from.
-  const savedKey = `${settings.mode}|${savedPortText}`;
-  const [edit, setEdit] = React.useState<{ from: string; mode: RdpMode; port: string } | null>(null);
-  const current = edit && edit.from === savedKey ? edit : { mode: settings.mode, port: savedPortText };
-  const change = (next: Partial<{ mode: RdpMode; port: string }>) => setEdit({ from: savedKey, mode: current.mode, port: current.port, ...next });
+  // The console's defaults for this VM: built-in, overridden by the annotation.
+  const rawDefaults = a[A_RDP_DEFAULTS];
+  const parsedDefaults = parseRdpDefaults(rawDefaults);
+  const savedDefaults = effectiveRdpSettings(parsedDefaults.values, {}).values;
+  const savedKey = `${settings.mode}|${savedPortText}|${rawDefaults ?? ''}`;
+  const [edit, setEdit] = React.useState<{ from: string; mode: RdpMode; port: string; defaults: RdpConsoleSettings } | null>(null);
+  const current = edit && edit.from === savedKey ? edit : { mode: settings.mode, port: savedPortText, defaults: savedDefaults };
+  const change = (next: Partial<{ mode: RdpMode; port: string; defaults: RdpConsoleSettings }>) =>
+    setEdit({ from: savedKey, mode: current.mode, port: current.port, defaults: current.defaults, ...next });
+  const setDefault = (k: RdpOption, on: boolean) => change({ defaults: { ...current.defaults, [k]: on } });
   const portError = portFieldError(current.port);
-  const dirty = current.mode !== settings.mode || !!portError || parseRdpPort(current.port) !== settings.port;
+  const defaultsDirty = RDP_OPTION_KEYS.some(k => current.defaults[k] !== savedDefaults[k]);
+  const dirty = current.mode !== settings.mode || !!portError || parseRdpPort(current.port) !== settings.port || defaultsDirty;
   const [busy, setBusy] = React.useState(false);
 
   const save = async () => {
     setBusy(true);
     try {
-      await quiet(A.patchVm(vm, 'Change remote desktop settings', rdpPatch(current.mode, parseRdpPort(current.port))));
+      // The annotation is written only when the defaults changed: one written by hand stays otherwise.
+      const defaults = defaultsDirty ? rdpDefaultsText(current.defaults, parsedDefaults.rest) : undefined;
+      await quiet(A.patchVm(vm, 'Change remote desktop settings', rdpPatch(current.mode, parseRdpPort(current.port), defaults)));
     } finally {
       setBusy(false);
     }
@@ -136,6 +155,37 @@ export function RdpPanel({ vm, vmi }: { vm: Obj; vmi?: Obj | null }) {
           gnome-remote-desktop or xrdp with TLS on Linux.
           {!canPatch && ' Your role does not allow changing them.'}
         </Typography>
+        <Typography sx={{ fontSize: 13, fontWeight: 600, mt: 2, mb: 0.5 }}>Console defaults</Typography>
+        <Typography sx={{ fontSize: 12.5, color: t.muted, mb: 0.5 }}>
+          What the remote desktop console starts with for everyone. Each user can change them for themselves in the console’s settings.
+        </Typography>
+        {parsedDefaults.problem && (
+          <Help tone="warn">{`The defaults annotation “${rawDefaults}” is not a JSON object: the console uses the built-in defaults.`}</Help>
+        )}
+        {parsedDefaults.ignored.length > 0 && (
+          <Help tone="warn">{`In the defaults annotation, ${parsedDefaults.ignored.join(', ')} ${
+            parsedDefaults.ignored.length > 1 ? 'are' : 'is'
+          } not true or false: ignored.`}</Help>
+        )}
+        {RDP_OPTION_KEYS.filter(k => RDP_OPTIONS[k].offered).map(k => (
+          <Row
+            key={k}
+            label={RDP_OPTIONS[k].label}
+            align="flex-start"
+            action={
+              <Switch
+                checked={current.defaults[k]}
+                onChange={e => setDefault(k, e.target.checked)}
+                disabled={!canPatch}
+                inputProps={{ 'aria-label': RDP_OPTIONS[k].label }}
+                title={canPatch ? undefined : NOT_ALLOWED}
+              />
+            }
+          >
+            {current.defaults[k] ? 'On' : 'Off'}
+            <Help>{RDP_OPTIONS[k].help}</Help>
+          </Row>
+        ))}
         {k8s && (
           <Box sx={{ mt: 1, display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
             <K8sName>
@@ -143,6 +193,9 @@ export function RdpPanel({ vm, vmi }: { vm: Obj; vmi?: Obj | null }) {
             </K8sName>
             <K8sName>
               {A_RDP_PORT}: {rawPort ?? `(${RDP_DEFAULT_PORT})`}
+            </K8sName>
+            <K8sName>
+              {A_RDP_DEFAULTS}: {rawDefaults ?? '(built-in)'}
             </K8sName>
           </Box>
         )}
