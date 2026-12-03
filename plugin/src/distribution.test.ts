@@ -271,10 +271,20 @@ describe("the guest bridge's user roles", () => {
     });
   });
 
-  it('hangar-viewer reads guestinfo, nothing else of the bridge', () => {
+  it('hangar-viewer reads guestinfo and asks rdpprobe, nothing else of the bridge', () => {
     expect(grants('hangar-viewer')).toEqual([
-      { apiGroups: ['subresources.hangar.magesgate.com'], resources: ['virtualmachineinstances/guestinfo'], verbs: ['get'] },
+      {
+        apiGroups: ['subresources.hangar.magesgate.com'],
+        resources: ['virtualmachineinstances/guestinfo', 'virtualmachineinstances/rdpprobe'],
+        verbs: ['get'],
+      },
     ]);
+    // The operator and admin roles have it through the viewer's.
+    for (const role of ['hangar-vm-operator', 'hangar-vm-admin']) {
+      expect(find(roles, 'ClusterRole', role).aggregationRule?.clusterRoleSelectors).toContainEqual({
+        matchLabels: { 'hangar.magesgate.com/role': 'viewer' },
+      });
+    }
   });
 
   it('hangar-guest-admin has guestfiles with its four verbs, and is aggregated into no other role', () => {
