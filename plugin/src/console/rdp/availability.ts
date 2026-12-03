@@ -79,14 +79,14 @@ export function rdpAvailability(vm: Obj, vmi: Obj | null | undefined, check: Rdp
         state: 'unavailable',
         icon: 'mdi:server-network-off',
         title: 'Remote desktop needs Hangar’s guest bridge',
-        detail: 'The guest bridge is not installed in this cluster, or it is older than this Hangar. An administrator installs it with Hangar’s cluster files (distribution/guest-bridge).',
+        detail: 'The guest bridge is not installed in this cluster, or it is older than this Hangar. A cluster administrator installs it with Hangar.',
       };
     case 'unavailable':
       return {
         state: 'unavailable',
         icon: 'mdi:server-network-off',
         title: 'The guest bridge does not answer',
-        detail: `Its pods in the cluster are not ready. ${UPDATES}`,
+        detail: `It is installed in this cluster but not ready: it may be starting. ${UPDATES}`,
       };
     case 'forbidden':
       return { state: 'available', note: 'Your role does not let Hangar check whether the VM answers remote desktop' };
@@ -106,7 +106,7 @@ export function rdpAvailability(vm: Obj, vmi: Obj | null | undefined, check: Rdp
         state: 'unavailable',
         icon: 'mdi:ip-network-outline',
         title: `${name} has no network address yet`,
-        detail: `Wait until the guest has started: its address comes from the pod network, or from the guest agent. ${UPDATES}`,
+        detail: `Wait until the guest has started and its network is up: Hangar learns the address from the VM’s network adapter, or from the guest agent. ${UPDATES}`,
         action: SETTINGS,
       };
     case 'refused':

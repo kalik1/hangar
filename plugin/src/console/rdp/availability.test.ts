@@ -79,6 +79,21 @@ describe('remote desktop availability', () => {
     expect(rdpAvailability(windows(), running, { kind: 'unavailable' })).toMatchObject({ state: 'unavailable', title: 'The guest bridge does not answer' });
   });
 
+  it("speaks a virtualizer's language: no Kubernetes words outside the Kubernetes switch", () => {
+    const reasons: RdpProbe['reason'][] = ['ok', 'disabled', 'not-running', 'no-address', 'refused', 'timeout', 'not-rdp'];
+    const checks: RdpCheck[] = [
+      ...reasons.map(reason => probe({ reason, address: '10.0.0.5' })),
+      { kind: 'absent' },
+      { kind: 'unavailable' },
+      { kind: 'forbidden' },
+    ];
+    for (const check of [undefined, ...checks]) {
+      for (const v of [windows(), linuxOn(), vm({ 'hangar.magesgate.com/rdp': 'off', 'hangar.magesgate.com/os': 'windows' })]) {
+        expect(JSON.stringify(rdpAvailability(v, running, check))).not.toMatch(/\bpods?\b|annotation|distribution\/|namespace|kubernetes|kubevirt/i);
+      }
+    }
+  });
+
   it('does not stand in the way when it cannot check', () => {
     expect(rdpAvailability(windows(), running, { kind: 'forbidden' })).toEqual({
       state: 'available',
