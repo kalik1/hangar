@@ -14,7 +14,10 @@
 #    with their own Vite builds, keeping the WASM a separate file.
 # 4. Checks the result and writes it to OUT/<build>/ (OUT defaults to
 #    plugin/vendor/ironrdp, which the plugin build copies into the plugin
-#    folder as ironrdp/: package.json, headlamp.extraDist). <build> is
+#    folder as ironrdp/: package.json, headlamp.extraDist), with the
+#    third-party notices of what it includes (THIRD-PARTY-NOTICES.txt, by
+#    notices.mjs: the Rust crates compiled into the WASM, the npm packages
+#    bundled into the two modules). <build> is
 #    `node plugin/scripts/gen-ironrdp.mjs --print`, the name the plugin
 #    loads; with --ref it is <commit>-unpinned.
 #
@@ -149,9 +152,11 @@ pattern="new URL('ironrdp_web_bg.wasm', import.meta.url)"
 sed -i.orig "s|new URL('ironrdp_web_bg.wasm', import.meta.url)|new URL('ironrdp_web_bg.wasm', import.meta['url'])|" "$glue"
 rm -f "$glue.orig"
 
+# The source maps (hidden: the bundles do not point to them, and they are not
+# copied) tell notices.mjs which npm packages each bundle includes.
 for pkg in iron-remote-desktop iron-remote-desktop-rdp; do
   say "$pkg (Vite)"
-  (cd "$src/web-client/$pkg" && npm ci --no-audit --no-fund && npx --no-install vite build)
+  (cd "$src/web-client/$pkg" && npm ci --no-audit --no-fund && npx --no-install vite build --sourcemap hidden)
 done
 
 # ---- 4. Check and copy ------------------------------------------------------
@@ -178,7 +183,12 @@ cp "$src/web-client/iron-remote-desktop/dist/iron-remote-desktop.js" \
   if [ "${#patches[@]}" = 0 ]; then echo "  none"; fi
   git -C "$src" log --reverse --format='  %s' "$commit..HEAD"
   echo "Built with $(rustc --version), $(wasm-pack --version), node $(node --version)"
+  echo "The third-party software in these files: THIRD-PARTY-NOTICES.txt"
 } >"$dest/SOURCE.txt"
+
+say "third-party notices"
+node "$here/notices.mjs" "$src" "$dest/THIRD-PARTY-NOTICES.txt" ||
+  fail "the third-party notices of IronRDP ${commit} could not be written (above)"
 
 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --input-type=module - "$dest" <<'JS' ||
 import fs from 'node:fs';
@@ -206,6 +216,10 @@ for (const name of ['printJobStreamCallbacks', 'printerName', 'printerDriverName
   if (typeof backend[name] !== 'function') throw new Error(`iron-remote-desktop-rdp.js exports no ${name}()`);
 if (!read('iron-remote-desktop.js').includes('customElements.define("iron-remote-desktop"'))
   throw new Error('iron-remote-desktop.js does not define <iron-remote-desktop>');
+// The third-party notices (notices.mjs), with both of their lists.
+const notices = fs.existsSync(path.join(dir, 'THIRD-PARTY-NOTICES.txt')) ? read('THIRD-PARTY-NOTICES.txt').toString() : '';
+if (!/^Rust crates \([1-9]/m.test(notices) || !/^npm packages \([1-9]/m.test(notices))
+  throw new Error('THIRD-PARTY-NOTICES.txt is missing or empty, or lists no Rust crates or no npm packages');
 for (const f of fs.readdirSync(dir)) console.log(`${String(fs.statSync(path.join(dir, f)).size).padStart(9)}  ${f}`);
 JS
   fail "the built files of IronRDP ${commit} failed the check above"

@@ -1,6 +1,6 @@
 // gen-ironrdp.mjs: write src/console/ironrdp.generated.ts with the name of the
 // IronRDP build the plugin loads at runtime: the pinned upstream commit plus a
-// hash of the pin, the patch queue and the build script
+// hash of the pin, the patch queue and the build scripts
 // (../third_party/ironrdp/). third_party/ironrdp/build.sh writes its output to
 // a folder of that name, so a change to any input gives the files a new URL
 // and no browser keeps an old copy from its cache.
@@ -15,7 +15,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const thirdParty = path.resolve(root, '..', 'third_party', 'ironrdp');
 const out = path.join(root, 'src', 'console', 'ironrdp.generated.ts');
 
-/** The inputs of the build, in a fixed order: the pin, the build script, the patches by name. */
+/** The inputs of the build, in a fixed order: the pin, the build scripts, the patches by name. */
 function inputs() {
   const patches = path.join(thirdParty, 'patches');
   const queue = fs.existsSync(patches)
@@ -25,7 +25,7 @@ function inputs() {
         .sort()
         .map(f => `patches/${f}`)
     : [];
-  return ['upstream.env', 'build.sh', ...queue];
+  return ['upstream.env', 'build.sh', 'notices.mjs', ...queue];
 }
 
 export function pinnedCommit() {

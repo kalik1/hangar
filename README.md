@@ -659,3 +659,9 @@ Design notes: [DESIGN.md](https://github.com/kalik1/hangar/blob/main/DESIGN.md).
 ## License
 
 GPL-3.0-only: see [LICENSE](https://github.com/kalik1/hangar/blob/main/LICENSE).
+
+The plugin folder also carries IronRDP's web client, MIT OR Apache-2.0, in
+`ironrdp/<build>/`: its licenses (`LICENSE-MIT`, `LICENSE-APACHE`), its
+commit and Hangar's patches (`SOURCE.txt`), and `THIRD-PARTY-NOTICES.txt`,
+the name, version, license and license texts of every Rust crate and npm
+package built into it ([third_party/ironrdp](https://github.com/kalik1/hangar/blob/main/third_party/ironrdp/README.md#third-party-notices)).

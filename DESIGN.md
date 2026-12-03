@@ -943,7 +943,8 @@ bridge/                      the guest bridge (Go): an aggregated API server for
                              and the RDP gateway (internal/rdp); cmd/fake-rdp and internal/fakerdp:
                              a fake RDP server for tests and CI's kind e2e
 third_party/ironrdp/         IronRDP's pin (upstream.env), Hangar's patch queue (patches/) and
-                             build.sh, which builds the web client into plugin/vendor/ironrdp
+                             build.sh, which builds the web client into plugin/vendor/ironrdp,
+                             with its third-party notices (notices.mjs)
 distribution/protection-policy.yaml   the delete protection ValidatingAdmissionPolicy
 ```
 

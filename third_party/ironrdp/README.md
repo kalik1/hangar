@@ -11,6 +11,7 @@ behind master (H.264 through WebCodecs, drive redirection).
 | `upstream.env` | `IRONRDP_REPO` and the pinned `IRONRDP_COMMIT` |
 | `patches/NNNN-*.patch` | Hangar's patches, `git format-patch` files applied in name order with `git am` (below) |
 | `build.sh` | fetch, apply, build, check; `--help` lists the options |
+| `notices.mjs` | writes the build's third-party notices (below), run by `build.sh` |
 
 ## Patches
 
@@ -55,10 +56,11 @@ The result goes to `plugin/vendor/ironrdp/<build>/` (git-ignored):
 | `iron-remote-desktop-rdp.js` | the RDP backend, 105 KB |
 | `ironrdp_web_bg.wasm` | the WebAssembly module, 4.5 MB, loaded by the backend from next to itself |
 | `LICENSE-MIT`, `LICENSE-APACHE`, `SOURCE.txt` | the licenses, the commit and the patches |
+| `THIRD-PARTY-NOTICES.txt` | the third-party notices, 430 KB (below) |
 
-`<build>` is the pinned commit plus a hash of `upstream.env`, `build.sh` and the patches
-(`node plugin/scripts/gen-ironrdp.mjs --print`), so a new build has new URLs and browsers never
-mix it with a cached one. `npm run build` in `plugin/` copies the folder into the plugin as
+`<build>` is the pinned commit plus a hash of `upstream.env`, `build.sh`, `notices.mjs` and the
+patches (`node plugin/scripts/gen-ironrdp.mjs --print`), so a new build has new URLs and browsers
+never mix it with a cached one. `npm run build` in `plugin/` copies the folder into the plugin as
 `dist/ironrdp/` (`headlamp.extraDist` in `plugin/package.json`) and regenerates
 `plugin/src/console/ironrdp.generated.ts` with the name; `plugin/src/console/ironrdp.ts` imports
 the two modules from the plugin folder when an RDP console first opens. Without a build the
@@ -67,6 +69,30 @@ plugin still builds, without `ironrdp/`.
 CI's `ironrdp` job runs `build.sh --install-tools` only when one of its inputs changes (the cache
 key is the same files) and hands the folder to `plugin-build`, which builds and packages the
 plugin with it for the image and the release.
+
+### Third-party notices
+
+`THIRD-PARTY-NOTICES.txt` lists the software inside the three built files, written by
+`notices.mjs` from what the build really includes, with nothing downloaded:
+
+- the Rust crates compiled into `ironrdp_web_bg.wasm`: the normal dependencies of
+  `crates/ironrdp-web` for `wasm32-unknown-unknown`, without procedural macros, resolved for
+  that crate alone as wasm-pack builds it (`cargo tree -p ironrdp-web`; `cargo metadata`
+  resolves the features of the whole workspace and lists over a hundred crates more, such as
+  tokio and rustls, that the WASM does not contain), with each crate's license and folder from
+  `cargo metadata` (Cargo's local registry);
+- the npm packages bundled into `iron-remote-desktop.js` and `iron-remote-desktop-rdp.js`
+  (Svelte, esm-env and ua-parser-js at this pin), from the source maps of their Vite builds
+  (`--sourcemap hidden`: the bundles do not point to them, and they are not copied) and the
+  packages in `node_modules`.
+
+For each: name, version, license expression (Cargo.toml's or package.json's `license`) and the
+license and notice files the package ships (`LICENSE*`, `LICENCE*`, `COPYING*`, `COPYRIGHT*`,
+`NOTICE*`, `UNLICENSE*`), each distinct text printed once; a package that ships none has its
+license expression only. IronRDP's own crates are named, under IronRDP's license, and the Rust
+standard library (MIT OR Apache-2.0) points to its notices in the Rust toolchain. `notices.mjs`
+fails on a bundled module that is neither IronRDP's nor an npm package's, and `build.sh` fails
+when the file is missing or either list is empty.
 
 ## Adding a patch
 

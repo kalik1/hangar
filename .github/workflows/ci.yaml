@@ -67,7 +67,7 @@ jobs:
           git diff --exit-code -- .
 
   # IronRDP's web client from the pin and the patch queue of third_party/ironrdp,
-  # built only when one of them (or the build script) changes.
+  # built only when one of them (or the build scripts) changes.
   ironrdp:
     name: IronRDP web client
     runs-on: ubuntu-latest
@@ -83,7 +83,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: plugin/vendor/ironrdp
-          key: ironrdp-${{ hashFiles('third_party/ironrdp/upstream.env', 'third_party/ironrdp/build.sh', 'third_party/ironrdp/patches/*.patch', 'plugin/scripts/gen-ironrdp.mjs') }}
+          key: ironrdp-${{ hashFiles('third_party/ironrdp/upstream.env', 'third_party/ironrdp/build.sh', 'third_party/ironrdp/notices.mjs', 'third_party/ironrdp/patches/*.patch', 'plugin/scripts/gen-ironrdp.mjs') }}
 
       - name: Set up Node.js
         if: steps.cache.outputs.cache-hit != 'true'
@@ -145,12 +145,14 @@ jobs:
       - name: Package
         run: npm run package
 
+      # With its licenses and the notices of the third-party software in it.
       - name: The plugin folder and the tarball carry IronRDP
         run: |
           build="$(node scripts/gen-ironrdp.mjs --print)"
           # Listed once: grep -q in a pipe could end tar early (pipefail).
           tar -tzvf hangar-headlamp-plugin-*.tar.gz | tee "${RUNNER_TEMP}/tarball.txt"
-          for f in iron-remote-desktop.js iron-remote-desktop-rdp.js ironrdp_web_bg.wasm; do
+          for f in iron-remote-desktop.js iron-remote-desktop-rdp.js ironrdp_web_bg.wasm \
+            LICENSE-MIT LICENSE-APACHE SOURCE.txt THIRD-PARTY-NOTICES.txt; do
             test -s "dist/ironrdp/${build}/${f}"
             grep -q " [^/ ]*/ironrdp/${build}/${f}\$" "${RUNNER_TEMP}/tarball.txt"
           done
