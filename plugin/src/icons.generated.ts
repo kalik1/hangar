@@ -602,6 +602,11 @@ export const ICONS: Record<string, IconifyIcon> = {
   "height": 24,
   "body": "<path fill=\"currentColor\" d=\"M14 18v2h2v2H8v-2h2v-2H3a2 2 0 0 1-2-2V4L0 3l1.41-1.42l20.75 20.76l-1.41 1.41L15 18h-1M3 16h10L3 6v10M21 2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-.34l-2-2H21V4H6.66l-2-2H21Z\"/>"
  },
+ "mouse": {
+  "width": 24,
+  "height": 24,
+  "body": "<path fill=\"currentColor\" d=\"M11 1.07C7.05 1.56 4 4.92 4 9h7m-7 6a8 8 0 0 0 8 8a8 8 0 0 0 8-8v-4H4m9-9.93V9h7c0-4.08-3.06-7.44-7-7.93Z\"/>"
+ },
  "note-text-outline": {
   "width": 24,
   "height": 24,

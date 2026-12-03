@@ -3,17 +3,26 @@
  * element in a host element of the console, and the sessions it opens
  * through the guest bridge (bridge/internal/rdp). The element draws the
  * desktop on a canvas, scaled to fit, and sends the keyboard (while it has
- * the focus) and the mouse (absolute positions).
+ * the focus) and the mouse (absolute positions). A captured mouse is
+ * Pointer Lock on that canvas; the console then moves the VM's pointer
+ * itself (useMouseCapture.tsx).
  */
 
 import type { RdpConsoleSettings } from '../../model/rdpOptions';
 import type { IronRdp, IronRdpBackend } from '../ironrdp';
 import type { DesktopTarget } from './autoResolution';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
+import type { PointerGeometry } from './pointer';
 import type { DesktopSize } from './signIn';
 
 /** The websocket subprotocol of the guest bridge's rdp subresource. */
 export const RDP_PROTOCOL = 'rdcleanpath.hangar.magesgate.com';
+
+/** The mouse moves the console makes itself (moveMouse), to tell them from the user's. */
+const consoleMoves = new WeakSet<Event>();
+
+/** A mouse move the console made (RemoteDesktop.moveMouse), not the user. */
+export const isConsoleMove = (e: Event) => consoleMoves.has(e);
 
 /** The proxy credential IronRDP requires; the bridge has the API server's and ignores it. */
 const AUTH_TOKEN = 'kubernetes';
@@ -37,6 +46,11 @@ export interface ConnectOptions {
   settings: RdpConsoleSettings;
   /** The console's sound player (soundPlayer.ts), IronRDP's audio callback; none where the browser plays no sound. */
   audio?: (message: unknown) => void;
+  /**
+   * The VM moved its pointer to (x, y), desktop pixels: a captured mouse
+   * follows it (pointer.ts). Needs Hangar's IronRDP patch 0002.
+   */
+  onPointerPosition?: (x: number, y: number) => void;
 }
 
 /** The parts of IronRDP's ConfigBuilder the console uses. */
@@ -55,7 +69,8 @@ interface ConfigBuilder {
 type Extensions = Partial<
   Record<'gfxH264' | 'displayControl', (enable: boolean) => unknown> &
     Record<'desktopScaleFactor', (percent: number) => unknown> &
-    Record<'audioPlayback', (callback: (message: unknown) => void) => unknown>
+    Record<'audioPlayback', (callback: (message: unknown) => void) => unknown> &
+    Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown>
 >;
 
 /**
@@ -66,8 +81,9 @@ type Extensions = Partial<
  * graphics pipeline's other codecs otherwise. Display Control is always
  * asked for: automatic resolution can be turned on during the session.
  * With the sound setting on, the guest's sound (uncompressed PCM) goes to
- * the console's player. The one place where the settings negotiated at
- * connection time reach IronRDP.
+ * the console's player. Where the build has Hangar's patch 0002, the
+ * console hears where the VM moves its pointer. The one place where the
+ * settings negotiated at connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -86,6 +102,9 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
   // Without it IronRDP asks the guest for no sound at all (RDPSND off).
   if (o.settings.audio && o.audio && typeof backend.audioPlayback === 'function') {
     b = b.withExtension(backend.audioPlayback(o.audio));
+  }
+  if (o.onPointerPosition && typeof backend.pointerPosition === 'function') {
+    b = b.withExtension(backend.pointerPosition(o.onPointerPosition));
   }
   return b.build();
 }
@@ -118,6 +137,20 @@ export interface RemoteDesktop {
   dispose(): void;
   /** The running session's clipboard and keyboard (clipboardChannel.ts); null when mounted without clipboard hooks. */
   clipboard: ClipboardChannel | null;
+  /** The desktop's picture: its pixels and where it is in the page; null before IronRDP draws it. */
+  geometry(): PointerGeometry | null;
+  /**
+   * Captures the mouse: Pointer Lock on the picture (a click or key press
+   * must have just happened). `unadjustedMovement` asks for the mouse's
+   * raw movement, without the system's acceleration, where the browser has it.
+   */
+  lockPointer(options?: { unadjustedMovement?: boolean }): Promise<void>;
+  /** The mouse is captured by this desktop. */
+  pointerLocked(): boolean;
+  /** Moves the VM's pointer to (x, y), desktop pixels, as a mouse move over the picture does. */
+  moveMouse(x: number, y: number): void;
+  /** Calls `cb` with the CSS cursor IronRDP shows for the VM's pointer (pointer.ts), now and at each change. */
+  watchPointer(cb: (css: string) => void): () => void;
 }
 
 /** IronRDP's UserInteraction, as far as the console uses it. */
@@ -206,6 +239,8 @@ function remoteDesktop(
       /* the element is gone */
     }
   };
+  // The picture: the canvas in the element's (open) shadow root.
+  const canvas = () => el.shadowRoot?.querySelector('canvas') ?? null;
   return {
     clipboard,
     async connect(o) {
@@ -239,6 +274,48 @@ function remoteDesktop(
       canvasWatch?.disconnect();
       canvasWatch = null;
       el.remove();
+    },
+    geometry() {
+      const c = canvas();
+      const r = c?.getBoundingClientRect();
+      if (!c || !r || !c.width || !c.height || !r.width || !r.height) return null;
+      return { desktop: { width: c.width, height: c.height }, shown: { left: r.left, top: r.top, width: r.width, height: r.height } };
+    },
+    async lockPointer(options) {
+      const c = canvas();
+      if (!c) throw new Error('the remote desktop is not shown');
+      // A promise in current browsers; older ones say no through pointerlockerror only.
+      const lock = (o?: object) => (c.requestPointerLock as (o?: object) => Promise<void> | undefined).call(c, o);
+      try {
+        await lock(options);
+      } catch (e) {
+        if (!options?.unadjustedMovement) throw e;
+        await lock();
+      }
+    },
+    // Retargeted: the page sees the element, the shadow root the canvas.
+    pointerLocked: () => !!canvas() && (document.pointerLockElement === el || el.shadowRoot?.pointerLockElement === canvas()),
+    moveMouse(x, y) {
+      const c = canvas();
+      const r = c?.getBoundingClientRect();
+      if (!c || !r || !c.width || !c.height) return;
+      // IronRDP's handler maps the point back: round((clientX - left) * width / shown width).
+      const move = new MouseEvent('mousemove', {
+        clientX: r.left + (x * r.width) / c.width,
+        clientY: r.top + (y * r.height) / c.height,
+        bubbles: true,
+        composed: true,
+      });
+      consoleMoves.add(move);
+      c.dispatchEvent(move);
+    },
+    watchPointer(cb) {
+      const c = canvas();
+      if (!c) return () => undefined;
+      cb(c.style.cursor);
+      const observer = new MutationObserver(() => cb(c.style.cursor));
+      observer.observe(c, { attributes: true, attributeFilter: ['style'] });
+      return () => observer.disconnect();
     },
   };
 }

@@ -13,6 +13,7 @@ import React from 'react';
 import { Led } from '../ui/Led';
 import { LED, LedTone } from '../ui/tokens';
 import { useTokens } from '../ui/useTokens';
+import { FullscreenToolbar } from './FullscreenToolbar';
 import { ACTION_LABEL, ScreenAction, ScreenMessage } from './view';
 
 /** Focus ring and "keyboard captured" colour on the dark chassis. */
@@ -60,9 +61,22 @@ export const ConsoleShell = React.forwardRef<
   );
 });
 
-export function ConsoleToolbar({ children, label }: { children: React.ReactNode; label: string }) {
+/**
+ * The toolbar on top of the unit. With `overlay` it can go fullscreen: an
+ * object puts it above the screen, sliding in at the top edge
+ * (FullscreenToolbar.tsx); false keeps it in place.
+ */
+export function ConsoleToolbar({
+  children,
+  label,
+  overlay,
+}: {
+  children: React.ReactNode;
+  label: string;
+  overlay?: false | { keepShown?: boolean; hidden?: boolean };
+}) {
   const t = useTokens();
-  return (
+  const bar = (
     <Box
       role="toolbar"
       aria-label={label}
@@ -89,6 +103,12 @@ export function ConsoleToolbar({ children, label }: { children: React.ReactNode;
         {children}
       </Box>
     </Box>
+  );
+  if (overlay === undefined) return bar;
+  return (
+    <FullscreenToolbar fullscreen={!!overlay} keepShown={overlay && overlay.keepShown} hidden={overlay && overlay.hidden}>
+      {bar}
+    </FullscreenToolbar>
   );
 }
 
@@ -324,11 +344,14 @@ export function KeyboardIndicator({
   );
 }
 
-/** The screen in its bezel; `focused` lights its edge. Children are layered. */
-export function Bezel({ children, focused }: { children: React.ReactNode; focused?: boolean }) {
+/**
+ * The screen in its bezel; `focused` lights its edge. Children are layered.
+ * `bare`: no bezel, the screen fills the unit (a fullscreen remote desktop).
+ */
+export function Bezel({ children, focused, bare }: { children: React.ReactNode; focused?: boolean; bare?: boolean }) {
   const t = useTokens();
   return (
-    <Box sx={{ flex: 1, minHeight: 0, p: '6px', background: t.chassis, display: 'flex' }}>
+    <Box sx={{ flex: 1, minHeight: 0, p: bare ? 0 : '6px', background: t.chassis, display: 'flex' }}>
       <Box
         sx={{
           position: 'relative',
@@ -336,9 +359,9 @@ export function Bezel({ children, focused }: { children: React.ReactNode; focuse
           minWidth: 0,
           minHeight: 0,
           background: t.screen,
-          borderRadius: `${t.radius.small}px`,
-          border: `6px solid ${t.bezel}`,
-          boxShadow: focused ? `0 0 0 2px ${CHASSIS_FOCUS}` : 'none',
+          borderRadius: bare ? 0 : `${t.radius.small}px`,
+          border: bare ? 'none' : `6px solid ${t.bezel}`,
+          boxShadow: focused && !bare ? `0 0 0 2px ${CHASSIS_FOCUS}` : 'none',
           overflow: 'hidden',
         }}
       >

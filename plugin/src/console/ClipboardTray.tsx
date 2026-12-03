@@ -109,6 +109,7 @@ export function ClipboardTray({
   onType,
   onCopy,
   pictureFromPaste,
+  container,
 }: {
   anchorEl: HTMLElement | null;
   onClose: () => void;
@@ -125,6 +126,8 @@ export function ClipboardTray({
   onCopy?: () => boolean | Promise<boolean>;
   /** Reads a picture pasted into the field, which then goes to the VM too; without it the field takes text only. */
   pictureFromPaste?: (data: DataTransfer) => Promise<Uint8Array | null>;
+  /** Where the panel goes in the page (a fullscreen console); the page's body otherwise. */
+  container?: HTMLElement | null;
 }) {
   const t = useTokens();
   const [draft, setDraft] = React.useState('');
@@ -163,6 +166,7 @@ export function ClipboardTray({
       open={!!anchorEl}
       anchorEl={anchorEl}
       onClose={onClose}
+      container={container ?? undefined}
       anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
       transformOrigin={{ vertical: 'top', horizontal: 'right' }}
       slotProps={{ paper: { sx: { width: 380, p: 2, display: 'grid', gap: 1.5 } } }}
