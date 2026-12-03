@@ -22,6 +22,8 @@
  * or sent from the Files panel, and saved from there.
  * Fullscreen fills the display with the desktop (the toolbar slides in at
  * the top edge), and the mouse can be captured (useMouseCapture.tsx).
+ * With the Shared folder option on, in Chrome and Edge, a folder of this
+ * computer is shared with the VM for the session (useSharedFolder.ts).
  */
 
 import Box from '@mui/material/Box';
@@ -58,6 +60,7 @@ import { FilesPanel } from './FilesPanel';
 import { pastedPicture } from './hostClipboard';
 import { RdpSettingsMenu } from './RdpSettingsMenu';
 import { DIAGNOSTICS_LOG_LEVEL, readDiagnostics, settingsKey, writeDiagnostics } from './settings';
+import { SharedFolderButton } from './SharedFolderButton';
 import {
   coolDownKey,
   DesktopSize,
@@ -74,6 +77,7 @@ import { useRdpClipboard } from './useRdpClipboard';
 import { useRdpFiles } from './useRdpFiles';
 import { useRdpSettings } from './useRdpSettings';
 import { useRdpSound } from './useRdpSound';
+import { useSharedFolder } from './useSharedFolder';
 
 /** The remote desktop's session options (kinds.ts): cool-down and stall timeout. */
 const SESSION = resolveKind('rdp').session;
@@ -161,6 +165,7 @@ export function RdpConsole(props: RdpConsoleProps) {
   const live = React.useRef({ autoFocus, settings: settings.values });
   live.current = { autoFocus, settings: settings.values };
   const [clipAnchor, setClipAnchor] = React.useState<HTMLElement | null>(null);
+  const [sharePanel, setSharePanel] = React.useState(false);
   const clip = useRdpClipboard({ screenRef, desktop: () => desktopRef.current, vmName: name });
   const sound = useRdpSound();
   const autoResolution = useAutoResolution(screenRef, settings.values.autoResolution);
@@ -173,6 +178,7 @@ export function RdpConsole(props: RdpConsoleProps) {
     vmCopiedAt: clip.state.vm?.at,
     ownStorage: () => ironStorage(ironrdp.backend),
   });
+  const share = useSharedFolder(ironrdp.backend);
 
   const active = session.phase === 'connecting' || session.phase === 'connected';
   const connected = session.phase === 'connected';
@@ -225,6 +231,8 @@ export function RdpConsole(props: RdpConsoleProps) {
     byUser.current = false;
     setDisconnecting(false);
     clip.session();
+    // The shared folder's drive, announced when the session opens with the setting on.
+    const drive = options.sharedFolder ? share.session(r => desktop?.driveReply(r) ?? false) : undefined;
     const fail = (e: unknown) => {
       if (!disposed) dispatch({ type: 'failed', epoch, message: connectError(e), now: Date.now() });
     };
@@ -273,6 +281,7 @@ export function RdpConsole(props: RdpConsoleProps) {
             settings: options,
             audio: sound.player.available ? sound.player.play : undefined,
             onPointerPosition: mouse.onPointerPosition,
+            drive,
           })
           .finally(() => {
             if (credentials.current === creds) credentials.current = null;
@@ -320,6 +329,7 @@ export function RdpConsole(props: RdpConsoleProps) {
       setFocused(false);
       clip.ended();
       sound.player.stop();
+      if (drive) share.ended();
     };
     // A new connection per epoch; the rest is read through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -396,7 +406,12 @@ export function RdpConsole(props: RdpConsoleProps) {
     <ConsoleShell ref={shellRef} label={`Remote desktop of ${name}`} minHeight={props.minHeight}>
       <ConsoleToolbar
         label="Remote desktop controls"
-        overlay={fullscreen.on && { keepShown: !!clipAnchor || !!filesAnchor || !!settingsAnchor, hidden: mouse.captured }}
+        overlay={
+          fullscreen.on && {
+            keepShown: !!clipAnchor || !!filesAnchor || sharePanel || !!settingsAnchor,
+            hidden: mouse.captured,
+          }
+        }
       >
         <StatusReadout
           tone={view.status.tone}
@@ -455,6 +470,15 @@ export function RdpConsole(props: RdpConsoleProps) {
               : "Mute the VM's sound"
           }
           onClick={() => sound.setMuted(!sound.muted)}
+        />
+        <SharedFolderButton
+          share={share}
+          vmName={name}
+          setting={settings.values.sharedFolder}
+          connected={connected}
+          sessionHasDrive={!!sessionSettings?.sharedFolder}
+          container={fullscreen.on ? shellRef.current : null}
+          onOpenChange={setSharePanel}
         />
         <ToolTextButton
           icon="mdi:cog-outline"
@@ -620,6 +644,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         diagnostics={diagnostics}
         onDiagnostics={showDiagnostics}
         container={fullscreen.on ? shellRef.current : null}
+        unavailable={share.unavailable ? { sharedFolder: share.unavailable } : undefined}
       />
     </ConsoleShell>
   );

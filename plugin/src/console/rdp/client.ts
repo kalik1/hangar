@@ -15,6 +15,7 @@ import type { DesktopTarget } from './autoResolution';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
 import type { FileTransferProvider, IronStorage } from './fileProvider';
 import type { PointerGeometry } from './pointer';
+import type { DriveReply, DriveRequest } from './sharedFolder';
 import type { DesktopSize } from './signIn';
 
 /** The websocket subprotocol of the guest bridge's rdp subresource. */
@@ -28,6 +29,17 @@ export const isConsoleMove = (e: Event) => consoleMoves.has(e);
 
 /** The proxy credential IronRDP requires; the bridge has the API server's and ignores it. */
 const AUTH_TOKEN = 'kubernetes';
+
+/** The shared folder's RDPDR device (unique among the session's drives and printers). */
+export const SHARED_FOLDER_DEVICE_ID = 100;
+
+/** The shared folder's drive for a session (useSharedFolder.ts). */
+export interface DriveHooks {
+  /** Its name in the VM ("<name> on <this computer's name>"). */
+  name: string;
+  /** Each file request of the VM; the replies go back with RemoteDesktop.driveReply. */
+  request(req: DriveRequest): void;
+}
 
 export interface ConnectOptions {
   /** The rdp websocket, as Headlamp opens it (socket.ts). */
@@ -53,6 +65,8 @@ export interface ConnectOptions {
    * follows it (pointer.ts). Needs Hangar's IronRDP patch 0002.
    */
   onPointerPosition?: (x: number, y: number) => void;
+  /** The shared folder's drive, where this browser can share a folder; announced when the setting is on. */
+  drive?: DriveHooks;
 }
 
 /** The parts of IronRDP's ConfigBuilder the console uses. */
@@ -72,7 +86,11 @@ type Extensions = Partial<
   Record<'gfxH264' | 'displayControl', (enable: boolean) => unknown> &
     Record<'desktopScaleFactor', (percent: number) => unknown> &
     Record<'audioPlayback', (callback: (message: unknown) => void) => unknown> &
-    Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown>
+    Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown> & {
+      drives: (list: { deviceId: number; name: string }[]) => unknown;
+      driveRequestCallback: (cb: (req: DriveRequest) => void) => unknown;
+      driveReply: (reply: DriveReply) => unknown;
+    }
 >;
 
 /**
@@ -84,8 +102,10 @@ type Extensions = Partial<
  * asked for: automatic resolution can be turned on during the session.
  * With the sound setting on, the guest's sound (uncompressed PCM) goes to
  * the console's player. Where the build has Hangar's patch 0002, the
- * console hears where the VM moves its pointer. The one place where the
- * settings negotiated at connection time reach IronRDP.
+ * console hears where the VM moves its pointer. With the shared folder
+ * setting on (and a drive to serve it), the drive is announced to the VM.
+ * The one place where the settings negotiated at connection time reach
+ * IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -107,6 +127,11 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
   }
   if (o.onPointerPosition && typeof backend.pointerPosition === 'function') {
     b = b.withExtension(backend.pointerPosition(o.onPointerPosition));
+  }
+  if (o.settings.sharedFolder && o.drive && typeof backend.drives === 'function' && typeof backend.driveRequestCallback === 'function') {
+    b = b
+      .withExtension(backend.drives([{ deviceId: SHARED_FOLDER_DEVICE_ID, name: o.drive.name }]))
+      .withExtension(backend.driveRequestCallback(o.drive.request));
   }
   return b.build();
 }
@@ -161,6 +186,8 @@ export interface RemoteDesktop {
   moveMouse(x: number, y: number): void;
   /** Calls `cb` with the CSS cursor IronRDP shows for the VM's pointer (pointer.ts), now and at each change. */
   watchPointer(cb: (css: string) => void): () => void;
+  /** Answers a request of the shared folder's drive; false when IronRDP did not take it. */
+  driveReply(reply: DriveReply): boolean;
 }
 
 /** IronRDP's UserInteraction, as far as the console uses it. */
@@ -175,6 +202,7 @@ interface UserInteraction {
   resize(width: number, height: number, scale?: number): void;
   ctrlAltDel(): void;
   shutdown(): void;
+  invokeExtension(ext: unknown): unknown;
 }
 
 /** IronRDP's ScreenScale.Fit: the picture scaled to the element, its aspect kept. */
@@ -294,6 +322,18 @@ function remoteDesktop(
     },
     ctrlAltDel: () => ui.ctrlAltDel(),
     shutdown: () => ui.shutdown(),
+    driveReply(reply) {
+      const ext = backend as Extensions;
+      if (typeof ext.driveReply !== 'function') return false;
+      try {
+        // Without a running session IronRDP drops it (undefined); a reply it cannot read throws.
+        ui.invokeExtension(ext.driveReply(reply));
+        return true;
+      } catch (e) {
+        console.warn('Hangar shared folder: the reply did not reach the remote desktop', e);
+        return false;
+      }
+    },
     focus: () => el.focus({ preventScroll: true }),
     resize: ({ width, height, scale }) => {
       try {
