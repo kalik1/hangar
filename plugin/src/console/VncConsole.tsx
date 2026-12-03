@@ -17,7 +17,7 @@ import { VM } from '../model/types';
 import { guestOs } from '../model/vm';
 import { useTokens } from '../ui/useTokens';
 import { ConsoleChannel } from './channel';
-import { ClipboardTray, writeHostClipboard } from './ClipboardTray';
+import { ClipboardTray, vncTrayStatus, writeHostClipboard } from './ClipboardTray';
 import { DesktopSizeReply, linkDesktopSize } from './desktopSize';
 import { comboEvents, CTRL_ALT_DEL, KeyCombo, KEYS, planTyping, strokeEvents } from './keys';
 import type { ConsoleProps } from './kinds';
@@ -752,7 +752,7 @@ export function VncConsole(props: VncConsoleProps) {
       <ClipboardTray
         anchorEl={clipAnchor}
         onClose={() => setClipAnchor(null)}
-        mode={clipMode}
+        status={vncTrayStatus(clipMode)}
         vmText={vmClip?.text ?? null}
         vmTextAt={vmClip?.at ?? null}
         canType={canType && connected}
