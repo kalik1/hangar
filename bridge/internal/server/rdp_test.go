@@ -201,6 +201,37 @@ func TestRDPSession(t *testing.T) {
 	}
 }
 
+// IronRDP sends a whole answer of a virtual channel in one websocket
+// message: a shared folder's answer to a read of a few megabytes is one
+// message of that size. The session carries it to the guest.
+func TestRDPCarriesLargeMessagesFromTheBrowser(t *testing.T) {
+	guestRDP := startGuest(t, fakerdp.Config{})
+	ts, cert := rdpBridge(t, &rdp.Handler{Port: guestRDP.Port()}, time.Minute)
+	ws, resp, err := dialRDP(t, ts, cert, "root", "vm-local")
+	if err != nil {
+		t.Fatalf("handshake: %v (%v)", err, resp)
+	}
+	defer func() { _ = ws.Close() }()
+	req, _ := clientRequest(t, guestRDP.Addr())
+	if err := ws.WriteMessage(websocket.BinaryMessage, req); err != nil {
+		t.Fatal(err)
+	}
+	if answer := readPDU(t, ws); answer.Error != (rdp.Error{}) {
+		t.Fatalf("error %+v", answer.Error)
+	}
+
+	data := bytes.Repeat([]byte("a drive read answer "), 8<<20/20) // 8 MiB
+	sent := make(chan error, 1)
+	go func() { sent <- ws.WriteMessage(websocket.BinaryMessage, data) }()
+	if got := readBytes(t, ws, len(data)); !bytes.Equal(got, data) {
+		t.Fatalf("the guest echoed %d bytes that differ from the %d sent", len(got), len(data))
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	echoes(t, ws, []byte("the session goes on"))
+}
+
 func TestRDPGuestEndsTheSession(t *testing.T) {
 	guestRDP := startGuest(t, fakerdp.Config{Session: func(c net.Conn) {
 		_, _ = c.Write([]byte("bye"))

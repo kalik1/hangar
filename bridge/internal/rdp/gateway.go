@@ -76,9 +76,8 @@ const (
 	// maxRequest bounds the RDCleanPath request: a Connection Request and
 	// a few short strings.
 	maxRequest = 64 << 10
-	// maxMessage bounds a websocket message of the session.
-	maxMessage = 1 << 20
-	// relayBuffer is the most the gateway reads from the guest at once.
+	// relayBuffer is the most the gateway reads from the guest, or copies
+	// from a browser message, at once.
 	relayBuffer = 64 << 10
 )
 
@@ -432,13 +431,18 @@ const (
 // bridge stops. It returns why, and the bytes sent to the guest and
 // received from it.
 func (s *session) relay(ctx context.Context, conn *tls.Conn) (e end, up, down int64) {
-	s.ws.SetReadLimit(maxMessage)
+	// IronRDP sends a virtual channel's whole answer in one message: a
+	// shared folder's answer to a read of several megabytes is one message
+	// of that size. Messages are copied to the guest as they arrive, never
+	// held whole, so they need no size limit.
+	s.ws.SetReadLimit(0)
 	var toGuest, fromGuest atomic.Int64
 	ended := make(chan end, 3)
 
 	go func() { // browser to guest
+		b := make([]byte, relayBuffer)
 		for {
-			kind, msg, err := s.ws.ReadMessage()
+			kind, msg, err := s.ws.NextReader()
 			if err != nil {
 				ended <- end{why: "the browser left: " + err.Error(), event: browserLeft}
 				return
@@ -448,10 +452,16 @@ func (s *session) relay(ctx context.Context, conn *tls.Conn) (e end, up, down in
 					code: websocket.CloseUnsupportedData, text: "RDP is binary"}
 				return
 			}
-			toGuest.Add(int64(len(msg)))
-			if _, err := conn.Write(msg); err != nil {
-				ended <- end{why: "writing to the guest: " + err.Error(), event: guestFailed,
-					code: websocket.CloseInternalServerErr, text: guestFailed}
+			n, err := io.CopyBuffer(writerOnly{conn}, msg, b)
+			toGuest.Add(n)
+			if err != nil {
+				var werr guestWriteError
+				if errors.As(err, &werr) {
+					ended <- end{why: "writing to the guest: " + werr.Error(), event: guestFailed,
+						code: websocket.CloseInternalServerErr, text: guestFailed}
+				} else {
+					ended <- end{why: "the browser left: " + err.Error(), event: browserLeft}
+				}
 				return
 			}
 		}
@@ -537,3 +547,23 @@ func alertCode(err error) (uint8, bool) {
 	}
 	return 0, false
 }
+
+// writerOnly writes to the guest for io.CopyBuffer, hiding the TLS
+// connection's ReadFrom so the copy goes through the buffer, and marks
+// its errors so the relay tells a failed write to the guest from a
+// browser that left mid-message.
+type writerOnly struct{ conn io.Writer }
+
+func (w writerOnly) Write(p []byte) (int, error) {
+	n, err := w.conn.Write(p)
+	if err != nil {
+		return n, guestWriteError{err}
+	}
+	return n, nil
+}
+
+// guestWriteError is a failed write to the guest.
+type guestWriteError struct{ err error }
+
+func (e guestWriteError) Error() string { return e.err.Error() }
+func (e guestWriteError) Unwrap() error { return e.err }
