@@ -5,13 +5,10 @@
  * since KubeVirt serves one console client per VM.
  */
 
-import type { ConsoleKind } from './paths';
+import { ConsoleKindRef, resolveKind } from './kinds';
 
 export const POPUP_ROUTE_NAME = 'hangar-console';
 export const POPUP_ROUTE_PATH = '/hangar-console/:namespace/:name/:kind?';
-
-/** Graphical consoles get a window sized for a 1280x800 guest plus the toolbar. */
-const SIZES: Record<ConsoleKind, [number, number]> = { vnc: [1280, 860], serial: [1000, 680] };
 
 /** The identity of a console window: cluster + VM. */
 export function consolePopupKey(cluster: string, namespace: string, name: string): string {
@@ -23,16 +20,16 @@ export function consolePopupName(cluster: string, namespace: string, name: strin
   return `hangar-console_${consolePopupKey(cluster, namespace, name).replace(/[^A-Za-z0-9_.-]+/g, '_')}`;
 }
 
-export function consolePopupTitle(name: string, kind: ConsoleKind): string {
-  return kind === 'serial' ? `${name} — Serial console` : `${name} — Console`;
+export function consolePopupTitle(name: string, kind: ConsoleKindRef): string {
+  return resolveKind(kind).windowTitle(name);
 }
 
 /** window.open features: a real pop-up window, centered on the opener's screen. */
 export function consolePopupFeatures(
-  kind: ConsoleKind,
+  kind: ConsoleKindRef,
   screen?: { availWidth?: number; availHeight?: number; availLeft?: number; availTop?: number }
 ): string {
-  const [w0, h0] = SIZES[kind];
+  const [w0, h0] = resolveKind(kind).windowSize;
   const sw = screen?.availWidth ?? 0;
   const sh = screen?.availHeight ?? 0;
   const w = sw ? Math.min(w0, sw) : w0;

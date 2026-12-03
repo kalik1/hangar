@@ -1,23 +1,21 @@
 /*
- * Shared by both consoles: watch the VM, run the session reducer, arm the
+ * Shared by the consoles: watch the VM, run the session reducer, arm the
  * retry timer and answer "checking" with a look at the VM instance.
  */
 
-import { ApiProxy, Utils } from '@kinvolk/headlamp-plugin/lib';
+import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import { useCallback, useEffect, useReducer } from 'react';
 import { backoffDelay } from './backoff';
+import { ConsoleKindRef, resolveKind } from './kinds';
 import { vmiPath } from './paths';
 import { CheckResult, initialSession, SessionEvent, sessionReducer, SessionState } from './session';
 import { isConsoleAvailable, useVmStatus } from './useVmStatus';
-import { ConsoleKindName, screenView } from './view';
+import { screenView } from './view';
+
+export { resolveCluster } from './cluster';
 
 /** How often a console held elsewhere checks, politely, whether it is free. */
 const IN_USE_POLL_MS = 10000;
-
-/** The given cluster, or the one of the current route. */
-export function resolveCluster(cluster?: string): string {
-  return cluster || (Utils.getCluster?.() as string | null) || '';
-}
 
 /** Is the instance still running? Then a refused polite reconnect means someone else holds the console. */
 async function checkInstance(
@@ -41,12 +39,14 @@ export function useConsoleSession(
   namespace: string,
   name: string,
   cluster: string,
-  kind: ConsoleKindName
+  kindRef: ConsoleKindRef
 ) {
   const vm = useVmStatus(namespace, name, cluster);
-  const canPreserve = kind === 'vnc';
+  const kind = resolveKind(kindRef);
+  const opts = kind.session;
+  const canPreserve = opts.canPreserve;
   const [session, dispatch] = useReducer(
-    (s: SessionState, e: SessionEvent) => sessionReducer(s, e, { canPreserve }),
+    (s: SessionState, e: SessionEvent) => sessionReducer(s, e, opts),
     undefined,
     initialSession
   );
