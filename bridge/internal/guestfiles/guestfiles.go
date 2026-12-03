@@ -159,7 +159,7 @@ func (h *Handler) ServeGuest(w http.ResponseWriter, r *http.Request, call guest.
 		h.fail(w, r, err)
 		return
 	}
-	s := &session{h: h, ctx: ctx, vm: vm, st: st, call: call, user: userName(call)}
+	s := &session{h: h, ctx: ctx, vm: vm, st: st, call: call, user: call.UserName()}
 	if err := s.serve(w, r, op, q); err != nil {
 		if agent.ReasonOf(err) == agent.Blocked {
 			h.guests.Forget(vm)

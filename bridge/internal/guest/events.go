@@ -2,6 +2,7 @@ package guest
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -10,6 +11,14 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 )
+
+// UserName is the caller's name for an Event: user "alice".
+func (c Call) UserName() string {
+	if c.User == nil || c.User.GetName() == "" {
+		return "an unknown user"
+	}
+	return fmt.Sprintf("user %q", c.User.GetName())
+}
 
 // Recorder records what a user did to a VM: an Event on its VMI.
 type Recorder interface {

@@ -18,6 +18,7 @@ var causeCodes = map[string]struct {
 }{
 	v1alpha1.CauseBlocked:            {http.StatusForbidden, metav1.StatusReasonForbidden},
 	v1alpha1.CausePermissionDenied:   {http.StatusForbidden, metav1.StatusReasonForbidden},
+	v1alpha1.CauseDeniedByPolicy:     {http.StatusForbidden, metav1.StatusReasonForbidden},
 	v1alpha1.CauseReadOnly:           {http.StatusForbidden, metav1.StatusReasonForbidden},
 	v1alpha1.CauseNotFound:           {http.StatusNotFound, metav1.StatusReasonNotFound},
 	v1alpha1.CauseAlreadyExists:      {http.StatusConflict, metav1.StatusReasonAlreadyExists},

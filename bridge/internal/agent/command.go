@@ -39,7 +39,8 @@ const (
 	CmdSSHGetAuthorizedKeys = "guest-ssh-get-authorized-keys"
 )
 
-// The agent commands of the guestfiles subresource. Their replies are
+// The agent commands of the guestfiles and guestsetup subresources. Their
+// replies are
 // bounded by the builders below: a guest-file-read by its count, a
 // guest-exec-status by what the bridge's scripts print.
 const (

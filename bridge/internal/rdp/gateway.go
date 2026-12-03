@@ -224,12 +224,12 @@ func (s *session) run() {
 	recorded := make(chan struct{})
 	go func() {
 		defer close(recorded)
-		s.record(ReasonSessionStarted, userName(s.call)+" opened a remote desktop session")
+		s.record(ReasonSessionStarted, s.call.UserName()+" opened a remote desktop session")
 	}()
 	e, up, down := s.relay(ctx, guestConn)
 	<-recorded
 	s.record(ReasonSessionEnded, fmt.Sprintf("the remote desktop session of %s ended after %s (%s): %s to the VM, %s from the VM",
-		userName(s.call), s.h.now().Sub(s.start).Round(time.Second), e.event, bytesText(up), bytesText(down)))
+		s.call.UserName(), s.h.now().Sub(s.start).Round(time.Second), e.event, bytesText(up), bytesText(down)))
 }
 
 // record records an Event on the VMI, if the handler records any.
@@ -237,14 +237,6 @@ func (s *session) record(reason, message string) {
 	if s.h.Events != nil {
 		s.h.Events.Record(s.call.Target, reason, message)
 	}
-}
-
-// userName is the caller's name for an Event.
-func userName(call guest.Call) string {
-	if call.User == nil || call.User.GetName() == "" {
-		return "an unknown user"
-	}
-	return fmt.Sprintf("user %q", call.User.GetName())
 }
 
 func bytesText(n int64) string {
