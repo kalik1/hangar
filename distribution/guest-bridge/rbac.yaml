@@ -1,7 +1,7 @@
 # The guest bridge's own access (its ServiceAccount hangar-guest-bridge).
 # The users' roles for its API are in ../rbac.yaml: hangar-viewer
 # (guestinfo, rdpprobe), hangar-vm-operator (rdp) and hangar-guest-admin
-# (guestfiles).
+# (guestfiles, guestsetup).
 #
 # Cluster-wide: read the VMIs (the node of each call) and the VMs (their
 # remote desktop settings, annotations hangar.magesgate.com/rdp and

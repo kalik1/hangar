@@ -174,11 +174,3 @@ func bytesText(n int64) string {
 	}
 	return fmt.Sprintf("%d bytes", n)
 }
-
-// userName is the caller's name for an Event.
-func userName(call guest.Call) string {
-	if call.User == nil || call.User.GetName() == "" {
-		return "an unknown user"
-	}
-	return fmt.Sprintf("user %q", call.User.GetName())
-}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kalik1/hangar/bridge/internal/agent"
 	"github.com/kalik1/hangar/bridge/internal/apis/v1alpha1"
 )
 
@@ -198,7 +199,7 @@ func TestParsePowerShell(t *testing.T) {
 		{"\xef\xbb\xbf" + `{"entries":[],"next":null,"errors":0,"error":""}` + "\r\n", nil, nil},
 	} {
 		var out psList
-		if err := parsePS([]byte(tc.out), &out); err != nil {
+		if err := agent.DecodePowerShellOutput([]byte(tc.out), &out); err != nil {
 			t.Errorf("%v", err)
 			continue
 		}
@@ -224,7 +225,7 @@ func TestParsePowerShell(t *testing.T) {
 		}
 	}
 	var out psList
-	if err := parsePS([]byte("Get-ChildItem : Cannot find path"), &out); err == nil {
+	if err := agent.DecodePowerShellOutput([]byte("Get-ChildItem : Cannot find path"), &out); err == nil {
 		t.Error("text parsed as JSON")
 	}
 }

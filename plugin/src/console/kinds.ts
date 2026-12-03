@@ -33,6 +33,8 @@ export type KindAvailability =
       title: string;
       detail: string;
       action?: KindAction;
+      /** A Windows guest whose Remote Desktop may be off: Hangar can turn it on (rdp/GuestSetup.tsx). */
+      turnOnRemoteDesktop?: boolean;
     };
 
 export const AVAILABLE: KindAvailability = { state: 'available' };

@@ -20,11 +20,11 @@ import (
 // to tell it; on Windows, where each script starts PowerShell, from offset
 // 0 only), the offset and whether the answer ends at the end of the file.
 func (s *session) read(w http.ResponseWriter, path string, win bool, offset, length int64) error {
-	if err := s.st.gate(readCommands...); err != nil {
+	if err := s.st.Gate(readCommands...); err != nil {
 		return err
 	}
 	var mtime string
-	if s.st.can(execCommands...) && (!win || offset == 0) {
+	if s.st.Can(agent.ExecCommands...) && (!win || offset == 0) {
 		e, err := s.stat(path, win, true)
 		if err != nil {
 			return err
@@ -138,10 +138,10 @@ func (s *session) write(path string, win bool, offset int64, truncate bool, body
 	if truncate && offset != 0 {
 		return nil, invalid("offset", "offset: truncate starts the file again, at offset 0")
 	}
-	if err := s.st.gate(writeCommands...); err != nil {
+	if err := s.st.Gate(writeCommands...); err != nil {
 		return nil, err
 	}
-	exec := s.st.can(execCommands...)
+	exec := s.st.Can(agent.ExecCommands...)
 	if offset == 0 && exec {
 		e, err := s.stat(path, win, true)
 		var fe *fileError

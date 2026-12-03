@@ -90,7 +90,7 @@ export function ConsoleTab({ vm, vmi, kind: asked }: { vm: Obj; vmi?: Obj | null
             </Box>
           </Box>
         ) : availability.state !== 'available' ? (
-          <ConsoleUnavailable reason={availability} minHeight={180} onAction={act} />
+          <ConsoleUnavailable reason={availability} vm={vm} vmi={vmi} minHeight={180} onAction={act} />
         ) : (
           // autoFocus here gives the console the keyboard, as a console should.
           // eslint-disable-next-line jsx-a11y/no-autofocus

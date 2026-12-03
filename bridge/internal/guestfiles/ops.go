@@ -33,7 +33,7 @@ func flag(b bool) string {
 // status other than 0 is the error the status or the message names, about
 // the parameter param; what starts the message.
 func (s *session) script(sc func() (agent.Command, error), wait time.Duration, param, what string) ([]byte, error) {
-	if err := s.st.gate(execCommands...); err != nil {
+	if err := s.st.Gate(agent.ExecCommands...); err != nil {
 		return nil, err
 	}
 	cmd, err := sc()
@@ -57,10 +57,7 @@ func (s *session) ps(sc func() (agent.Command, error), wait time.Duration, param
 	if err != nil {
 		return err
 	}
-	if err := parsePS(stdout, out); err != nil {
-		return &agent.Error{Command: agent.CmdExec, Reason: agent.AgentError, Message: err.Error()}
-	}
-	return nil
+	return agent.DecodePowerShellOutput(stdout, out)
 }
 
 // badOutput is a script's output the bridge cannot read.
@@ -78,7 +75,7 @@ func (s *session) list(path string, win bool, cur *cursor, limit int) (*v1alpha1
 	if cur != nil {
 		return s.page(cur, limit)
 	}
-	if err := s.st.gate(execCommands...); err != nil {
+	if err := s.st.Gate(agent.ExecCommands...); err != nil {
 		return nil, err
 	}
 	cmd, err := agent.ShellScript(listScript, path, strconv.Itoa(limit), strconv.Itoa(listInlineMax), s.tempDir())
@@ -164,7 +161,7 @@ func (s *session) entries(tool string, recs []string, c *cursor, next *cursor) *
 // page reads one page of a listing's temporary file: one guest-file-read
 // of up to 1 MiB from the cursor's offset. The last page removes the file.
 func (s *session) page(c *cursor, limit int) (*v1alpha1.GuestFileList, error) {
-	if err := s.st.gate(pageCommands...); err != nil {
+	if err := s.st.Gate(pageCommands...); err != nil {
 		return nil, err
 	}
 	file := s.tempDir() + "/" + c.File
@@ -562,7 +559,7 @@ func under(p, dir string, win bool) bool {
 // guests with SELinux enabled and restorecon; elsewhere it does nothing. A
 // failure is logged: the file is there.
 func (s *session) relabel(path string) {
-	if !s.st.can(execCommands...) {
+	if !s.st.Can(agent.ExecCommands...) {
 		return
 	}
 	_, err := s.script(func() (agent.Command, error) { return agent.ShellScript(relabelScript, path) }, execWait, "path", "relabelling "+path)

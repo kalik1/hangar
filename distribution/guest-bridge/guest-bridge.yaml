@@ -1,6 +1,6 @@
 # Hangar guest bridge: one pod per host, serving the aggregated API
 # subresources.hangar.magesgate.com/v1alpha1 (a VM's guest agent, as the
-# subresources guestinfo and guestfiles of KubeVirt's
+# subresources guestinfo, guestfiles and guestsetup of KubeVirt's
 # virtualmachineinstances).
 #
 # The API server authenticates the user and checks RBAC on the subresource,

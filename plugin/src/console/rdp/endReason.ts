@@ -67,7 +67,7 @@ function bridgeRefusal(d: RDCleanPathDetails | undefined): string {
   switch (d?.errorCode) {
     case RDCLEANPATH.TARGET_UNREACHABLE:
       if (d.wsaErrorCode === WSA_REFUSED)
-        return 'Nothing answers on the RDP port of the VM. Turn on Remote Desktop in the guest, and allow it through its firewall.';
+        return 'Nothing answers on the RDP port of the VM. Turn on Remote Desktop in the guest, and allow it through its firewall: for Windows, Configure → Remote desktop (RDP) does it.';
       if (d.wsaErrorCode === WSA_TIMED_OUT)
         return 'The VM did not answer on the RDP port in time. Check that Remote Desktop is on in the guest, and that its firewall allows it.';
       return 'The guest bridge could not reach the VM.';

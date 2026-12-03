@@ -577,6 +577,7 @@ func checkResources(t *testing.T, what string, got []metav1.APIResource) {
 	want := []string{
 		"virtualmachineinstances/guestinfo:GuestInfo:true:[get]",
 		"virtualmachineinstances/guestfiles:GuestFiles:true:[get create update delete]",
+		"virtualmachineinstances/guestsetup:GuestSetup:true:[get update delete]",
 		"virtualmachineinstances/rdp:RDPSession:true:[get]",
 		"virtualmachineinstances/rdpprobe:RDPProbe:true:[get]",
 	}

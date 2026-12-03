@@ -4,6 +4,7 @@
  * the same annotations), and the console's defaults for the VM
  * (hangar.magesgate.com/rdp-defaults: one switch per option the console
  * offers, model/rdpOptions.ts). Read-only for users who cannot change the VM.
+ * Windows guests get what Hangar sets up inside them too (RdpSetup.tsx).
  */
 
 import { Icon } from '@iconify/react';
@@ -34,6 +35,7 @@ import { useK8s } from '../../shell/settings';
 import { K8sName, Panel } from '../../ui/kit';
 import { useTokens } from '../../ui/useTokens';
 import { Help, quiet, Row } from './configParts';
+import { RdpSetup } from './RdpSetup';
 
 /** The anchor of this section: the console's "Open the RDP settings" goes to …/configure#rdp. */
 export const RDP_ANCHOR = 'rdp';
@@ -54,7 +56,7 @@ function meaning(mode: RdpMode, windows: boolean): string {
 
 const WINDOWS_TIPS =
   "A VM with its own graphics card needs the graphics card's driver in Windows: Windows Update usually installs it by itself after a while. " +
-  "Windows limits remote sessions to 30 frames per second: a registry value gives 60. Hangar's README has the steps.";
+  'Windows limits remote sessions to 30 frames per second: 60 frames per second, below, lifts that.';
 
 /** Optional settings of a Windows guest (README, "Remote desktop (RDP)"): a button, so the keyboard and a tap reach them too. */
 function WindowsTips() {
@@ -189,7 +191,12 @@ export function RdpPanel({ vm, vmi }: { vm: Obj; vmi?: Obj | null }) {
           gnome-remote-desktop or xrdp with TLS on Linux.
           {!canPatch && ' Your role does not allow changing them.'}
         </Typography>
-        {settings.windows && <WindowsTips />}
+        {settings.windows && (
+          <>
+            <WindowsTips />
+            <RdpSetup vm={vm} vmi={vmi} />
+          </>
+        )}
         <Typography sx={{ fontSize: 13, fontWeight: 600, mt: 2, mb: 0.5 }}>Console defaults</Typography>
         <Typography sx={{ fontSize: 12.5, color: t.muted, mb: 0.5 }}>
           What the remote desktop console starts with for everyone. Each user can change them for themselves in the console’s settings.

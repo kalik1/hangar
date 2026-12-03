@@ -22,6 +22,7 @@ import (
 	"github.com/kalik1/hangar/bridge/internal/guest"
 	"github.com/kalik1/hangar/bridge/internal/guestfiles"
 	"github.com/kalik1/hangar/bridge/internal/guestinfo"
+	"github.com/kalik1/hangar/bridge/internal/guestsetup"
 	"github.com/kalik1/hangar/bridge/internal/launcher"
 	"github.com/kalik1/hangar/bridge/internal/rdp"
 )
@@ -78,11 +79,11 @@ func main() {
 	klog.Flush()
 }
 
-// handlers serves guestinfo and guestfiles through one libvirt connection
-// per launcher pod on this node, and rdp and rdpprobe over the cluster
-// network, with each VM's RDP settings read from its VirtualMachine.
-// guestfiles records its changes as Events on the VMIs, rdp the start and
-// end of each session. RDP sessions end when the bridge stops.
+// handlers serves guestinfo, guestfiles and guestsetup through one libvirt
+// connection per launcher pod on this node, and rdp and rdpprobe over the
+// cluster network, with each VM's RDP settings read from its
+// VirtualMachine. guestfiles and guestsetup record their changes as Events
+// on the VMIs, rdp the start and end of each session. RDP sessions end when the bridge stops.
 func handlers(podsDir string) app.HandlersFunc {
 	return func(ctx context.Context, env app.Env) (map[string]guest.Handler, error) {
 		dialer := &launcher.Dialer{PodsDir: podsDir}
@@ -99,6 +100,7 @@ func handlers(podsDir string) app.HandlersFunc {
 		return map[string]guest.Handler{
 			v1alpha1.SubresourceGuestInfo:  &guestinfo.Handler{VMs: pool},
 			v1alpha1.SubresourceGuestFiles: files,
+			v1alpha1.SubresourceGuestSetup: &guestsetup.Handler{VMs: pool, Events: events},
 			v1alpha1.SubresourceRDP:        gateway,
 			v1alpha1.SubresourceRDPProbe:   gateway.Probe(),
 		}, nil
