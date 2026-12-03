@@ -11,31 +11,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { windowsVm, windowsVmi } from '../../model/guestinfo.fixture';
-import { Obj } from '../../model/types';
-import { powerState } from '../../model/vm';
 import type { IronRdp } from '../ironrdp';
 import type { DroppedFile, IronStorage } from './fileProvider';
 import { RdpConsole } from './RdpConsole';
+import { defineFakeIronRdp, fakeUserInteraction, resetFakeIronRdp, runningSession, vmWatch, windowsVmNamed } from './RdpConsole.fixture';
 
-const watch = vi.hoisted(() => ({ vm: null as Obj | null, vmi: null as Obj | null }));
-
-vi.mock('../useVmStatus', () => ({
-  isConsoleAvailable: (vmi: Obj | null) => vmi?.status?.phase === 'Running',
-  useVmStatus: () => ({
-    loaded: true,
-    missing: false,
-    vm: watch.vm,
-    vmi: watch.vmi,
-    vmiUid: watch.vmi?.metadata.uid,
-    available: true,
-    power: watch.vm ? powerState(watch.vm as any, watch.vmi as any) : null,
-  }),
-}));
-vi.mock('./socket', () => ({
-  headlampSocket: async (path: string) => ({ url: `wss://headlamp.example/clusters/main${path}`, protocols: [] }),
-  watchSocket: () => ({ close: () => undefined, closed: () => undefined, traffic: () => ({ received: 0, sent: 0 }) }),
-}));
+vi.mock('../useVmStatus', async () => (await import('./RdpConsole.fixture')).vmStatusModule());
+vi.mock('./socket', async () => (await import('./RdpConsole.fixture')).socketModule());
 
 const GB = 1024 ** 3;
 
@@ -107,7 +89,6 @@ let providers: FakeProvider[] = [];
 let vmClipboard: { items: [string, unknown][] }[] = [];
 /** The VM opens its clipboard (IronRDP's force-update callback). */
 let openVmClipboard: (() => void) | null = null;
-let endSession: (() => void) | null = null;
 let enabled: unknown[] = [];
 
 class FakeClipboardData {
@@ -143,42 +124,16 @@ class FakeSessionBuilder {
   }
 }
 
-function fakeUserInteraction(el: HTMLElement & { module?: any }) {
-  const builder: Record<string, unknown> = {};
-  for (const m of ['withDestination', 'withProxyAddress', 'withWebSocketProtocols', 'withAuthToken', 'withUsername', 'withPassword', 'withDesktopSize', 'withExtension']) {
-    builder[m] = () => builder;
-  }
-  builder.build = () => ({});
-  return {
-    configBuilder: () => builder,
+defineFakeIronRdp(el =>
+  fakeUserInteraction({
     enableFileTransfer: (p: unknown) => enabled.push(p),
     connect: async () => {
       // What the element does: a session from its module, with Hangar's clipboard.
       await new el.module.SessionBuilder().connect();
-      return {
-        initialDesktopSize: { width: 1280, height: 800 },
-        run: () =>
-          new Promise<{ reason(): string }>(resolve => {
-            endSession = () => resolve({ reason: () => 'user initiated disconnect' });
-          }),
-      };
+      return { initialDesktopSize: { width: 1280, height: 800 }, run: runningSession };
     },
-    setVisibility: () => undefined,
-    ctrlAltDel: () => undefined,
-    shutdown: () => endSession?.(),
-  };
-}
-
-if (!customElements.get('iron-remote-desktop')) {
-  customElements.define(
-    'iron-remote-desktop',
-    class extends HTMLElement {
-      connectedCallback() {
-        setTimeout(() => this.dispatchEvent(new CustomEvent('ready', { detail: { irgUserInteraction: fakeUserInteraction(this) } })));
-      }
-    }
-  );
-}
+  })
+);
 
 const ironrdp: IronRdp = {
   backend: {
@@ -237,11 +192,8 @@ beforeEach(() => {
   vmClipboard = [];
   enabled = [];
   openVmClipboard = null;
-  endSession = null;
-  watch.vmi = windowsVmi();
-  watch.vmi.metadata.name = 'win';
-  watch.vm = windowsVm();
-  watch.vm.metadata.name = 'win';
+  resetFakeIronRdp();
+  windowsVmNamed('win');
 });
 
 afterEach(() => {
@@ -260,7 +212,7 @@ describe('the File transfer setting', () => {
   });
 
   it("off by the VM's defaults: no file transfer and no Files button", async () => {
-    watch.vm!.metadata.annotations = { ...watch.vm!.metadata.annotations, 'hangar.magesgate.com/rdp-defaults': '{"fileTransfer": false}' };
+    vmWatch.vm!.metadata.annotations = { ...vmWatch.vm!.metadata.annotations, 'hangar.magesgate.com/rdp-defaults': '{"fileTransfer": false}' };
     show();
     await signIn();
     expect(providers).toHaveLength(0);

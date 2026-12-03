@@ -10,84 +10,17 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { windowsVm, windowsVmi } from '../../model/guestinfo.fixture';
-import { Obj } from '../../model/types';
-import { powerState } from '../../model/vm';
 import type { IronRdp } from '../ironrdp';
 import type { PrintJobStreamCallbacks } from './printJobs';
 import { RdpConsole } from './RdpConsole';
+import { defineFakeIronRdp, FakeConnection, fakeIronRdp, resetFakeIronRdp, signIn, windowsVmNamed } from './RdpConsole.fixture';
 
-const watch = vi.hoisted(() => ({ vm: null as Obj | null, vmi: null as Obj | null }));
-
-vi.mock('../useVmStatus', () => ({
-  isConsoleAvailable: (vmi: Obj | null) => vmi?.status?.phase === 'Running',
-  useVmStatus: () => ({
-    loaded: true,
-    missing: false,
-    vm: watch.vm,
-    vmi: watch.vmi,
-    vmiUid: watch.vmi?.metadata.uid,
-    available: true,
-    power: watch.vm ? powerState(watch.vm as any, watch.vmi as any) : null,
-  }),
-}));
-vi.mock('./socket', () => ({
-  headlampSocket: async (path: string) => ({ url: `wss://headlamp.example/clusters/main${path}`, protocols: [] }),
-  watchSocket: () => ({ close: () => undefined, closed: () => undefined, traffic: () => ({ received: 0, sent: 0 }) }),
-}));
+vi.mock('../useVmStatus', async () => (await import('./RdpConsole.fixture')).vmStatusModule());
+vi.mock('./socket', async () => (await import('./RdpConsole.fixture')).socketModule());
 
 type Ext = { printer?: PrintJobStreamCallbacks; printerName?: string; printerDriverName?: string; printerDeviceId?: number };
 
-/** What the fake IronRDP was asked: one entry per connection. */
-let connections: { extensions: Ext[] }[] = [];
-let endSession: (() => void) | null = null;
-
-function fakeUserInteraction() {
-  const builder: Record<string, unknown> = {};
-  let extensions: Ext[] = [];
-  for (const m of ['withDestination', 'withProxyAddress', 'withWebSocketProtocols', 'withAuthToken', 'withUsername', 'withPassword', 'withDesktopSize']) {
-    builder[m] = () => builder;
-  }
-  builder.withExtension = (e: Ext) => {
-    extensions.push(e);
-    return builder;
-  };
-  builder.build = () => {
-    const config = { extensions };
-    extensions = [];
-    return config;
-  };
-  return {
-    configBuilder: () => builder,
-    connect: async (config: { extensions: Ext[] }) => {
-      connections.push(config);
-      return {
-        initialDesktopSize: { width: 1280, height: 800 },
-        run: () =>
-          new Promise<{ reason(): string }>(resolve => {
-            endSession = () => resolve({ reason: () => 'user initiated disconnect' });
-          }),
-      };
-    },
-    setVisibility: () => undefined,
-    setScale: () => undefined,
-    resize: () => undefined,
-    ctrlAltDel: () => undefined,
-    shutdown: () => endSession?.(),
-    invokeExtension: () => undefined,
-  };
-}
-
-if (!customElements.get('iron-remote-desktop')) {
-  customElements.define(
-    'iron-remote-desktop',
-    class extends HTMLElement {
-      connectedCallback() {
-        setTimeout(() => this.dispatchEvent(new CustomEvent('ready', { detail: { irgUserInteraction: fakeUserInteraction() } })));
-      }
-    }
-  );
-}
+defineFakeIronRdp();
 
 const printerFactories = {
   printJobStreamCallbacks: (cb: PrintJobStreamCallbacks) => ({ printer: cb }),
@@ -97,27 +30,14 @@ const printerFactories = {
 };
 const ironrdp: IronRdp = { backend: { init: async () => undefined, Backend: {}, ...printerFactories } };
 
-function vmWith(defaults?: object) {
-  const vm = windowsVm();
-  if (defaults) vm.metadata.annotations = { ...vm.metadata.annotations, 'hangar.magesgate.com/rdp-defaults': JSON.stringify(defaults) };
-  vm.metadata.name = 'win';
-  watch.vm = vm;
-}
+const vmWith = (defaults?: object) => windowsVmNamed('win', defaults ? { 'hangar.magesgate.com/rdp-defaults': JSON.stringify(defaults) } : {});
 
 function show(rdp: IronRdp = ironrdp) {
   return render(<RdpConsole namespace="vms" name="win" cluster="main" ironrdp={rdp} />);
 }
 
-async function signIn(n = 1) {
-  fireEvent.change(screen.getByLabelText('User name'), { target: { value: 'alice' } });
-  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
-  await waitFor(() => expect(connections.length).toBe(n));
-  await waitFor(() => expect(screen.getByText('Connected')).toBeTruthy());
-}
-
 /** The printer the console announced in a connection, and the callbacks the VM's jobs go to. */
-const printerOf = (c: { extensions: Ext[] }) => {
+const printerOf = (c: FakeConnection<Ext>) => {
   const find = <K extends keyof Ext>(k: K) => c.extensions.find(e => e[k] !== undefined)?.[k];
   return { name: find('printerName'), driver: find('printerDriverName'), deviceId: find('printerDeviceId'), vm: find('printer') };
 };
@@ -146,11 +66,8 @@ const revokeObjectURL = URL.revokeObjectURL;
 
 beforeEach(() => {
   localStorage.clear();
-  connections = [];
-  endSession = null;
+  resetFakeIronRdp();
   created = [];
-  watch.vmi = windowsVmi();
-  watch.vmi.metadata.name = 'win';
   vmWith();
   URL.createObjectURL = vi.fn((b: Blob) => {
     created.push(b);
@@ -170,7 +87,7 @@ describe('the printer', () => {
   it('on by default: the VM gets the printer "Hangar (browser)" with the Microsoft Print to PDF driver', async () => {
     show();
     await signIn();
-    const p = printerOf(connections[0]);
+    const p = printerOf(fakeIronRdp.connections[0]);
     expect(p).toMatchObject({ name: 'Hangar (browser)', driver: 'Microsoft Print to PDF', deviceId: 2 });
     expect(typeof p.vm?.onJobData).toBe('function');
   });
@@ -183,7 +100,7 @@ describe('the printer', () => {
     });
     show();
     await signIn();
-    const vm = printerOf(connections[0]).vm!;
+    const vm = printerOf(fakeIronRdp.connections[0]).vm!;
 
     print(vm, 1, [PDF.subarray(0, 10), PDF.subarray(10)]);
     expect(consoleRegion().textContent).toContain('Printed: open Files for the PDF');
@@ -212,7 +129,7 @@ describe('the printer', () => {
   it('a job over the limit is reported in the panel', async () => {
     show();
     await signIn();
-    const vm = printerOf(connections[0]).vm!;
+    const vm = printerOf(fakeIronRdp.connections[0]).vm!;
     // IronRDP takes up to 128 MiB per job and drops the rest of a larger one.
     print(vm, 1, [PDF], false);
     act(() => vm.onJobError?.(1));
@@ -225,7 +142,7 @@ describe('the printer', () => {
   it('a job still printing when the session ends says it did not arrive', async () => {
     show();
     await signIn();
-    print(printerOf(connections[0]).vm!, 1, [PDF], false);
+    print(printerOf(fakeIronRdp.connections[0]).vm!, 1, [PDF], false);
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
     });
@@ -238,7 +155,7 @@ describe('the printer', () => {
     vmWith({ fileTransfer: false });
     show();
     await signIn();
-    print(printerOf(connections[0]).vm!, 1);
+    print(printerOf(fakeIronRdp.connections[0]).vm!, 1);
     const panel = await openFiles();
     expect(within(panel).getByRole('listitem', { name: JOB_NAME })).toBeTruthy();
     expect(within(panel).queryByRole('region', { name: 'To the VM' })).toBeNull();
@@ -249,7 +166,7 @@ describe('the printer', () => {
     vmWith({ printer: false, fileTransfer: false });
     show();
     await signIn();
-    expect(printerOf(connections[0])).toEqual({ name: undefined, driver: undefined, deviceId: undefined, vm: undefined });
+    expect(printerOf(fakeIronRdp.connections[0])).toEqual({ name: undefined, driver: undefined, deviceId: undefined, vm: undefined });
     expect(screen.queryByRole('button', { name: 'Files' })).toBeNull();
   });
 
@@ -263,7 +180,7 @@ describe('the printer', () => {
   it('the VM did not take the printer: the panel says so', async () => {
     show();
     await signIn();
-    act(() => printerOf(connections[0]).vm!.onPrinterAnnounced?.(2, false, 0xc0000001));
+    act(() => printerOf(fakeIronRdp.connections[0]).vm!.onPrinterAnnounced?.(2, false, 0xc0000001));
     const panel = await openFiles();
     expect(panel.textContent).toContain('The VM did not take the “Hangar (browser)” printer in this session');
   });
