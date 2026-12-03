@@ -62,10 +62,13 @@ so it works with the KubeVirt operator (`kubevirt`) and with HCO.
 ## Install
 
 The plugin ships as a small OCI image,
-`ghcr.io/kalik1/hangar-headlamp-plugin:<version>`, holding
-`/plugins/hangar-headlamp-plugin/{main.js,package.json}` (amd64 and arm64),
-and as a tarball on each [GitHub Release](https://github.com/kalik1/hangar/releases)
-(`hangar-headlamp-plugin-<version>.tar.gz`, with its sha256).
+`ghcr.io/kalik1/hangar-headlamp-plugin:<version>`, holding the plugin folder
+`/plugins/hangar-headlamp-plugin/` (amd64 and arm64), and as a tarball on
+each [GitHub Release](https://github.com/kalik1/hangar/releases)
+(`hangar-headlamp-plugin-<version>.tar.gz`, with its sha256). The folder
+has `main.js`, `package.json` and `ironrdp/`, the Remote Desktop client
+(about 5 MB) that Hangar downloads only when an RDP console opens: install
+the whole folder.
 
 ### Headlamp in the cluster (Helm chart)
 
@@ -85,7 +88,7 @@ initContainers:
     securityContext: {runAsNonRoot: true, runAsUser: 100, runAsGroup: 101, readOnlyRootFilesystem: true}
     volumeMounts: [{name: hangar-plugin, mountPath: /hangar-plugin}]
 volumes:
-  - {name: hangar-plugin, emptyDir: {sizeLimit: 16Mi}}
+  - {name: hangar-plugin, emptyDir: {sizeLimit: 32Mi}}
 volumeMounts:
   - {name: hangar-plugin, mountPath: /headlamp/plugins/hangar-headlamp-plugin, readOnly: true}
 ```
@@ -104,7 +107,7 @@ rolls Headlamp's pod.
 
 Extract `hangar-headlamp-plugin-<version>.tar.gz` (after checking its
 sha256) into a folder named `hangar-headlamp-plugin` in Headlamp's plugins
-directory; the archive holds `main.js` and `package.json` under one top
+directory; the archive holds the plugin folder's files under one top
 folder:
 
 ```bash
@@ -367,9 +370,13 @@ release. Headlamp must be `Managed` by k4all for the override to apply.
 ## Build
 
 ```bash
+# IronRDP's web client, for the RDP console (Rust, wasm-pack and Node; see
+# third_party/ironrdp/README.md): into plugin/vendor/ironrdp
+third_party/ironrdp/build.sh
+
 cd plugin
 npm ci
-npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
+npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, ironrdp/
 npm run package                                            # the release tarball
 
 # the image, from the repository root
@@ -387,6 +394,13 @@ two-node kind cluster, as CI does (without KubeVirt: a stub of its VMI CRD).
 
 `npm test` runs `headlamp-plugin test` (vitest with the plugin's own
 configuration; plain `vitest run` lacks it).
+
+Without `third_party/ironrdp/build.sh` the plugin still builds, without
+`ironrdp/`: the RDP console then says it is unavailable. The image copies
+the built `plugin/dist/` and `plugin/package.json` (no build inside it). CI
+builds IronRDP once per pin and patch queue (cached) and hands the built
+plugin to the image and the release; a weekly canary applies the patch
+queue to IronRDP's master.
 
 ## Release
 
