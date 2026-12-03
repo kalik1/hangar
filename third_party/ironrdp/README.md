@@ -31,6 +31,7 @@ when patches come and go.
 | `0007` | `graphics-codecs` | Web client: the graphics pipeline's confirmed capability set (version, whether it allows AVC420 and AVC444) and the updates of each codec reach JavaScript through the `graphics_codecs` session extension (`graphicsCodecs()` in `iron-remote-desktop-rdp`), for the console's Diagnostics. A handler recording them replaces the web client's no-op graphics pipeline handler; `crates/ironrdp-web/src/graphics_codecs.rs` with its tests, hooks in `session.rs` |
 | `0008` | `video-stats` | Web client: how fast the session shows H.264 video (pictures received, decoded and painted, the decoder's flushes and replays, and the time to decode, copy, convert and paint) reaches JavaScript through the `video_stats` session extension (`videoStats(on)` in `iron-remote-desktop-rdp`), for the console's Diagnostics. `crates/ironrdp-web/src/video_stats.rs` with its tests; hooks in `h264/mod.rs` and `session.rs` |
 | `0009` | `h264-recovery` | Web client: H.264 video survives a pause of the page (`h264/awake_clock.rs`), one flush of the browser's decoder no longer leads to the next one (`h264/stream.rs`, with tests), and a session that lost its decoder starts the graphics pipeline over, since Windows sends no new IDR picture of its own accord (`h264_recovery.rs`, MS-RDPEGFX 3.3.5.19) |
+| `0010` | `yuv-simd` | EGFX: H.264 pictures convert to RGB with WebAssembly SIMD, 16 pixels at once: `crates/ironrdp-egfx/src/yuv420_row.rs`, called from `Yuv420Frame::region_to_rgba`, with its test in `crates/ironrdp-web/src/h264/yuv420_tests.rs` |
 
 Patches `file-transfer-cancel` and `h264-recovery` are the exceptions to "new modules, few hook
 points" (below). The cancel needs `RdpFileTransferProvider`'s private state (its active downloads,
@@ -111,8 +112,8 @@ git am ../hangar/third_party/ironrdp/patches/*.patch     # the queue so far, if 
 # ... change, build and test (cargo xtask web install && cargo xtask web build, or build.sh) ...
 git commit -a -m "hangar: <what the patch does>"           # one commit per patch
 
-# write the new patch only, with the next free number (0010 here)
-git format-patch -1 -N --zero-commit --no-signature --full-index --start-number 10 \
+# write the new patch only, with the next free number (0011 here)
+git format-patch -1 -N --zero-commit --no-signature --full-index --start-number 11 \
   -o ../hangar/third_party/ironrdp/patches HEAD
 ```
 

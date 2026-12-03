@@ -1097,7 +1097,9 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, iro
   paints it, on the page's main thread. Windows' own counters call that
   "insufficient client resources"; Hangar's IronRDP patch video-stats
   measures the steps (`RemoteDesktop.videoStats`) while Diagnostics is
-  shown, and "Copy report" has the last 30 seconds with pictures.
+  shown, and "Copy report" has the last 30 seconds with pictures. Patch
+  yuv-simd makes the longest of them (the conversion to RGB) several times
+  shorter.
 - Windows 10 sends one H.264 picture that stands alone (an IDR picture) at
   the start of the stream, and no other of its own accord. A browser decoder
   flushed or closed later left the video crawling, or the desktop frozen
