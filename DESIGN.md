@@ -1098,6 +1098,13 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, iro
   "insufficient client resources"; Hangar's IronRDP patch video-stats
   measures the steps (`RemoteDesktop.videoStats`) while Diagnostics is
   shown, and "Copy report" has the last 30 seconds with pictures.
+- Windows 10 sends one H.264 picture that stands alone (an IDR picture) at
+  the start of the stream, and no other of its own accord. A browser decoder
+  flushed or closed later left the video crawling, or the desktop frozen
+  until its size changed. Hangar's IronRDP patch h264-recovery avoids the
+  flush after a pause of the page, and a session that lost its decoder
+  starts the graphics pipeline over (MS-RDPEGFX 3.3.5.19, version 10.3 or
+  later).
 - The remote desktop's sound is Hangar's Web Audio player on IronRDP's
   audio callback, which delivers uncompressed PCM only: no codec in the
   browser, the bandwidth of CD audio while sound plays. The guest sends
