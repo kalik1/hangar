@@ -672,6 +672,14 @@ func TestRDPSessionEvents(t *testing.T) {
 	}
 }
 
+// resetConnection ends a fake guest's session with a TCP reset, without a
+// TLS goodbye.
+func resetConnection(c net.Conn) {
+	tcp := c.(*tls.Conn).NetConn().(*net.TCPConn)
+	_ = tcp.SetLinger(0)
+	_ = tcp.Close()
+}
+
 func TestRDPSessionEndEvents(t *testing.T) {
 	cases := []struct {
 		name string
@@ -679,12 +687,20 @@ func TestRDPSessionEndEvents(t *testing.T) {
 		end   func(ws *websocket.Conn, h *rdp.Handler)
 		guest func(c net.Conn)
 		why   string
+		// code closes the websocket: the console says why from it.
+		code int
 	}{
-		{name: "the VM closes the connection", guest: func(c net.Conn) {}, why: "the VM closed the connection"},
-		{name: "the guest bridge stops", end: func(_ *websocket.Conn, h *rdp.Handler) { h.Close() }, why: "the guest bridge stopped"},
+		{name: "the VM closes the connection", guest: func(c net.Conn) {}, why: "the VM closed the connection", code: 1000},
+		// Windows, when the user disconnects.
+		{name: "the VM resets the connection", guest: resetConnection, why: "the VM closed the connection", code: 1000},
+		{name: "the VM sends something that is not TLS", guest: func(c net.Conn) {
+			_, _ = c.(*tls.Conn).NetConn().Write([]byte("not a TLS record"))
+			_, _ = io.Copy(io.Discard, c)
+		}, why: "the connection to the VM failed", code: 1011},
+		{name: "the guest bridge stops", end: func(_ *websocket.Conn, h *rdp.Handler) { h.Close() }, why: "the guest bridge stopped", code: 1001},
 		{name: "the browser sends text", end: func(ws *websocket.Conn, _ *rdp.Handler) {
 			_ = ws.WriteMessage(websocket.TextMessage, []byte("text"))
-		}, why: "the browser sent something that is not RDP"},
+		}, why: "the browser sent something that is not RDP", code: 1003},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -697,12 +713,40 @@ func TestRDPSessionEndEvents(t *testing.T) {
 			if tc.end != nil {
 				tc.end(ws, h)
 			}
+			if code := closedWith(t, ws); code != tc.code {
+				t.Errorf("close code %d, want %d", code, tc.code)
+			}
 			got := events.wait(t, 2)[1]
 			want := `the remote desktop session of user "olga" ended after 0s (` + tc.why + `): 0 bytes to the VM, 0 bytes from the VM`
 			if got.reason != "RDPSessionEnded" || got.message != want {
 				t.Errorf("%s: %q, want %q", got.reason, got.message, want)
 			}
 		})
+	}
+}
+
+// The reset may reach the gateway while it writes to the guest.
+func TestRDPGuestResetsWhileTheBrowserSends(t *testing.T) {
+	guestRDP := startGuest(t, fakerdp.Config{Session: func(c net.Conn) {
+		_, _ = io.ReadFull(c, make([]byte, 64<<10))
+		resetConnection(c)
+	}})
+	events := &memEvents{}
+	ts, cert := rdpBridge(t, &rdp.Handler{Port: guestRDP.Port(), Events: events}, time.Minute)
+	for i := range 20 {
+		ws := openSession(t, ts, cert, "olga", "vm-local")
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			for ws.WriteMessage(websocket.BinaryMessage, make([]byte, 32<<10)) == nil {
+			}
+		}()
+		got := events.wait(t, 2*i+2)[2*i+1]
+		if !strings.Contains(got.message, "(the VM closed the connection)") {
+			t.Errorf("session %d: %q", i, got.message)
+		}
+		_ = ws.Close()
+		<-sent
 	}
 }
 

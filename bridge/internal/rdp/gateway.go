@@ -424,8 +424,25 @@ type end struct {
 
 const (
 	browserLeft = "the browser disconnected"
+	guestClosed = "the VM closed the connection"
 	guestFailed = "the connection to the VM failed"
 )
+
+// guestEnd is the end of a session whose connection to the guest failed
+// with err. Windows often resets the connection when the user disconnects,
+// so a reset is the guest closing it, as an orderly close is. After a reset
+// only one of the reader and the writer gets ECONNRESET: the other gets EOF
+// or EPIPE.
+func guestEnd(doing string, err error) end {
+	if errors.Is(err, io.EOF) {
+		return end{why: "the guest closed the connection", event: guestClosed, code: websocket.CloseNormalClosure}
+	}
+	if hungUp(err) {
+		return end{why: "the guest reset the connection", event: guestClosed, code: websocket.CloseNormalClosure}
+	}
+	return end{why: doing + " the guest: " + err.Error(), event: guestFailed,
+		code: websocket.CloseInternalServerErr, text: guestFailed}
+}
 
 // relay copies plaintext RDP both ways until either side ends, or the
 // bridge stops. It returns why, and the bytes sent to the guest and
@@ -457,8 +474,7 @@ func (s *session) relay(ctx context.Context, conn *tls.Conn) (e end, up, down in
 			if err != nil {
 				var werr guestWriteError
 				if errors.As(err, &werr) {
-					ended <- end{why: "writing to the guest: " + werr.Error(), event: guestFailed,
-						code: websocket.CloseInternalServerErr, text: guestFailed}
+					ended <- guestEnd("writing to", werr)
 				} else {
 					ended <- end{why: "the browser left: " + err.Error(), event: browserLeft}
 				}
@@ -478,13 +494,7 @@ func (s *session) relay(ctx context.Context, conn *tls.Conn) (e end, up, down in
 				}
 			}
 			if err != nil {
-				if errors.Is(err, io.EOF) {
-					ended <- end{why: "the guest closed the connection", event: "the VM closed the connection",
-						code: websocket.CloseNormalClosure}
-				} else {
-					ended <- end{why: "reading from the guest: " + err.Error(), event: guestFailed,
-						code: websocket.CloseInternalServerErr, text: guestFailed}
-				}
+				ended <- guestEnd("reading from", err)
 				return
 			}
 		}
