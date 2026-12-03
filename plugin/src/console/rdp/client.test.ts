@@ -20,6 +20,7 @@ function recorder() {
 const backend = {
   gfxH264: (on: boolean) => ({ ext: 'gfx_h264', on }),
   displayControl: (on: boolean) => ({ ext: 'display_control', on }),
+  desktopScaleFactor: (percent: number) => ({ ext: 'desktop_scale_factor', percent }),
 };
 
 const options = {
@@ -29,13 +30,14 @@ const options = {
   username: 'CORP\\alice',
   password: 's3cret',
   desktopSize: { width: 1280, height: 800 },
+  scale: 100,
   settings: builtInRdpSettings(),
 };
 
 const extensions = (calls: [string, unknown][]) => calls.filter(([m]) => m === 'withExtension').map(([, v]) => v);
 
 describe('the IronRDP session configuration', () => {
-  it("goes to the guest bridge through Headlamp, as the user, at a fixed size, asking for H.264", () => {
+  it("goes to the guest bridge through Headlamp, as the user, at the console's size, asking for H.264", () => {
     const r = recorder();
     sessionConfig(r.builder as any, backend, options);
     expect(Object.fromEntries(r.calls.filter(([m]) => m !== 'withExtension'))).toEqual({
@@ -48,16 +50,29 @@ describe('the IronRDP session configuration', () => {
       withPassword: 's3cret',
       withDesktopSize: { width: 1280, height: 800 },
     });
-    expect(extensions(r.calls)).toEqual([{ ext: 'gfx_h264', on: true }]);
+    expect(extensions(r.calls)).toEqual([
+      { ext: 'gfx_h264', on: true },
+      // Automatic resolution can be turned on during the session: Display Control is always asked for.
+      { ext: 'display_control', on: true },
+      { ext: 'desktop_scale_factor', percent: 100 },
+    ]);
+  });
+
+  it("opens the desktop at the screen's scale factor", () => {
+    const r = recorder();
+    sessionConfig(r.builder as any, backend, { ...options, desktopSize: { width: 3200, height: 1800 }, scale: 200 });
+    expect(r.calls.find(([m]) => m === 'withDesktopSize')?.[1]).toEqual({ width: 3200, height: 1800 });
+    expect(extensions(r.calls)).toContainEqual({ ext: 'desktop_scale_factor', percent: 200 });
   });
 
   it('with the H.264 setting off, asks for the other codecs only', () => {
     const r = recorder();
     sessionConfig(r.builder as any, backend, { ...options, settings: { ...builtInRdpSettings(), h264: false } });
-    expect(extensions(r.calls)).toEqual([{ ext: 'gfx_h264', on: false }]);
+    expect(extensions(r.calls)).toContainEqual({ ext: 'gfx_h264', on: false });
+    expect(extensions(r.calls)).not.toContainEqual({ ext: 'gfx_h264', on: true });
   });
 
-  it('works without H.264 in the build: IronRDP uses its other codecs', () => {
+  it('works without H.264, Display Control or the scale factor in the build', () => {
     const r = recorder();
     sessionConfig(r.builder as any, {}, options);
     expect(r.calls.some(([m]) => m === 'withExtension')).toBe(false);
@@ -71,13 +86,36 @@ describe('the IronRDP session configuration', () => {
     const ext = extensions(r.calls).find(e => (e as { ext: string }).ext === 'pointer_position') as { cb: (x: number, y: number) => void };
     ext.cb(960, 540);
     expect(moves).toEqual([[960, 540]]);
-    // Without the patch, or without a listener, the configuration does not change.
+    // Without the patch, or without a listener, it is not asked for.
     const plain = recorder();
     sessionConfig(plain.builder as any, backend, { ...options, onPointerPosition: () => undefined });
-    expect(extensions(plain.calls)).toEqual([{ ext: 'gfx_h264', on: true }]);
+    expect(extensions(plain.calls)).not.toContainEqual(expect.objectContaining({ ext: 'pointer_position' }));
     const none = recorder();
     sessionConfig(none.builder as any, withPointer, options);
-    expect(extensions(none.calls)).toEqual([{ ext: 'gfx_h264', on: true }]);
+    expect(extensions(none.calls)).not.toContainEqual(expect.objectContaining({ ext: 'pointer_position' }));
+  });
+
+  describe('sound', () => {
+    const withSound = { ...backend, audioPlayback: (cb: unknown) => ({ ext: 'audio_playback', cb }) };
+    const play = () => undefined;
+
+    it("on (the default): the guest's sound comes to the console's player", () => {
+      const r = recorder();
+      sessionConfig(r.builder as any, withSound, { ...options, audio: play });
+      expect(extensions(r.calls)).toContainEqual({ ext: 'audio_playback', cb: play });
+    });
+
+    it('off in the settings: the session asks the guest for no sound', () => {
+      const r = recorder();
+      sessionConfig(r.builder as any, withSound, { ...options, audio: play, settings: { ...builtInRdpSettings(), audio: false } });
+      expect(extensions(r.calls)).not.toContainEqual(expect.objectContaining({ ext: 'audio_playback' }));
+    });
+
+    it('without a player (no Web Audio in this browser): no sound asked for', () => {
+      const r = recorder();
+      sessionConfig(r.builder as any, withSound, options);
+      expect(extensions(r.calls)).not.toContainEqual(expect.objectContaining({ ext: 'audio_playback' }));
+    });
   });
 
   it('the subprotocol is the one the guest bridge selects', () => {
@@ -85,57 +123,147 @@ describe('the IronRDP session configuration', () => {
   });
 });
 
-/**
- * IronRDP's element as far as the pointer goes: a 1920×1080 canvas in an
- * open shadow root, shown at 960×540 from (100, 50), whose mousemove
- * handler maps the point the way IronRDP's does.
- */
-class FakeIronRemoteDesktop extends HTMLElement {
-  moves: [number, number][] = [];
-  connectedCallback() {
-    const root = this.attachShadow({ mode: 'open' });
-    const canvas = document.createElement('canvas');
-    canvas.width = 1920;
-    canvas.height = 1080;
-    canvas.getBoundingClientRect = () => ({ left: 100, top: 50, width: 960, height: 540, right: 1060, bottom: 590, x: 100, y: 50, toJSON: () => '' });
-    // IronRDP's getMousePos (web-client/iron-remote-desktop/src/iron-remote-desktop.svelte).
-    canvas.addEventListener('mousemove', e => {
-      const r = canvas.getBoundingClientRect();
-      this.moves.push([Math.round((e.clientX - r.left) * (canvas.width / r.width)), Math.round((e.clientY - r.top) * (canvas.height / r.height))]);
-    });
-    root.appendChild(canvas);
-    setTimeout(() => this.dispatchEvent(new CustomEvent('ready', { detail: { irgUserInteraction: {} } })));
-  }
+/** What the fake <iron-remote-desktop> was asked, in order. */
+let uiCalls: unknown[][] = [];
+/** IronRDP throws on resize (its session is gone). */
+let resizeThrows = false;
+
+/** IronRDP's element as far as the console sees it: an open shadow root with the desktop's canvas. */
+if (!customElements.get('iron-remote-desktop')) {
+  customElements.define(
+    'iron-remote-desktop',
+    class extends HTMLElement {
+      connectedCallback() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 800;
+        canvas.height = 600;
+        this.attachShadow({ mode: 'open' }).appendChild(canvas);
+        const record =
+          (name: string) =>
+          (...args: unknown[]) =>
+            void uiCalls.push([name, ...args]);
+        const builder: Record<string, unknown> = {};
+        for (const m of ['withDestination', 'withProxyAddress', 'withWebSocketProtocols', 'withAuthToken', 'withUsername', 'withPassword', 'withDesktopSize', 'withExtension']) {
+          builder[m] = () => builder;
+        }
+        builder.build = () => ({});
+        const ui = {
+          configBuilder: () => builder,
+          connect: async () => {
+            // The session opens at the size asked for.
+            canvas.width = 1280;
+            canvas.height = 800;
+            return { initialDesktopSize: { width: 1280, height: 800 }, run: () => new Promise(() => undefined) };
+          },
+          setVisibility: record('setVisibility'),
+          setScale: record('setScale'),
+          resize: (...args: unknown[]) => {
+            if (resizeThrows) throw new Error('null pointer passed to rust');
+            uiCalls.push(['resize', ...args]);
+          },
+          ctrlAltDel: record('ctrlAltDel'),
+          shutdown: record('shutdown'),
+        };
+        setTimeout(() => this.dispatchEvent(new CustomEvent('ready', { detail: { irgUserInteraction: ui } })));
+      }
+    }
+  );
 }
-customElements.define('iron-remote-desktop', FakeIronRemoteDesktop);
 
 const ironrdp: IronRdp = { backend: { init: async () => undefined, Backend: {} } };
+/** Mutation observers report after the current task's microtasks. */
+const settle = () => new Promise(r => setTimeout(r));
 
-async function mounted() {
+async function connected() {
+  uiCalls = [];
+  resizeThrows = false;
   const host = document.createElement('div');
   document.body.appendChild(host);
-  const desktop = await mountRemoteDesktop(host, ironrdp);
-  const el = host.querySelector('iron-remote-desktop') as FakeIronRemoteDesktop;
-  return { desktop, el, canvas: el.shadowRoot!.querySelector('canvas')!, done: () => host.remove() };
+  const sizes: { width: number; height: number }[] = [];
+  const desktop = await mountRemoteDesktop(host, ironrdp, { onDesktopSize: s => sizes.push(s) });
+  await desktop.connect(options);
+  await settle();
+  const canvas = host.querySelector('iron-remote-desktop')!.shadowRoot!.querySelector('canvas')!;
+  uiCalls = [];
+  return { desktop, canvas, sizes };
+}
+
+describe('the remote desktop following the console', () => {
+  it('asks the guest for a desktop through Display Control, the picture kept fitted to the console', async () => {
+    const { desktop } = await connected();
+    desktop.resize({ width: 3200, height: 1800, scale: 200 });
+    // IronRDP's element sizes its picture at the requested size in CSS pixels: fitted again at once.
+    expect(uiCalls).toEqual([
+      ['resize', 3200, 1800, 200],
+      ['setScale', 1],
+    ]);
+  });
+
+  it('fits the picture to the console again when asked (the console changed size)', async () => {
+    const { desktop } = await connected();
+    desktop.fit();
+    expect(uiCalls).toEqual([['setScale', 1]]);
+  });
+
+  it('when the guest takes a new desktop size: the picture is fitted again and the console told', async () => {
+    const { canvas, sizes } = await connected();
+    sizes.length = 0;
+    canvas.width = 3200;
+    canvas.height = 1800;
+    await settle();
+    expect(sizes).toEqual([{ width: 3200, height: 1800 }]);
+    expect(uiCalls).toEqual([['setScale', 1]]);
+  });
+
+  it('stops watching once removed', async () => {
+    const { desktop, canvas, sizes } = await connected();
+    sizes.length = 0;
+    desktop.dispose();
+    canvas.width = 1920;
+    await settle();
+    expect(sizes).toEqual([]);
+  });
+
+  it('a request IronRDP cannot take does not break the console', async () => {
+    const { desktop } = await connected();
+    resizeThrows = true;
+    expect(() => desktop.resize({ width: 1024, height: 768, scale: 100 })).not.toThrow();
+  });
+});
+
+/** A connected desktop whose 1920×1080 picture is shown at 960×540 from (100, 50); `moves` is what IronRDP's
+ * mousemove handler (getMousePos in iron-remote-desktop.svelte) makes of the console's moves. */
+async function pictured() {
+  const { desktop, canvas } = await connected();
+  canvas.width = 1920;
+  canvas.height = 1080;
+  canvas.getBoundingClientRect = () => ({ left: 100, top: 50, width: 960, height: 540, right: 1060, bottom: 590, x: 100, y: 50, toJSON: () => '' });
+  const moves: [number, number][] = [];
+  canvas.addEventListener('mousemove', e => {
+    const r = canvas.getBoundingClientRect();
+    moves.push([Math.round((e.clientX - r.left) * (canvas.width / r.width)), Math.round((e.clientY - r.top) * (canvas.height / r.height))]);
+  });
+  const el = canvas.getRootNode() instanceof ShadowRoot ? ((canvas.getRootNode() as ShadowRoot).host as HTMLElement) : null;
+  return { desktop, canvas, el: el!, moves };
 }
 
 describe("the remote desktop's picture and pointer", () => {
   it('knows its pixels and where it is shown, and moves the VM pointer to a desktop pixel through IronRDP', async () => {
-    const { desktop, el, done } = await mounted();
+    const { desktop, moves } = await pictured();
     expect(desktop.geometry()).toEqual({ desktop: { width: 1920, height: 1080 }, shown: { left: 100, top: 50, width: 960, height: 540 } });
     desktop.moveMouse(0, 0);
     desktop.moveMouse(1919, 1079);
     desktop.moveMouse(961, 3);
-    expect(el.moves).toEqual([
+    expect(moves).toEqual([
       [0, 0],
       [1919, 1079],
       [961, 3],
     ]);
-    done();
+    desktop.dispose();
   });
 
   it('captures the mouse with Pointer Lock on the picture, the raw movement where the browser has it', async () => {
-    const { desktop, el, canvas, done } = await mounted();
+    const { desktop, canvas, el } = await pictured();
     const asked: unknown[] = [];
     canvas.requestPointerLock = function (this: HTMLCanvasElement, o?: { unadjustedMovement?: boolean }) {
       // As the browser's: a method of the element.
@@ -150,20 +278,20 @@ describe("the remote desktop's picture and pointer", () => {
     expect(asked).toEqual([{ unadjustedMovement: true }, undefined]);
     expect(desktop.pointerLocked()).toBe(true);
     Object.defineProperty(document, 'pointerLockElement', { value: null, configurable: true });
-    done();
+    desktop.dispose();
   });
 
   it("reports the VM pointer's CSS cursor now and when IronRDP changes it", async () => {
-    const { desktop, canvas, done } = await mounted();
+    const { desktop, canvas } = await pictured();
     canvas.style.cursor = 'default';
     const seen: string[] = [];
     const stop = desktop.watchPointer(css => seen.push(css));
     canvas.style.cursor = 'none';
-    await new Promise(r => setTimeout(r));
+    await settle();
     stop();
     canvas.style.cursor = 'default';
-    await new Promise(r => setTimeout(r));
+    await settle();
     expect(seen).toEqual(['default', 'none']);
-    done();
+    desktop.dispose();
   });
 });

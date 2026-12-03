@@ -193,7 +193,7 @@ if (rdp.includes('data:application/wasm')) throw new Error('the WASM is inlined 
 if (!rdp.includes('new URL("ironrdp_web_bg.wasm", import.meta.url)'))
   throw new Error('iron-remote-desktop-rdp.js does not load ironrdp_web_bg.wasm next to itself');
 const backend = await import(pathToFileURL(path.join(dir, 'iron-remote-desktop-rdp.js')).href);
-for (const name of ['init', 'gfxH264', 'displayControl', 'pointerPosition'])
+for (const name of ['init', 'gfxH264', 'displayControl', 'audioPlayback', 'pointerPosition'])
   if (typeof backend[name] !== 'function') throw new Error(`iron-remote-desktop-rdp.js exports no ${name}()`);
 if (typeof backend.Backend?.SessionBuilder !== 'function') throw new Error('iron-remote-desktop-rdp.js exports no Backend');
 if (!read('iron-remote-desktop.js').includes('customElements.define("iron-remote-desktop"'))

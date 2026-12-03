@@ -18,6 +18,7 @@ behind master (H.264 through WebCodecs, drive redirection).
 | --- | --- |
 | `0001` | EGFX: the version 10 capability sets also with an H.264 decoder that does AVC420 only (WebCodecs), since Windows 10 confirms H.264 only for clients advertising them. `GraphicsPipelineClient::with_v10_sets_for_avc420` in `crates/ironrdp-egfx/src/client/v10_with_avc420.rs` (with its tests), turned on in `crates/ironrdp-web/src/session.rs` |
 | `0002` | Web client: the server's pointer position updates (an application moving the pointer, such as a game centring it) reach JavaScript, so the console's captured mouse stays in step. The `pointer_position` builder extension (`pointerPosition(callback)` in `iron-remote-desktop-rdp`), in `crates/ironrdp-web/src/pointer_position.rs` with its session test; hooks in `session.rs` |
+| `0005` | Sound: the web client's audio backend advertises `TSSNDCAPS_VOLUME`, so the server sends its volume (MS-RDPEA 2.2.4.1) and the page gets the `volume` messages it applies (`crates/ironrdp-web/src/audio.rs`, with a test) |
 
 ## Build
 

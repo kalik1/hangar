@@ -16,7 +16,7 @@ names, related objects, YAML).
 | Inventory | Datacenter → folders (namespaces) → VMs and templates; hosts → running VMs; search by name, IP, host, tag, notes |
 | Dashboard | CPU, memory and storage capacity (used, allocated, overcommit), VM states, hosts, alarms, recent tasks |
 | VMs | Power on, shut down (guest), restart (guest), suspend, resume, power off, reset; bulk actions; right-click menu |
-| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264, fullscreen with Esc and the Windows key for the guest, mouse capture, the clipboard both ways with text and pictures, settings per VM and per user, Diagnostics for troubleshooting (below) |
+| Console | Graphical (VNC) and serial consoles, in the page or in windows; the desktop resizes with the window (VirtIO video); Ctrl+Alt+Del and special keys; type text into the guest; screenshots; live thumbnails; remote desktop (RDP) with the guest bridge: sign in with the guest's own account, a sharp picture with H.264, sound, fullscreen with Esc and the Windows key for the guest, mouse capture, the clipboard both ways with text and pictures, settings per VM and per user, Diagnostics for troubleshooting (below) |
 | Create | Wizard: library image, ISO install, disk image URL, container registry, empty disk; CPU/memory or size profile; firmware, Secure Boot, TPM; disks and datastore; networks; cloud-init |
 | Configure | CPU, memory, size profile, firmware, persistent UEFI variables and TPM; CPU flags, reservation and limits, hot-add of CPUs and memory; add, attach, expand, eject, remove disks and CD/DVDs, also while the VM runs (hot-plug); disk cache, I/O mode, I/O threads, serial, read-only, shareable, error policy, block size; network adapters (network, model, link up/down, multi-queue); devices (headless, video card, audio, RNG, watchdog, crash reports, VSOCK, host metrics); shared folders (virtiofs); boot order; power policy; behaviour on host maintenance; shutdown timeout; host pinning; tags; cloud-init; notes |
 | Options | Delete protection, start paused, guest clock (UTC, time zone, offset), tablet pointer, ACPI, SMBIOS (UUID, serial, chassis), guest OS tuning; machine type (the versions the hosts offer and KubeVirt accepts) |
@@ -273,7 +273,23 @@ the VM; read-only for others), as annotations of the VirtualMachine:
 
 The console's options, with Hangar's defaults:
 
+- `autoResolution` (Automatic resolution): on. The VM's desktop follows
+  the console: its size in your screen's pixels (an even width, 640–8192
+  × 480–8192) at your screen's scale (high-DPI screens and browser zoom,
+  in 25 % steps), so the picture is pixel for pixel, fullscreen included.
+  A new size goes to the VM once the console has kept its size for 1.5 s,
+  at least 4 s after the previous one (Windows' remote display driver
+  fails on quick successive changes). Off, the desktop keeps the size it
+  connected with, scaled to fit. Applies at once.
 - `h264` (H.264 video): on.
+- `audio` (Sound): on. The VM's sound plays in your browser, at the VM's
+  own volume (its volume slider), uncompressed: about 1.4 Mbit/s while
+  sound plays, nothing when the VM is silent. It starts with your Connect
+  click (browsers play a page's sound only after a click). **Mute** in
+  the toolbar silences it at once, for as long as the console is open.
+  Windows needs nothing more (only the policy "Do not allow audio and
+  video playback redirection" turns it off); xrdp guests need its
+  PulseAudio or PipeWire module.
 - `captureFullscreen` (Capture the mouse in fullscreen): on, **Capture mouse**
   also makes the console fullscreen.
 
@@ -281,7 +297,7 @@ The console's **Settings** (toolbar) shows each option at its value for
 you: your own choice, else the VM's default, else Hangar's. Your changes
 are kept for this VM in your browser; **Reset to the VM's defaults**
 forgets them. An option that is agreed with the guest when the session
-opens (H.264) applies from the next connection: the menu says so and
+opens (H.264, sound) applies from the next connection: the menu says so and
 offers **Reconnect now** (you sign in again). At the bottom of the menu,
 **Diagnostics** (off by default, for this browser) shows under the screen
 the session's details, the picture's codec (H.264 when the browser decodes

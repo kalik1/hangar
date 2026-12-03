@@ -123,14 +123,23 @@ history keeps growing, the tasks keep being followed.
     (`hangar.console.rdp-user/<cluster>/<namespace>/<vm>`, next to the
     resize choice), the password is never stored and is dropped once
     IronRDP has it. Connect opens IronRDP's `<iron-remote-desktop>` in the
-    screen at the screen's size (fixed for the session, scaled to fit),
-    asking for H.264 (EGFX AVC420 through WebCodecs; IronRDP offers it only
+    screen at the screen's size in device pixels and the screen's scale
+    factor (devicePixelRatio in 25 % steps; `console/rdp/autoResolution.ts`),
+    with Display Control, the picture scaled to fit; while the
+    `autoResolution` setting is on, the desktop follows the screen (a
+    ResizeObserver, devicePixelRatio changes) through Display Control: a
+    request goes out once the size has been stable for 1.5 s, never less
+    than 4 s after the previous one or the connection, latest size only
+    (Windows 11's remote display driver crashed after three resizes in
+    12 s). IronRDP resizes its canvas without telling its element, so the
+    console watches the canvas and fits the picture again. It asks for
+    H.264 (EGFX AVC420 through WebCodecs; IronRDP offers it only
     where the browser decodes it, and Hangar's IronRDP patch 0001 offers it
     with the RDP 10 capability sets too, the only ones Windows 10 confirms
     H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
     Windows' AVC 444 policy unset). The toolbar: status (with the desktop's
-    size), Send Ctrl+Alt+Del, Clipboard, Settings, Disconnect, Capture mouse,
-    Fullscreen, the keyboard indicator; the
+    size), Send Ctrl+Alt+Del, Clipboard, Mute, Settings, Disconnect, Capture
+    mouse, Fullscreen, the keyboard indicator; the
     keyboard goes to the guest while the desktop has the focus, the mouse
     with absolute positions. When a session ends or cannot open, an
     overlay says why in plain words ("The VM refused the user name or
@@ -220,6 +229,18 @@ history keeps growing, the tasks keep being followed.
     the toolbar say what the browser allows: without the clipboard
     permission, Ctrl+V in the console still pastes, the VM's own Paste
     menu does not see this computer's clipboard.
+  - Remote desktop sound (`console/rdp/useRdpSound.ts`, the `audio` option,
+    on by default): IronRDP's audio callback hands the console the guest's
+    uncompressed PCM (stereo 16-bit at 48, 44.1 or 22.05 kHz, about
+    1.4 Mbit/s while it plays) and its volume; Web Audio plays it
+    (`soundPlayer.ts`): one output per console, made and woken in the
+    Connect click (browsers start a page's sound only from a click), each
+    block on the audio clock right after the last one, the first 100 ms
+    ahead for the network's jitter, blocks beyond 0.5 s of waiting sound
+    dropped so the sound keeps up with the picture (`sound.ts`). The
+    guest's volume sets each side's level, Mute (toolbar) silences
+    everything at once; the sound still waiting stops when the session
+    ends. Off, the session asks the guest for no sound at all.
   - Remote desktop fullscreen and mouse capture (`console/useFullscreen.ts`,
     `console/FullscreenToolbar.tsx`, `console/rdp/useMouseCapture.tsx`):
     Fullscreen puts the whole console unit on the display, without the
@@ -242,7 +263,7 @@ history keeps growing, the tasks keep being followed.
     Fullscreen button. In fullscreen, a capture the browser ended (the
     window lost the focus) comes back with a click on the desktop, which
     the guest does not get. The session ending releases the mouse too.
-
+  - Clipboard sharing (Configure → Clipboard sharing, or the wizard's last
     step): a KubeVirt hook sidecar (feature gate `Sidecar`, KubeVirt's
     sidecar-shim image, a script in the ConfigMap `hangar-clipboard-hook`
     of the folder) gives the VM a `qemu-vdagent` port with copy/paste and
@@ -795,7 +816,7 @@ plugin/
   src/wizard/                New VM wizard and its catalog (OS, size profiles, images)
   src/console/               console kinds (kinds.ts: VNC, serial, RDP), screenshots, console windows;
                              rdp/: the remote desktop (sign-in, IronRDP's element, end reasons, clipboard,
-                             settings, Diagnostics, mouse capture and release keys)
+                             sound, settings, Diagnostics, mouse capture and release keys)
   src/api/                   resources, client, data provider, actions, metrics, guest
                              agent, permissions
   src/model/                 pure logic with unit tests: vm, vmspec, edit, vmoptions
@@ -927,6 +948,15 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   IronRDP's log level is set once per page by its first load, so the page
   loads it at INFO (not WARN) while Diagnostics is on; DEBUG would log
   every screen update.
+- The remote desktop's sound is Hangar's Web Audio player on IronRDP's
+  audio callback, which delivers uncompressed PCM only: no codec in the
+  browser, the bandwidth of CD audio while sound plays. The guest sends
+  its volume only to a client that says it applies it (MS-RDPEA 2.2.4.1),
+  which IronRDP's web client did not: Hangar's IronRDP patch 0005 says so.
+  RDP's volume level is logarithmic (equal steps sound equally louder),
+  so the console takes the level as the loudness heard: each halving is
+  10 dB lower (gain = level^1.66). Mute is the console's, not an option:
+  it applies at once and lasts while the console is open.
 - A captured mouse without relative input (`console/rdp/pointer.ts`):
   the browser freezes the pointer's position under Pointer Lock, so the
   console keeps the VM's pointer position itself, moves it by the mouse's

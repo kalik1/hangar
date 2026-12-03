@@ -10,6 +10,7 @@
 
 import type { RdpConsoleSettings } from '../../model/rdpOptions';
 import type { IronRdp, IronRdpBackend } from '../ironrdp';
+import type { DesktopTarget } from './autoResolution';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
 import type { PointerGeometry } from './pointer';
 import type { DesktopSize } from './signIn';
@@ -34,12 +35,17 @@ export interface ConnectOptions {
   destination: string;
   username: string;
   password: string;
+  /** The desktop's size in device pixels (autoResolution.ts). */
   desktopSize: DesktopSize;
+  /** Its scale factor in percent (100–500); none: IronRDP's default. */
+  scale?: number;
   /**
    * The console's settings when the session opens (model/rdpOptions.ts):
    * the options negotiated at connection time are read here.
    */
   settings: RdpConsoleSettings;
+  /** The console's sound player (soundPlayer.ts), IronRDP's audio callback; none where the browser plays no sound. */
+  audio?: (message: unknown) => void;
   /**
    * The VM moved its pointer to (x, y), desktop pixels: a captured mouse
    * follows it (pointer.ts). Needs Hangar's IronRDP patch 0002.
@@ -60,19 +66,24 @@ interface ConfigBuilder {
   build(): unknown;
 }
 
-type Extensions = Partial<{
-  gfxH264: (enable: boolean) => unknown;
-  pointerPosition: (callback: (x: number, y: number) => void) => unknown;
-}>;
+type Extensions = Partial<
+  Record<'gfxH264' | 'displayControl', (enable: boolean) => unknown> &
+    Record<'desktopScaleFactor', (percent: number) => unknown> &
+    Record<'audioPlayback', (callback: (message: unknown) => void) => unknown> &
+    Record<'pointerPosition', (callback: (x: number, y: number) => void) => unknown>
+>;
 
 /**
  * The configuration of a session: through Headlamp to the guest bridge, as
- * the user (CredSSP runs in the browser with the guest), at a fixed size,
- * asking for H.264 through WebCodecs when the H.264 setting is on. IronRDP
- * offers H.264 only where the browser decodes it, and the graphics
- * pipeline's other codecs otherwise. The one place where the settings
- * negotiated at connection time reach IronRDP. Where the build has
- * Hangar's patch 0002, the console hears where the VM moves its pointer.
+ * the user (CredSSP runs in the browser with the guest), at the console's
+ * size and scale, asking for H.264 through WebCodecs when the H.264 setting
+ * is on. IronRDP offers H.264 only where the browser decodes it, and the
+ * graphics pipeline's other codecs otherwise. Display Control is always
+ * asked for: automatic resolution can be turned on during the session.
+ * With the sound setting on, the guest's sound (uncompressed PCM) goes to
+ * the console's player. Where the build has Hangar's patch 0002, the
+ * console hears where the VM moves its pointer. The one place where the
+ * settings negotiated at connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -82,8 +93,16 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
     .withAuthToken(AUTH_TOKEN)
     .withUsername(o.username)
     .withPassword(o.password)
-    .withDesktopSize(o.desktopSize);
+    .withDesktopSize({ width: o.desktopSize.width, height: o.desktopSize.height });
   if (typeof backend.gfxH264 === 'function') b = b.withExtension(backend.gfxH264(o.settings.h264));
+  if (typeof backend.displayControl === 'function') b = b.withExtension(backend.displayControl(true));
+  if (o.scale !== undefined && typeof backend.desktopScaleFactor === 'function') {
+    b = b.withExtension(backend.desktopScaleFactor(o.scale));
+  }
+  // Without it IronRDP asks the guest for no sound at all (RDPSND off).
+  if (o.settings.audio && o.audio && typeof backend.audioPlayback === 'function') {
+    b = b.withExtension(backend.audioPlayback(o.audio));
+  }
   if (o.onPointerPosition && typeof backend.pointerPosition === 'function') {
     b = b.withExtension(backend.pointerPosition(o.onPointerPosition));
   }
@@ -106,6 +125,14 @@ export interface RemoteDesktop {
   shutdown(): void;
   /** Gives it the keyboard. */
   focus(): void;
+  /**
+   * Asks the guest for this desktop through RDP Display Control (the
+   * session must have opened with it, sessionConfig); the picture keeps
+   * fitting the console until the guest takes it.
+   */
+  resize(target: DesktopTarget): void;
+  /** Fits the picture to the console again (the console changed size). */
+  fit(): void;
   /** Removes the element. */
   dispose(): void;
   /** The running session's clipboard and keyboard (clipboardChannel.ts); null when mounted without clipboard hooks. */
@@ -131,19 +158,30 @@ interface UserInteraction {
   configBuilder(): ConfigBuilder;
   connect(config: unknown): Promise<{ initialDesktopSize: DesktopSize; run: () => Promise<{ reason(): string }> }>;
   setVisibility(visible: boolean): void;
+  /** ScreenScale: 1 fit, 2 full, 3 real. */
+  setScale(scale: number): void;
+  /** Display Control: a new monitor layout of one monitor; scale in percent. */
+  resize(width: number, height: number, scale?: number): void;
   ctrlAltDel(): void;
   shutdown(): void;
 }
 
-/**
- * Puts an <iron-remote-desktop> in host and waits until it is ready to
- * connect. With clipboard hooks, its sessions share the clipboard through
- * Hangar (clipboardChannel.ts).
- */
+/** IronRDP's ScreenScale.Fit: the picture scaled to the element, its aspect kept. */
+const FIT = 1;
+
+export interface MountOptions {
+  /** Its sessions share the clipboard through Hangar (clipboardChannel.ts). */
+  clipboard?: ClipboardHooks;
+  /** The running session's desktop changed size (the guest took a new resolution). */
+  onDesktopSize?: (size: DesktopSize) => void;
+  timeoutMs?: number;
+}
+
+/** Puts an <iron-remote-desktop> in host and waits until it is ready to connect. */
 export function mountRemoteDesktop(
   host: HTMLElement,
   ironrdp: IronRdp,
-  { clipboard, timeoutMs = 15000 }: { clipboard?: ClipboardHooks; timeoutMs?: number } = {}
+  { clipboard, onDesktopSize, timeoutMs = 15000 }: MountOptions = {}
 ): Promise<RemoteDesktop> {
   const el = document.createElement('iron-remote-desktop') as HTMLElement & { module?: unknown };
   const wrapped = clipboard ? withClipboard(ironrdp.backend.Backend as IronBackendModule, clipboard) : null;
@@ -164,7 +202,7 @@ export function mountRemoteDesktop(
       e => {
         clearTimeout(timer);
         const ui = (e as CustomEvent<{ irgUserInteraction: UserInteraction }>).detail.irgUserInteraction;
-        resolve(remoteDesktop(el, ui, ironrdp.backend, wrapped?.channel ?? null));
+        resolve(remoteDesktop(el, ui, ironrdp.backend, wrapped?.channel ?? null, onDesktopSize));
       },
       { once: true }
     );
@@ -172,12 +210,35 @@ export function mountRemoteDesktop(
   });
 }
 
+/**
+ * IronRDP resizes its canvas when the guest takes a new desktop size but
+ * never tells its element (its canvas-resized callback is unused), so the
+ * picture would keep the old size's proportions: the console watches the
+ * canvas (in the element's open shadow root) itself.
+ */
+function watchCanvas(el: HTMLElement, changed: (size: DesktopSize) => void): MutationObserver | null {
+  const canvas = el.shadowRoot?.querySelector('canvas');
+  if (!canvas) return null;
+  const observer = new MutationObserver(() => changed({ width: canvas.width, height: canvas.height }));
+  observer.observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
+  return observer;
+}
+
 function remoteDesktop(
   el: HTMLElement,
   ui: UserInteraction,
   backend: IronRdpBackend,
-  clipboard: ClipboardChannel | null
+  clipboard: ClipboardChannel | null,
+  onDesktopSize?: (size: DesktopSize) => void
 ): RemoteDesktop {
+  let canvasWatch: MutationObserver | null = null;
+  const fit = () => {
+    try {
+      ui.setScale(FIT);
+    } catch {
+      /* the element is gone */
+    }
+  };
   // The picture: the canvas in the element's (open) shadow root.
   const canvas = () => el.shadowRoot?.querySelector('canvas') ?? null;
   return {
@@ -185,6 +246,11 @@ function remoteDesktop(
     async connect(o) {
       const info = await ui.connect(sessionConfig(ui.configBuilder(), backend as Extensions, o));
       ui.setVisibility(true);
+      canvasWatch?.disconnect();
+      canvasWatch = watchCanvas(el, size => {
+        fit();
+        onDesktopSize?.(size);
+      });
       return {
         desktopSize: { width: info.initialDesktopSize.width, height: info.initialDesktopSize.height },
         run: async () => (await info.run()).reason(),
@@ -193,7 +259,22 @@ function remoteDesktop(
     ctrlAltDel: () => ui.ctrlAltDel(),
     shutdown: () => ui.shutdown(),
     focus: () => el.focus({ preventScroll: true }),
-    dispose: () => el.remove(),
+    resize: ({ width, height, scale }) => {
+      try {
+        ui.resize(width, height, scale);
+      } catch {
+        // The session is gone: nothing to resize.
+        return;
+      }
+      // IronRDP's element sets its picture to the requested size in CSS pixels; fit it again.
+      fit();
+    },
+    fit,
+    dispose: () => {
+      canvasWatch?.disconnect();
+      canvasWatch = null;
+      el.remove();
+    },
     geometry() {
       const c = canvas();
       const r = c?.getBoundingClientRect();
