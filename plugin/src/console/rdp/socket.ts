@@ -62,9 +62,9 @@ interface Capture {
   take: (url: string, protocols: string[], original: SocketClass) => unknown;
 }
 
-/** The captures waiting, and the WebSocket they replaced; one patch for all. */
+/** The captures waiting, the WebSocket they replaced and the one they put there; one patch for all. */
 const waiting = new Set<Capture>();
-let patched: { scope: SocketDeps['scope']; original: unknown } | null = null;
+let patched: { scope: SocketDeps['scope']; original: unknown; recorder: unknown } | null = null;
 
 function install(scope: SocketDeps['scope']) {
   if (patched) return;
@@ -84,12 +84,13 @@ function install(scope: SocketDeps['scope']) {
   Object.assign(Recorder, original);
   Recorder.prototype = (original as { prototype: unknown }).prototype;
   scope.WebSocket = Recorder;
-  patched = { scope, original };
+  patched = { scope, original, recorder: Recorder };
 }
 
+/** Puts the page's WebSocket back once nothing waits, unless a script replaced the patch meanwhile (theirs stays, as taps.ts does). */
 function uninstall() {
   if (patched && waiting.size === 0) {
-    patched.scope.WebSocket = patched.original;
+    if (patched.scope.WebSocket === patched.recorder) patched.scope.WebSocket = patched.original;
     patched = null;
   }
 }
