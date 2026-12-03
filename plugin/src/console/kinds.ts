@@ -1,5 +1,5 @@
 /*
- * The kinds of console a VM offers (graphical, serial), in one list: each
+ * The kinds of console a VM offers (graphical, serial, remote desktop), in one list: each
  * entry says how the kind is named and drawn, where it lives in the URLs,
  * who may use it, how its connection behaves and which component draws
  * it. The Console tab, the console window, the Activity fallback and the
@@ -72,11 +72,14 @@ export interface ConsoleKind {
    * (KindConsole): a kind can fetch what it needs (a client library) here.
    */
   load: () => Promise<React.ComponentType<ConsoleProps>>;
+  /** On the screen while `load` runs, when it takes a while (a download). */
+  loading?: string;
   /** Whether this VM offers the kind; always, when absent. */
   availability?: (vm: Obj) => KindAvailability;
 }
 
 const KUBEVIRT_CONSOLE = { group: 'subresources.kubevirt.io', resource: 'virtualmachineinstances' } as const;
+const GUEST_BRIDGE = { group: 'subresources.hangar.magesgate.com', resource: 'virtualmachineinstances' } as const;
 
 export const CONSOLE_KINDS = [
   {
@@ -119,6 +122,24 @@ export const CONSOLE_KINDS = [
     windowTitle: vm => `${vm} — Serial console`,
     activityTitle: vm => `${vm} (serial)`,
     load: () => import('./SerialConsole').then(m => m.SerialConsole),
+  },
+  {
+    id: 'rdp',
+    label: 'Remote desktop (RDP)',
+    icon: 'mdi:remote-desktop',
+    tab: 'rdp',
+    openLabel: 'Open remote desktop',
+    // The guest bridge's RDP gateway (bridge/internal/rdp).
+    access: { ...GUEST_BRIDGE, subresource: 'rdp' },
+    // The user signs in for each connection; a session that ends waits for them.
+    session: { canPreserve: false, manualConnect: true },
+    closedDetail: 'The remote desktop session ended.',
+    windowSize: [1280, 860],
+    windowTitle: vm => `${vm} — Remote desktop`,
+    activityTitle: vm => `${vm} (remote desktop)`,
+    // IronRDP (about 6 MB) is downloaded here, the first time a remote desktop opens.
+    load: () => import('./rdp/RdpConsole').then(m => m.loadRdpConsole()),
+    loading: 'Loading the remote desktop client',
   },
 ] as const satisfies readonly ConsoleKind[];
 

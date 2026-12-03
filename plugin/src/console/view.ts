@@ -137,6 +137,28 @@ export function screenView(vm: VmStatus, s: SessionState, kind: ConsoleKindRef):
     }
   }
 
+  const k = resolveKind(kind);
+  // Connections the user starts (RDP): the sign-in, or why the last one ended.
+  if (k.session.manualConnect) {
+    if (s.phase === 'ready') return view('off', 'Not connected', null);
+    if (s.phase === 'stopped' && s.reason === 'closed') {
+      return view('off', 'Disconnected', {
+        tone: 'off',
+        title: 'Session ended',
+        detail: s.message || k.closedDetail,
+        action: 'reconnect',
+      });
+    }
+    if (s.phase === 'stopped') {
+      return view('fault', 'Not connected', {
+        tone: 'fault',
+        title: 'Could not connect',
+        detail: s.message || 'The connection failed.',
+        action: 'reconnect',
+      });
+    }
+  }
+
   // A quiet attempt while the console is held elsewhere still reads "in use".
   const phase = s.quiet && s.phase === 'connecting' ? 'stopped' : s.phase;
   switch (phase) {
@@ -162,7 +184,7 @@ export function screenView(vm: VmStatus, s: SessionState, kind: ConsoleKindRef):
           return view('off', 'Disconnected', {
             tone: 'off',
             title: 'Disconnected',
-            detail: resolveKind(kind).closedDetail,
+            detail: k.closedDetail,
             action: 'reconnect',
           });
         default:

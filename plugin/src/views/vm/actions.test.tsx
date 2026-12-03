@@ -32,21 +32,25 @@ describe('VM actions: consoles', () => {
     expect(consoles(acts)).toEqual([
       { id: 'console', label: 'Open console', icon: 'mdi:monitor', enabled: true, why: 'The VM is not running' },
       { id: 'serial', label: 'Open serial console', icon: 'mdi:console-line', enabled: true, why: 'The VM is not running' },
+      { id: 'rdp', label: 'Open remote desktop', icon: 'mdi:remote-desktop', enabled: true, why: 'The VM is not running' },
     ]);
     acts.find(a => a.id === 'serial')?.run();
     expect(openConsole).toHaveBeenCalledWith(vm, 'serial');
+    acts.find(a => a.id === 'rdp')?.run();
+    expect(openConsole).toHaveBeenCalledWith(vm, 'rdp');
   });
 
   it('disables the consoles of a VM that is not running', () => {
     const acts = vmActions(vm, data(), () => undefined, { openConsole: vi.fn() });
-    expect(consoles(acts).map(a => a.enabled)).toEqual([false, false]);
+    expect(consoles(acts).map(a => a.enabled)).toEqual([false, false, false]);
   });
 
   it('disables each console kind the role does not allow, and says why', () => {
-    const acts = vmActions(vm, data(linuxVmi() as Obj), () => undefined, { openConsole: vi.fn(), consoles: { vnc: true, serial: false } });
+    const acts = vmActions(vm, data(linuxVmi() as Obj), () => undefined, { openConsole: vi.fn(), consoles: { vnc: true, serial: false, rdp: false } });
     expect(consoles(acts).map(a => [a.id, a.enabled, a.enabled ? undefined : a.why])).toEqual([
       ['console', true, undefined],
       ['serial', false, 'Your role does not allow this'],
+      ['rdp', false, 'Your role does not allow this'],
     ]);
   });
 });

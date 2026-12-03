@@ -272,3 +272,80 @@ describe('session: serial console', () => {
     expect(s).toMatchObject({ phase: 'connecting', vmiUid: 'u2' });
   });
 });
+
+describe('session: connections the user starts (RDP)', () => {
+  const RDP: SessionOptions = { canPreserve: false, manualConnect: true };
+  const rdp = (events: SessionEvent[], from?: SessionState) => run(events, RDP, from);
+  const signedIn = () => rdp([up(), { type: 'connect' }, { type: 'opened', epoch: 1 }]);
+
+  it('waits for the user to sign in once the VM runs, and connects when asked', () => {
+    expect(rdp([down()]).phase).toBe('idle');
+    const ready = rdp([up()]);
+    expect(ready).toMatchObject({ phase: 'ready', epoch: 0, available: true });
+    expect(rdp([{ type: 'connect' }], ready)).toMatchObject({ phase: 'connecting', epoch: 1 });
+    expect(signedIn()).toMatchObject({ phase: 'connected', wasConnected: true });
+  });
+
+  it('allows one connection at a time', () => {
+    const connecting = rdp([up(), { type: 'connect' }]);
+    expect(rdp([{ type: 'connect' }], connecting)).toBe(connecting);
+    expect(rdp([{ type: 'reconnect' }], connecting)).toBe(connecting);
+    const connected = signedIn();
+    expect(rdp([{ type: 'connect' }], connected)).toBe(connected);
+    expect(rdp([{ type: 'reconnect' }], connected)).toBe(connected);
+    // Not before the VM runs either.
+    const idle = rdp([down()]);
+    expect(rdp([{ type: 'connect' }], idle)).toBe(idle);
+  });
+
+  it('stops with the reason when the session ends, and never reconnects by itself', () => {
+    const ended = rdp([{ type: 'closed', epoch: 1, opened: true, now: 5000, message: 'You signed out.' }], signedIn());
+    expect(ended).toMatchObject({ phase: 'stopped', reason: 'closed', message: 'You signed out.', epoch: 1 });
+    // Nothing the console's timers send brings it back.
+    for (const e of [{ type: 'retry' }, { type: 'poll' }, { type: 'checked', result: 'unreachable' }] as SessionEvent[]) {
+      expect(rdp([e], ended)).toBe(ended);
+    }
+    // The same instance seen again changes nothing.
+    expect(rdp([up('u1', 9000)], ended)).toBe(ended);
+  });
+
+  it('stops with the reason when the connection fails, without trying again', () => {
+    const failed = rdp([up(), { type: 'connect' }, { type: 'failed', epoch: 1, message: 'The user name or password is wrong.' }]);
+    expect(failed).toMatchObject({ phase: 'stopped', reason: 'failed', message: 'The user name or password is wrong.' });
+    const dropped = rdp([up(), { type: 'connect' }, { type: 'closed', epoch: 1, opened: false, now: 10 }]);
+    expect(dropped).toMatchObject({ phase: 'stopped', reason: 'failed', failures: 0 });
+  });
+
+  it('Reconnect leads back to the sign-in, never straight to a connection', () => {
+    const ended = rdp([{ type: 'closed', epoch: 1, opened: true, now: 5000, message: 'bye' }], signedIn());
+    const again = rdp([{ type: 'reconnect' }], ended);
+    expect(again).toMatchObject({ phase: 'ready', epoch: 1, reason: undefined, message: undefined });
+    expect(rdp([{ type: 'connect' }], again)).toMatchObject({ phase: 'connecting', epoch: 2 });
+    // Connect from the ended overlay works too.
+    expect(rdp([{ type: 'connect' }], ended)).toMatchObject({ phase: 'connecting', epoch: 2 });
+  });
+
+  it('a VM that restarts or stops ends the session and waits for the user again', () => {
+    expect(rdp([up('u2', 100)], signedIn())).toMatchObject({ phase: 'ready', vmiUid: 'u2', epoch: 1 });
+    expect(rdp([down(100)], signedIn())).toMatchObject({ phase: 'idle', available: false });
+    expect(rdp([down(100), up('u2', 200)], signedIn())).toMatchObject({ phase: 'ready', vmiUid: 'u2' });
+  });
+
+  it('ignores the end of an older connection', () => {
+    const second = rdp(
+      [{ type: 'closed', epoch: 1, opened: true, now: 1 }, { type: 'connect' }, { type: 'opened', epoch: 2 }],
+      signedIn()
+    );
+    expect(rdp([{ type: 'closed', epoch: 1, opened: true, now: 2 }], second)).toBe(second);
+    expect(rdp([{ type: 'failed', epoch: 1, message: 'late' }], second)).toBe(second);
+  });
+});
+
+describe('session: connect only counts for kinds the user connects', () => {
+  it('a VNC or serial console ignores it', () => {
+    const vnc = run([up(), { type: 'opened', epoch: 1 }]);
+    expect(sessionReducer(vnc, { type: 'connect' }, VNC)).toBe(vnc);
+    const serial = run([up(), { type: 'opened', epoch: 1 }, { type: 'closed', epoch: 1, opened: true, now: 1 }], SERIAL);
+    expect(sessionReducer(serial, { type: 'connect' }, SERIAL)).toBe(serial);
+  });
+});

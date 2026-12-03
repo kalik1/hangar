@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import type { StreamFn } from '../channel';
+import { headlampSocket } from './socket';
+
+/** A real WebSocket stand-in that records what was opened. */
+class RealSocket {
+  static opened: string[] = [];
+  constructor(readonly url: string, readonly protocols?: string | string[]) {
+    RealSocket.opened.push(url);
+  }
+}
+
+/**
+ * Headlamp's stream(), as it is: after an asynchronous lookup it opens
+ * `new WebSocket(app URL + /clusters/<cluster> + path, protocols)` with
+ * whatever WebSocket the page has then, and closes it on cancel.
+ */
+function headlampStream(scope: { WebSocket: unknown }, opts: { browserKubeconfig?: boolean; fail?: boolean } = {}) {
+  const log: string[] = [];
+  const stream: StreamFn = (path, _cb, args) => {
+    let socket: { close: () => void } | null = null;
+    let cancelled = false;
+    setTimeout(() => {
+      if (opts.fail) {
+        args.failCb?.();
+        return;
+      }
+      const protocols = ['base64.binary.k8s.io', ...(args.additionalProtocols ?? [])];
+      if (opts.browserKubeconfig) protocols.push('base64url.headlamp.authorization.k8s.io.user-7');
+      const WS = scope.WebSocket as new (url: string, p: string[]) => any;
+      socket = new WS(`wss://headlamp.example/headlamp/clusters/${args.cluster}${path}`, protocols);
+      (socket as any).binaryType = 'arraybuffer';
+      (socket as any).addEventListener?.('message', () => undefined);
+      if (cancelled) socket?.close();
+    }, 5);
+    return {
+      cancel: () => {
+        cancelled = true;
+        log.push('cancel');
+        socket?.close();
+      },
+      getSocket: () => socket as unknown as WebSocket,
+    };
+  };
+  return { stream, log };
+}
+
+const PATH = '/apis/subresources.hangar.magesgate.com/v1alpha1/namespaces/demo/virtualmachineinstances/win11/rdp';
+
+describe("Headlamp's websocket for the remote desktop", () => {
+  it('is the URL and the protocols Headlamp would open it with, without opening it', async () => {
+    RealSocket.opened = [];
+    const scope = { WebSocket: RealSocket as unknown };
+    const h = headlampStream(scope);
+    const target = await headlampSocket(PATH, 'main', ['rdcleanpath.hangar.magesgate.com'], { scope, stream: h.stream });
+    expect(target).toEqual({
+      url: `wss://headlamp.example/headlamp/clusters/main${PATH}`,
+      protocols: ['base64.binary.k8s.io', 'rdcleanpath.hangar.magesgate.com'],
+    });
+    expect(RealSocket.opened).toEqual([]);
+    expect(h.log).toEqual(['cancel']);
+    expect(scope.WebSocket).toBe(RealSocket);
+  });
+
+  it("carries Headlamp's protocol for a cluster whose kubeconfig is in the browser", async () => {
+    const scope = { WebSocket: RealSocket as unknown };
+    const h = headlampStream(scope, { browserKubeconfig: true });
+    const target = await headlampSocket(PATH, 'main', ['rdcleanpath.hangar.magesgate.com'], { scope, stream: h.stream });
+    expect(target.protocols).toEqual([
+      'base64.binary.k8s.io',
+      'rdcleanpath.hangar.magesgate.com',
+      'base64url.headlamp.authorization.k8s.io.user-7',
+    ]);
+  });
+
+  it('lets other websockets of the page open meanwhile', async () => {
+    RealSocket.opened = [];
+    const scope = { WebSocket: RealSocket as unknown };
+    const h = headlampStream(scope);
+    const pending = headlampSocket(PATH, 'main', [], { scope, stream: h.stream });
+    const WS = scope.WebSocket as new (url: string) => RealSocket;
+    const other = new WS('wss://headlamp.example/clusters/main/api/v1/pods?watch=1');
+    expect(other).toBeInstanceOf(RealSocket);
+    await pending;
+    expect(RealSocket.opened).toEqual(['wss://headlamp.example/clusters/main/api/v1/pods?watch=1']);
+  });
+
+  it('fails when Headlamp opens nothing, and leaves the page as it was', async () => {
+    const scope = { WebSocket: RealSocket as unknown };
+    const failing = headlampStream(scope, { fail: true });
+    await expect(headlampSocket(PATH, 'main', [], { scope, stream: failing.stream })).rejects.toThrow(
+      'Headlamp could not open a connection to the cluster'
+    );
+    expect(scope.WebSocket).toBe(RealSocket);
+    const silent: StreamFn = () => ({ cancel: () => undefined, getSocket: () => null });
+    await expect(headlampSocket(PATH, 'main', [], { scope, stream: silent, timeoutMs: 50 })).rejects.toThrow(
+      'Headlamp could not open a connection to the cluster'
+    );
+    expect(scope.WebSocket).toBe(RealSocket);
+  });
+
+  it('serves several consoles asking at once', async () => {
+    const scope = { WebSocket: RealSocket as unknown };
+    const a = headlampStream(scope);
+    const b = headlampStream(scope);
+    const other = PATH.replace('win11', 'win10');
+    const [ta, tb] = await Promise.all([
+      headlampSocket(PATH, 'main', [], { scope, stream: a.stream }),
+      headlampSocket(other, 'lab', [], { scope, stream: b.stream }),
+    ]);
+    expect(ta.url).toBe(`wss://headlamp.example/headlamp/clusters/main${PATH}`);
+    expect(tb.url).toBe(`wss://headlamp.example/headlamp/clusters/lab${other}`);
+    expect(scope.WebSocket).toBe(RealSocket);
+  });
+});

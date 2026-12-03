@@ -45,7 +45,7 @@ describe('a console kind added to the list', () => {
   it('is in the console type toggle', () => {
     render(<ConsoleKindToggle kinds={KINDS} value="test" onChange={() => undefined} />);
     const buttons = within(screen.getByRole('group', { name: 'Console type' })).getAllByRole('button');
-    expect(buttons.map(b => b.textContent?.trim())).toEqual(['Graphical', 'Serial', 'Test']);
+    expect(buttons.map(b => b.textContent?.trim())).toEqual(['Graphical', 'Serial', 'Remote desktop (RDP)', 'Test']);
     expect(screen.getByRole('button', { name: 'Test' }).getAttribute('aria-pressed')).toBe('true');
   });
 

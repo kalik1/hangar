@@ -10,11 +10,18 @@
  * (`preserveSession`: refused while someone holds it). The first
  * connection and the user's Reconnect take over; automatic reconnects are
  * polite, so two open consoles never fight over the VM.
+ *
+ * A kind whose connections the user starts (`manualConnect`: RDP, which
+ * needs a sign-in) waits in "ready" while the VM runs, connects on the
+ * user's "connect", one connection at a time, and stops with the reason
+ * when it ends: nothing reconnects on its own.
  */
 
 export type SessionPhase =
   /** Nothing to connect to: the VM is not running (its power state says why). */
   | 'idle'
+  /** The VM runs; the console waits for the user to connect (manualConnect: the sign-in). */
+  | 'ready'
   /** A socket is opening for `epoch`. */
   | 'connecting'
   | 'connected'
@@ -42,6 +49,12 @@ export interface SessionOptions {
   maxFailures?: number;
   /** For this long after the VM starts running its console may not answer yet. */
   settleMs?: number;
+  /**
+   * The user starts each connection ("connect", after RDP's sign-in): a
+   * running VM waits in "ready"; one connection at a time; one that ends
+   * or fails stops with the reason, and Reconnect leads back to "ready".
+   */
+  manualConnect?: boolean;
 }
 
 export interface SessionState {
@@ -76,16 +89,21 @@ export type SessionEvent =
   | { type: 'vmi'; available: boolean; uid?: string; since?: number; now: number }
   /** The console is up (VNC handshake done, serial socket open). */
   | { type: 'opened'; epoch: number }
-  /** The socket ended without us closing it. `opened`: it had connected. */
-  | { type: 'closed'; epoch: number; opened: boolean; now: number }
+  /**
+   * The socket ended without us closing it. `opened`: it had connected.
+   * `message`: why, when the protocol says (shown by manualConnect kinds).
+   */
+  | { type: 'closed'; epoch: number; opened: boolean; now: number; message?: string }
   /** The console protocol failed. */
   | { type: 'failed'; epoch: number; message: string }
   /** The retry timer fired. */
   | { type: 'retry' }
   /** Answer to "checking". */
   | { type: 'checked'; result: CheckResult }
-  /** The user asked to reconnect: take the console over. */
+  /** The user asked to reconnect: take the console over (manualConnect: sign in again). */
   | { type: 'reconnect' }
+  /** The user asked to connect (manualConnect kinds only: they signed in). */
+  | { type: 'connect' }
   /** Time to see, politely, whether the console held elsewhere is free again. */
   | { type: 'poll' };
 
@@ -148,6 +166,19 @@ export function sessionReducer(
       }
       // A console seen for the first time may have been running for long: settle from its start.
       const availableAt = e.since !== undefined ? Math.min(e.since, e.now) : e.now;
+      if (opts.manualConnect) {
+        return {
+          ...s,
+          phase: 'ready',
+          available: true,
+          vmiUid: e.uid,
+          availableAt,
+          failures: 0,
+          reason: undefined,
+          message: undefined,
+          quiet: false,
+        };
+      }
       return connect(s, { available: true, vmiUid: e.uid, availableAt, failures: 0 });
     }
 
@@ -167,6 +198,10 @@ export function sessionReducer(
     case 'closed': {
       if (e.epoch !== s.epoch || (s.phase !== 'connecting' && s.phase !== 'connected')) return s;
       if (!s.available) return { ...s, phase: 'idle', quiet: false };
+      if (opts.manualConnect) {
+        const opened = e.opened || s.phase === 'connected';
+        return { ...s, phase: 'stopped', reason: opened ? 'closed' : 'failed', message: e.message };
+      }
       // Still held elsewhere.
       if (s.quiet && s.phase === 'connecting') {
         return { ...s, phase: 'stopped', reason: 'in-use', quiet: false };
@@ -197,6 +232,13 @@ export function sessionReducer(
 
     case 'reconnect':
       if (!s.available) return s;
+      if (opts.manualConnect) {
+        return s.phase === 'stopped' ? { ...s, phase: 'ready', reason: undefined, message: undefined } : s;
+      }
+      return connect(s, { takeover: true, failures: 0 });
+
+    case 'connect':
+      if (!opts.manualConnect || !s.available || (s.phase !== 'ready' && s.phase !== 'stopped')) return s;
       return connect(s, { takeover: true, failures: 0 });
 
     case 'poll':

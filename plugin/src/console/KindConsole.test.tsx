@@ -24,6 +24,15 @@ describe('KindConsole', () => {
     expect(screen.getByText('ready')).toBeTruthy();
   });
 
+  it('says what it loads, for a kind that says so', async () => {
+    let done: (c: React.ComponentType<any>) => void = () => undefined;
+    const k = { ...kind(() => new Promise(r => (done = r))), loading: 'Loading the client' };
+    render(<KindConsole kind={k} namespace="demo" name="web-01" />);
+    expect(screen.getByRole('region', { name: 'Test console' }).textContent).toBe('Loading the client');
+    await act(async () => done(() => <p>ready</p>));
+    expect(screen.getByText('ready')).toBeTruthy();
+  });
+
   it('says when the kind cannot be loaded, instead of breaking the page', async () => {
     const k = kind(async () => {
       throw new Error('The remote desktop client did not download');

@@ -5,16 +5,27 @@ import { initialSession, SessionEvent, sessionReducer } from './session';
 import { screenView } from './view';
 
 describe('console kinds', () => {
-  it('lists Graphical, then Serial', () => {
+  it('lists Graphical, Serial, then Remote desktop (RDP)', () => {
     expect(CONSOLE_KINDS.map(k => [k.id, k.label])).toEqual([
       ['vnc', 'Graphical'],
       ['serial', 'Serial'],
+      ['rdp', 'Remote desktop (RDP)'],
     ]);
+  });
+
+  it('the remote desktop needs rdp of the guest bridge, which the VM operator role grants', () => {
+    expect(consoleKind('rdp').access).toEqual({
+      group: 'subresources.hangar.magesgate.com',
+      resource: 'virtualmachineinstances',
+      subresource: 'rdp',
+    });
+    expect(consoleKind('rdp').openLabel).toBe('Open remote desktop');
   });
 
   it('reads the kind of a console window route, Graphical when absent or unknown', () => {
     expect(consoleKind('serial').id).toBe('serial');
     expect(consoleKind('vnc').id).toBe('vnc');
+    expect(consoleKind('rdp').id).toBe('rdp');
     expect(consoleKind(undefined).id).toBe('vnc');
     expect(consoleKind('telnet').id).toBe('vnc');
   });
@@ -22,6 +33,7 @@ describe('console kinds', () => {
   it('maps the Console tab paths of a VM page to kinds', () => {
     expect(consoleKindOfTab('console')?.id).toBe('vnc');
     expect(consoleKindOfTab('serial')?.id).toBe('serial');
+    expect(consoleKindOfTab('rdp')?.id).toBe('rdp');
     expect(consoleKindOfTab('guest')).toBeUndefined();
     expect(consoleKindOfTab(undefined)).toBeUndefined();
   });
@@ -40,6 +52,26 @@ describe('console kinds: sessions', () => {
 
   it('a dropped graphical session reconnects on its own, without taking the console over', () => {
     expect(dropped('vnc')).toMatchObject({ phase: 'connecting', takeover: false });
+  });
+
+  it('a remote desktop waits for the sign-in, allows one connection, and shows why it ended without reconnecting', () => {
+    const opts = consoleKind('rdp').session;
+    const on = { loaded: true, missing: false, available: true, power: { kind: 'on', label: 'Powered on', tone: 'on', printable: '' } } as const;
+    const step = (s: ReturnType<typeof initialSession>, e: SessionEvent) => sessionReducer(s, e, opts);
+    let s = step(initialSession(), { type: 'vmi', available: true, uid: 'u1', now: 0 });
+    expect(s.phase).toBe('ready');
+    s = step(s, { type: 'connect' });
+    s = step(s, { type: 'opened', epoch: 1 });
+    expect(step(s, { type: 'connect' })).toBe(s);
+    s = step(s, { type: 'closed', epoch: 1, opened: true, now: 60000, message: 'Another user signed in to this VM.' });
+    expect(s).toMatchObject({ phase: 'stopped', reason: 'closed', epoch: 1 });
+    expect(screenView(on, s, 'rdp').message).toMatchObject({
+      title: 'Session ended',
+      detail: 'Another user signed in to this VM.',
+      action: 'reconnect',
+    });
+    expect(step(s, { type: 'retry' })).toBe(s);
+    expect(step(s, { type: 'reconnect' }).phase).toBe('ready');
   });
 
   it('a dropped serial session waits for the user, who may be on it elsewhere', () => {
