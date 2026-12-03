@@ -113,3 +113,26 @@ describe("Headlamp's websocket for the remote desktop", () => {
     expect(scope.WebSocket).toBe(RealSocket);
   });
 });
+
+describe("with Headlamp's own stream()", () => {
+  it('captures the URL under the cluster and the protocols, and opens nothing', async () => {
+    const Original = window.WebSocket;
+    const opened: string[] = [];
+    class Spy {
+      constructor(url: string) {
+        opened.push(url);
+      }
+    }
+    (window as any).WebSocket = Spy;
+    try {
+      const target = await headlampSocket(PATH, 'main', ['rdcleanpath.hangar.magesgate.com']);
+      // Headlamp's app URL, not the page's: under vitest it is in dev mode, with its backend on 4466.
+      expect(target.url).toBe(`ws://localhost:4466/clusters/main${PATH}`);
+      expect(target.protocols).toEqual(['base64.binary.k8s.io', 'rdcleanpath.hangar.magesgate.com']);
+      expect(opened).toEqual([]);
+      expect(window.WebSocket).toBe(Spy);
+    } finally {
+      (window as any).WebSocket = Original;
+    }
+  });
+});
