@@ -129,7 +129,7 @@ history keeps growing, the tasks keep being followed.
     with the RDP 10 capability sets too, the only ones Windows 10 confirms
     H.264 for; their AVC444 is never decoded, so the guest docs ask to leave
     Windows' AVC 444 policy unset). The toolbar: status (with the desktop's
-    size), Send Ctrl+Alt+Del, Disconnect, the keyboard indicator; the
+    size), Send Ctrl+Alt+Del, Clipboard, Disconnect, the keyboard indicator; the
     keyboard goes to the guest while the desktop has the focus, the mouse
     with absolute positions. When a session ends or cannot open, an
     overlay says why in plain words ("The VM refused the user name or
@@ -142,6 +142,32 @@ history keeps growing, the tasks keep being followed.
     open downloads IronRDP ("Loading the remote desktop client"); where it
     cannot load (Headlamp desktop) the console says the remote desktop is
     unavailable here. A viewer sees the type in the switch, disabled.
+  - Remote desktop clipboard (`console/rdp/useRdpClipboard.ts`): text,
+    formatted text (HTML) and pictures (PNG) both ways over RDP's clipboard
+    channel; IronRDP converts to and from CF_UNICODETEXT, "HTML Format" and
+    CF_DIBV5. Hangar owns it in every browser: the console hands
+    `<iron-remote-desktop>` a backend module that wraps IronRDP's
+    (`clipboardChannel.ts`), so every session gets Hangar's clipboard
+    callbacks in place of the element's own (which has none on plain http
+    and text only in Firefox and Safari). Ctrl+V (Ctrl+Shift+V,
+    Shift+Insert) is kept from IronRDP, the browser's paste lands in a
+    hidden field in the screen, its text, HTML and PNG go to the VM when
+    they changed since Hangar last saw this computer's clipboard, then the
+    VM gets the key (the modifiers went to it as pressed; those released
+    meanwhile are released for it). In Chromium on https, once the user
+    allows "see text and images copied to the clipboard", IronRDP's own
+    watch gives the VM what is copied at once; what it reads passes through
+    Hangar, which drops the read-back of what it just wrote from the VM.
+    What the VM copies goes to this computer's clipboard when the browser
+    allows it (the Clipboard API with the focus, or right after a key
+    press; a copy command after Ctrl+C/X on plain http, text only), else it
+    waits in the Clipboard panel (a dot on the button) with Copy to this
+    computer and Save picture; the panel also sends text or a pasted
+    picture. When the VM opens its clipboard (each session) it gets the
+    newest content of either side, so a reconnect keeps it. The panel and
+    the toolbar say what the browser allows: without the clipboard
+    permission, Ctrl+V in the console still pastes, the VM's own Paste
+    menu does not see this computer's clipboard.
   - Clipboard sharing (Configure → Clipboard sharing, or the wizard's last
     step): a KubeVirt hook sidecar (feature gate `Sidecar`, KubeVirt's
     sidecar-shim image, a script in the ConfigMap `hangar-clipboard-hook`
@@ -694,7 +720,7 @@ plugin/
                              delete protection)
   src/wizard/                New VM wizard and its catalog (OS, size profiles, images)
   src/console/               console kinds (kinds.ts: VNC, serial, RDP), screenshots, console windows;
-                             rdp/: the remote desktop (sign-in, IronRDP's element, end reasons)
+                             rdp/: the remote desktop (sign-in, IronRDP's element, end reasons, clipboard)
   src/api/                   resources, client, data provider, actions, metrics, guest
                              agent, permissions
   src/model/                 pure logic with unit tests: vm, vmspec, edit, vmoptions
@@ -795,6 +821,12 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   `RDPSessionEnded` (the user, the duration, why it ended, the bytes each
   way), through the recorder guestfiles uses; refused connections leave
   none, and only the bridge's log says why.
+- The remote desktop's clipboard is Hangar's, not IronRDP's component's:
+  that one decides once per element from the browser (no clipboard at all
+  on plain http, text only in Firefox and Safari), while a paste event
+  carries text, HTML and pictures in every browser without a permission.
+  The hook point is the element's own `module` input (a backend module),
+  not a patch to IronRDP.
 - IronRDP opens its websocket itself and cannot take Headlamp's. Headlamp
   does not export how it builds stream URLs and protocols (base path,
   desktop backend port, the token protocol of browser-kept kubeconfigs),
@@ -841,6 +873,15 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   follows the display (GNOME, KDE on Wayland; Windows with the VirtIO GPU
   driver, viogpudo) and changes the desktop for every console of the VM.
 - "Type text" types for a US keyboard layout in the guest.
+- Remote desktop clipboard: this computer's clipboard reaches the VM with
+  Ctrl+V in the console; the VM's own Paste menu sees it only in Chromium
+  on https with the clipboard permission. On a Mac, Cmd+V in the console
+  is not a paste: paste into the Clipboard panel's field. Firefox writes
+  what the VM copies right after a key press in the console, Safari only
+  from the Clipboard panel; on plain http text only, pictures with Save
+  picture. Files are not part of it. Linux guests with xrdp: text both
+  ways; xrdp takes pictures from the client only as CF_DIB, which
+  IronRDP does not offer.
 - Remote desktop: the desktop keeps the size it had when the session
   opened (scaled to the window). Windows desktop editions allow one
   interactive session: an RDP sign-in locks the VM's own screen. Sign-in
