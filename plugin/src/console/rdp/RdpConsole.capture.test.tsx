@@ -265,6 +265,24 @@ describe('mouse capture', () => {
     expect(screen.queryByTestId('toolbar-edge')).toBeNull();
   });
 
+  it('in fullscreen the Files panel opens inside the console, and the toolbar stays while it is open', async () => {
+    await connect();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }));
+    });
+    // The open panel hides the rest from the accessibility tree: the element itself, found before.
+    const bar = screen.getByRole('toolbar', { name: 'Remote desktop controls' }).parentElement!;
+    fireEvent.click(screen.getByRole('button', { name: 'Files' }));
+    const panel = await screen.findByRole('presentation');
+    // Only the fullscreen element and what is in it are shown.
+    expect(shell().contains(panel)).toBe(true);
+    // Past the toolbar's 2 s intro: the open panel keeps it.
+    await act(() => new Promise(r => setTimeout(r, 2200)));
+    expect(bar.dataset.fullscreenToolbar).toBe('shown');
+    fireEvent.keyDown(panel, { key: 'Escape' });
+    await waitFor(() => expect(bar.dataset.fullscreenToolbar).toBe('hidden'));
+  });
+
   it("moves the VM's pointer by the mouse's movement and follows the VM's own pointer moves (patch 0002)", async () => {
     await connect();
     const vmMoved = (extensions.find(e => (e as { pointerPosition?: unknown }).pointerPosition) as {

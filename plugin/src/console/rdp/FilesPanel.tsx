@@ -30,6 +30,7 @@ export function FilesPanel({
   send,
   onSaveAll,
   onClear,
+  container,
 }: {
   anchorEl: HTMLElement | null;
   onClose: () => void;
@@ -44,6 +45,8 @@ export function FilesPanel({
   onSaveAll?: () => void;
   /** Takes the finished transfers away; absent when there are none. */
   onClear?: () => void;
+  /** Where the panel goes in the page (a fullscreen console); the page's body otherwise. */
+  container?: HTMLElement | null;
 }) {
   const t = useTokens();
   const filesInput = React.useRef<HTMLInputElement>(null);
@@ -82,6 +85,7 @@ export function FilesPanel({
       open={!!anchorEl}
       anchorEl={anchorEl}
       onClose={onClose}
+      container={container ?? undefined}
       anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
       transformOrigin={{ vertical: 'top', horizontal: 'right' }}
       slotProps={{ paper: { 'aria-label': 'Files', sx: { width: 420, maxWidth: 'calc(100vw - 32px)', p: 2, display: 'grid', gap: 1.5 } } as any }}

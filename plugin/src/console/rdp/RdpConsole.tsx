@@ -396,7 +396,7 @@ export function RdpConsole(props: RdpConsoleProps) {
     <ConsoleShell ref={shellRef} label={`Remote desktop of ${name}`} minHeight={props.minHeight}>
       <ConsoleToolbar
         label="Remote desktop controls"
-        overlay={fullscreen.on && { keepShown: !!clipAnchor || !!settingsAnchor, hidden: mouse.captured }}
+        overlay={fullscreen.on && { keepShown: !!clipAnchor || !!filesAnchor || !!settingsAnchor, hidden: mouse.captured }}
       >
         <StatusReadout
           tone={view.status.tone}
@@ -609,6 +609,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         }
         onSaveAll={saveable.length > 1 ? files.saveAll : undefined}
         onClear={files.state.items.some(t => t.phase === 'done' || t.phase === 'failed' || t.phase === 'cancelled') ? files.clear : undefined}
+        container={fullscreen.on ? shellRef.current : null}
       />
       <RdpSettingsMenu
         anchorEl={settingsAnchor}
