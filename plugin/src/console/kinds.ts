@@ -131,8 +131,9 @@ export const CONSOLE_KINDS = [
     openLabel: 'Open remote desktop',
     // The guest bridge's RDP gateway (bridge/internal/rdp).
     access: { ...GUEST_BRIDGE, subresource: 'rdp' },
-    // The user signs in for each connection; a session that ends waits for them.
-    session: { canPreserve: false, manualConnect: true },
+    // The user signs in for each connection; a session that ends waits for them. The guest takes
+    // a few seconds to close a session (a new one meanwhile hung after CredSSP in the prototype).
+    session: { canPreserve: false, manualConnect: true, coolDownMs: 3000, stallMs: 20000 },
     closedDetail: 'The remote desktop session ended.',
     windowSize: [1280, 860],
     windowTitle: vm => `${vm} — Remote desktop`,

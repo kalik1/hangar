@@ -6,6 +6,9 @@
  * stored. One connection at a time, at a fixed size; when a session ends,
  * an overlay says why and offers Reconnect, which leads back to the
  * sign-in: nothing reconnects on its own (session.ts, manualConnect).
+ * Connect waits a few seconds after a session ended (the guest is still
+ * closing it), also across a reload or in another tab of this browser; a
+ * connection whose websocket gets nothing for a while is closed.
  */
 
 import Box from '@mui/material/Box';
@@ -13,7 +16,7 @@ import Button from '@mui/material/Button';
 import React from 'react';
 import { useTokens } from '../../ui/useTokens';
 import { IronRdp, loadIronRdp } from '../ironrdp';
-import type { ConsoleProps } from '../kinds';
+import { type ConsoleProps, resolveKind } from '../kinds';
 import {
   Bezel,
   CHASSIS_FOCUS,
@@ -30,8 +33,22 @@ import { rdpPath } from '../paths';
 import { resolveCluster, useConsoleSession } from '../useConsoleSession';
 import { mountRemoteDesktop, RDP_PROTOCOL, RemoteDesktop } from './client';
 import { connectError, sessionEnd } from './endReason';
-import { connectionDesktopSize, DesktopSize, readUserName, userNameKey, writeUserName } from './signIn';
-import { headlampSocket } from './socket';
+import {
+  connectionDesktopSize,
+  coolDownKey,
+  DesktopSize,
+  readCoolUntil,
+  readUserName,
+  userNameKey,
+  writeCoolUntil,
+  writeUserName,
+} from './signIn';
+import { headlampSocket, SocketWatch, watchSocket } from './socket';
+
+/** The remote desktop's session options (kinds.ts): cool-down and stall timeout. */
+const SESSION = resolveKind('rdp').session;
+/** How long the IronRDP session has to say goodbye before its socket is closed. */
+const GOODBYE_MS = 2000;
 
 /** What a connection needs from the sign-in; dropped once IronRDP has it. */
 export interface Credentials {
@@ -109,6 +126,30 @@ export function RdpConsole(props: RdpConsoleProps) {
 
   const active = session.phase === 'connecting' || session.phase === 'connected';
   const connected = session.phase === 'connected';
+  const coolKey = coolDownKey(cluster, namespace, name);
+  const activeRef = React.useRef(active);
+  activeRef.current = active;
+
+  // A session of this VM that ended a moment ago in another page of this
+  // browser (before a reload, another tab): the guest may still close it.
+  React.useEffect(() => {
+    const until = readCoolUntil(coolKey, Date.now());
+    if (until !== undefined) dispatch({ type: 'cool', until });
+  }, [coolKey, dispatch]);
+  React.useEffect(() => {
+    if (session.coolUntil !== undefined) writeCoolUntil(coolKey, session.coolUntil);
+  }, [coolKey, session.coolUntil]);
+  // Leaving with a connection open (reload, tab closed, another page) ends it now.
+  React.useEffect(() => {
+    const leave = () => {
+      if (activeRef.current && SESSION.coolDownMs) writeCoolUntil(coolKey, Date.now() + SESSION.coolDownMs);
+    };
+    window.addEventListener('pagehide', leave);
+    return () => {
+      window.removeEventListener('pagehide', leave);
+      leave();
+    };
+  }, [coolKey]);
 
   // One IronRDP session per connection (epoch), in its own element.
   React.useEffect(() => {
@@ -117,12 +158,25 @@ export function RdpConsole(props: RdpConsoleProps) {
     const epoch = session.epoch;
     const creds = credentials.current;
     let disposed = false;
+    let opened = false;
     let desktop: RemoteDesktop | null = null;
+    let watch: SocketWatch | null = null;
     byUser.current = false;
     setDisconnecting(false);
     const fail = (e: unknown) => {
-      if (!disposed) dispatch({ type: 'failed', epoch, message: connectError(e) });
+      if (!disposed) dispatch({ type: 'failed', epoch, message: connectError(e), now: Date.now() });
     };
+    // Until the session opens, each step and each message from the guest
+    // bridge is progress; none for stallMs closes the connection.
+    let stall: ReturnType<typeof setTimeout> | undefined;
+    const progress = () => {
+      clearTimeout(stall);
+      if (disposed || opened || !SESSION.stallMs) return;
+      stall = setTimeout(() => {
+        if (!disposed) dispatch({ type: 'stalled', epoch, now: Date.now() });
+      }, SESSION.stallMs);
+    };
+    progress();
     (async () => {
       if (!creds) {
         fail(new Error('sign in again'));
@@ -135,8 +189,11 @@ export function RdpConsole(props: RdpConsoleProps) {
           return;
         }
         desktopRef.current = desktop;
+        progress();
         const socket = await headlampSocket(rdpPath(namespace, name), cluster, [RDP_PROTOCOL]);
         if (disposed) return;
+        progress();
+        watch = watchSocket(socket.url, { progress });
         const open = await desktop
           .connect({
             ...socket,
@@ -154,6 +211,8 @@ export function RdpConsole(props: RdpConsoleProps) {
           open.run().catch(() => undefined);
           return;
         }
+        opened = true;
+        clearTimeout(stall);
         dispatch({ type: 'opened', epoch });
         setResolution(open.desktopSize);
         if (live.current.autoFocus) desktop.focus();
@@ -161,7 +220,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         try {
           message = sessionEnd(await open.run(), { byUser: byUser.current });
         } catch (e) {
-          message = sessionEnd(undefined, { byUser: byUser.current, error: e });
+          message = sessionEnd(undefined, { byUser: byUser.current, error: e, close: watch?.closed() });
         }
         if (!disposed) dispatch({ type: 'closed', epoch, opened: true, now: Date.now(), message });
       } catch (e) {
@@ -170,7 +229,13 @@ export function RdpConsole(props: RdpConsoleProps) {
     })();
     return () => {
       disposed = true;
+      clearTimeout(stall);
       desktop?.shutdown();
+      // A connection that has not opened (stalled, or left) is closed at
+      // once; an open session first says goodbye to the guest.
+      const w = watch;
+      if (opened) setTimeout(() => w?.close(), GOODBYE_MS);
+      else w?.close();
       desktop?.dispose();
       if (desktopRef.current === desktop) desktopRef.current = null;
       setResolution(null);
@@ -255,6 +320,7 @@ export function RdpConsole(props: RdpConsoleProps) {
             vm={name}
             userKey={userNameKey(cluster, namespace, name)}
             takeFocus={focusSignIn}
+            wait={session.coolUntil !== undefined}
             onSignIn={signIn}
           />
         )}
@@ -279,6 +345,7 @@ export function SignInForm({
   vm,
   userKey,
   takeFocus,
+  wait,
   onSignIn,
 }: {
   vm: string;
@@ -286,6 +353,8 @@ export function SignInForm({
   userKey: string;
   /** Give the keyboard to the first field to fill in when it appears. */
   takeFocus?: boolean;
+  /** The VM is still closing the last session: Connect waits. */
+  wait?: boolean;
   onSignIn: (c: Credentials) => void;
 }) {
   const t = useTokens();
@@ -303,7 +372,7 @@ export function SignInForm({
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const user = username.trim();
-    if (!user) return;
+    if (!user || wait) return;
     writeUserName(userKey, user);
     setPassword('');
     onSignIn({ username: user, password });
@@ -386,7 +455,7 @@ export function SignInForm({
           variant="contained"
           size="small"
           disableElevation
-          disabled={!username.trim()}
+          disabled={!username.trim() || wait}
           sx={{
             mt: 0.5,
             textTransform: 'none',
@@ -400,6 +469,15 @@ export function SignInForm({
         >
           Connect
         </Button>
+        {wait && (
+          <Box
+            component="p"
+            role="status"
+            sx={{ m: 0, fontSize: 12.5, lineHeight: 1.5, color: t.chassisMuted, textAlign: 'center' }}
+          >
+            The VM is still closing the last session. Connect in a moment.
+          </Box>
+        )}
       </Box>
     </Box>
   );

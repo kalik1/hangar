@@ -36,6 +36,36 @@ export function writeUserName(key: string, user: string, s: KeyValue | null = st
   }
 }
 
+export const coolDownKey = (cluster: string, namespace: string, name: string) =>
+  `hangar.console.rdp-cool-until/${cluster}/${namespace}/${name}`;
+
+/** A cool-down is never longer than this from now, whatever the storage says. */
+const MAX_COOL_DOWN_MS = 60000;
+
+/**
+ * When the cool-down after the last session of this VM in this browser
+ * ends (ms), if it has not yet: a page reloaded, or another tab, waits for
+ * the guest to close that session too.
+ */
+export function readCoolUntil(key: string, now: number, s: KeyValue | null = storage()): number | undefined {
+  try {
+    const until = Number(s?.getItem(key) ?? NaN);
+    if (Number.isFinite(until) && until > now && until <= now + MAX_COOL_DOWN_MS) return until;
+    s?.removeItem(key);
+  } catch {
+    /* storage unavailable: no cool-down across pages */
+  }
+  return undefined;
+}
+
+export function writeCoolUntil(key: string, until: number, s: KeyValue | null = storage()) {
+  try {
+    s?.setItem(key, String(until));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export interface DesktopSize {
   width: number;
   height: number;

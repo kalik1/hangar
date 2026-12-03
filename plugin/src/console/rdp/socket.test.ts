@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { StreamFn } from '../channel';
-import { headlampSocket } from './socket';
+import { headlampSocket, watchSocket } from './socket';
 
 /** A real WebSocket stand-in that records what was opened. */
 class RealSocket {
@@ -134,5 +134,73 @@ describe("with Headlamp's own stream()", () => {
     } finally {
       (window as any).WebSocket = Original;
     }
+  });
+});
+
+/** A WebSocket that opens: events come from the test. */
+class LiveSocket extends EventTarget {
+  static made: LiveSocket[] = [];
+  readyState = 0;
+  closedWith?: number;
+  constructor(readonly url: string, readonly protocols?: string | string[]) {
+    super();
+    LiveSocket.made.push(this);
+  }
+  close(code = 1005) {
+    this.readyState = 2;
+    this.closedWith = code;
+  }
+}
+
+const closeEvent = (code: number, reason = '') => Object.assign(new Event('close'), { code, reason });
+
+describe("the remote desktop's own websocket, as IronRDP opens it", () => {
+  const URL = `wss://headlamp.example/headlamp/clusters/main${PATH}`;
+
+  it('is watched: what arrives is progress, how it closes is kept, and close() closes it', () => {
+    LiveSocket.made = [];
+    const scope = { WebSocket: LiveSocket as unknown };
+    const progress = vi.fn();
+    const watch = watchSocket(URL, { progress }, scope);
+    const WS = scope.WebSocket as new (url: string, p?: string[]) => LiveSocket;
+
+    // Other websockets of the page are not watched.
+    const other = new WS('wss://headlamp.example/clusters/main/api/v1/pods?watch=1');
+    other.dispatchEvent(new Event('message'));
+    expect(progress).not.toHaveBeenCalled();
+
+    const socket = new WS(URL, ['base64.binary.k8s.io', 'rdcleanpath.hangar.magesgate.com']);
+    expect(socket).toBeInstanceOf(LiveSocket);
+    expect(socket.protocols).toEqual(['base64.binary.k8s.io', 'rdcleanpath.hangar.magesgate.com']);
+    // One socket: the page's WebSocket is back as it was.
+    expect(scope.WebSocket).toBe(LiveSocket);
+    socket.dispatchEvent(new Event('open'));
+    socket.dispatchEvent(new Event('message'));
+    socket.dispatchEvent(new Event('message'));
+    expect(progress).toHaveBeenCalledTimes(3);
+
+    socket.readyState = 1;
+    watch.close();
+    expect(socket.closedWith).toBe(1000);
+    socket.dispatchEvent(closeEvent(1011, 'the connection to the VM failed'));
+    expect(watch.closed()).toEqual({ code: 1011, reason: 'the connection to the VM failed' });
+    expect(LiveSocket.made).toEqual([other, socket]);
+  });
+
+  it('leaves a socket that already closed, and the page as it was when nothing opened', () => {
+    const scope = { WebSocket: LiveSocket as unknown };
+    const watch = watchSocket(URL, {}, scope);
+    expect(watch.closed()).toBeUndefined();
+    watch.close();
+    expect(scope.WebSocket).toBe(LiveSocket);
+    const later = new (scope.WebSocket as new (url: string) => LiveSocket)(URL);
+    later.dispatchEvent(closeEvent(1000));
+    expect(watch.closed()).toBeUndefined();
+
+    const again = watchSocket(URL, {}, scope);
+    const socket = new (scope.WebSocket as new (url: string) => LiveSocket)(URL);
+    socket.readyState = 3;
+    again.close();
+    expect(socket.closedWith).toBeUndefined();
   });
 });

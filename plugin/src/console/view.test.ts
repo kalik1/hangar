@@ -153,6 +153,19 @@ describe('screenView', () => {
     });
   });
 
+  it('says a remote desktop connection was closed because it stopped making progress', () => {
+    expect(screenView(vm(ON, true), session({ phase: 'stopped', reason: 'stalled' }), 'rdp')).toMatchObject({
+      status: { tone: 'fault', label: 'Not connected' },
+      message: {
+        tone: 'fault',
+        title: 'Could not connect',
+        detail:
+          'The remote desktop stopped answering for 20 seconds, so the connection was closed. The VM may still be closing an earlier session: wait a moment, then reconnect.',
+        action: 'reconnect',
+      },
+    });
+  });
+
   it('says when the VM does not exist or cannot be read', () => {
     expect(screenView(vm(null, false, { missing: true }), session({}), 'vnc').message?.title).toBe(
       'VM not found'

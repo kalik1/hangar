@@ -52,6 +52,24 @@ describe('the remote desktop sign-in', () => {
     fireEvent.submit(screen.getByRole('form', { name: 'Sign in to win11' }));
     expect(onSignIn).not.toHaveBeenCalled();
   });
+
+  it('waits while the VM closes the last session, keeping what was typed', () => {
+    const onSignIn = vi.fn();
+    const { rerender } = render(<SignInForm vm="win11" userKey={KEY} wait onSignIn={onSignIn} />);
+    fireEvent.change(field('User name'), { target: { value: 'alice' } });
+    fireEvent.change(field('Password'), { target: { value: 'Pa55-word!' } });
+    const connect = screen.getByRole('button', { name: 'Connect' }) as HTMLButtonElement;
+    expect(connect.disabled).toBe(true);
+    expect(screen.getByText('The VM is still closing the last session. Connect in a moment.')).toBeTruthy();
+    fireEvent.submit(screen.getByRole('form', { name: 'Sign in to win11' }));
+    expect(onSignIn).not.toHaveBeenCalled();
+    expect(field('Password').value).toBe('Pa55-word!');
+
+    rerender(<SignInForm vm="win11" userKey={KEY} onSignIn={onSignIn} />);
+    expect(screen.queryByText('The VM is still closing the last session. Connect in a moment.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(onSignIn).toHaveBeenCalledWith({ username: 'alice', password: 'Pa55-word!' });
+  });
 });
 
 describe('a Headlamp that cannot run IronRDP', () => {

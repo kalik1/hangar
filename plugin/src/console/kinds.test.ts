@@ -74,6 +74,18 @@ describe('console kinds: sessions', () => {
     expect(step(s, { type: 'reconnect' }).phase).toBe('ready');
   });
 
+  it('a remote desktop waits 3 s after a session before Connect counts, and closes a connection stalled for 20 s', () => {
+    const opts = consoleKind('rdp').session;
+    expect(opts).toMatchObject({ coolDownMs: 3000, stallMs: 20000 });
+    const step = (s: ReturnType<typeof initialSession>, e: SessionEvent) => sessionReducer(s, e, opts);
+    let s = step(initialSession(), { type: 'vmi', available: true, uid: 'u1', now: 0 });
+    s = step(step(s, { type: 'connect' }), { type: 'opened', epoch: 1 });
+    s = step(s, { type: 'closed', epoch: 1, opened: true, now: 60000 });
+    expect(s.coolUntil).toBe(63000);
+    s = step(step(s, { type: 'cooled', until: 63000 }), { type: 'connect' });
+    expect(step(s, { type: 'stalled', epoch: 2, now: 83000 })).toMatchObject({ phase: 'stopped', reason: 'stalled' });
+  });
+
   it('a dropped serial session waits for the user, who may be on it elsewhere', () => {
     const s = dropped('serial');
     expect(s).toMatchObject({ phase: 'stopped', reason: 'closed' });
