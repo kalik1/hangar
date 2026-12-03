@@ -22,8 +22,9 @@ import (
 	"github.com/kalik1/hangar/bridge/internal/guest"
 )
 
-// echoSocket is a test-only websocket subresource. The approved API has
-// none yet: these tests serve v1alpha1.Subresources plus this one.
+// echoSocket is a test-only websocket subresource, an echo: these tests
+// serve v1alpha1.Subresources plus this one, to test the websocket path
+// apart from the approved API's rdp (rdp_test.go).
 var echoSocket = v1alpha1.Subresource{Name: "echosocket", Kind: "EchoSocket", Verbs: []string{"get"}, Websocket: true}
 
 // socketEcho serves echoSocket: it upgrades, says hello, and echoes each

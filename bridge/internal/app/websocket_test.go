@@ -1,8 +1,10 @@
 package app_test
 
 // Websocket subresources through a real kube-apiserver's aggregation layer
-// (envtest, as TestBridgeBehindTheAPIServer). The approved API has no
-// websocket subresource yet: these bridges serve a test-only one.
+// (envtest, as TestBridgeBehindTheAPIServer). These bridges serve a
+// test-only one, an echo, so the tests see the websocket path itself
+// rather than the approved API's rdp (its RDP behaviour is tested in
+// internal/server/rdp_test.go).
 
 import (
 	"context"
