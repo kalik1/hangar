@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { builtInRdpSettings } from '../../model/rdpOptions';
 import type { IronRdp } from '../ironrdp';
 import {
@@ -294,6 +294,7 @@ const ironrdp: IronRdp = {
     serverInputFlags: () => ({ ext: 'server_input_flags' }),
     // Patch graphics-codecs.
     graphicsCodecs: () => ({ ext: 'graphics_codecs' }),
+    driveReply: (reply: unknown) => ({ ext: 'drive_reply', reply }),
   },
 };
 /** Mutation observers report after the current task's microtasks. */
@@ -455,6 +456,32 @@ describe("the remote desktop's relative mouse (Hangar's IronRDP patches relative
       throw new Error('session closed');
     };
     expect(desktop.relativeButton(0, false)).toBe(false);
+  });
+});
+
+describe("the shared folder's replies", () => {
+  it('go to the running session; a reply IronRDP does not take is reported, not thrown', async () => {
+    const { desktop } = await connected();
+    // IronRDP's drive_reply answers nothing (or null) once it took the reply.
+    expect(desktop.driveReply({ id: 7, status: 0 } as any)).toBe(true);
+    expect(uiCalls).toEqual([['invokeExtension', { ext: 'drive_reply', reply: { id: 7, status: 0 } }]]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    extensionAnswer = () => {
+      throw new Error('drive_reply: invalid reply');
+    };
+    expect(desktop.driveReply({ id: 8, status: 0 } as any)).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('are not taken by a build without drives', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const backend = { ...ironrdp.backend };
+    delete backend.driveReply;
+    const desktop = await mountRemoteDesktop(host, { backend } as IronRdp);
+    expect(desktop.driveReply({ id: 1, status: 0 } as any)).toBe(false);
+    desktop.dispose();
   });
 });
 

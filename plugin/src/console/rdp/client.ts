@@ -270,6 +270,9 @@ interface UserInteraction {
   invokeExtension(ext: unknown): unknown;
 }
 
+/** What a session extension call gives when the build has no such extension or IronRDP threw. */
+const NOT_TAKEN = Symbol('not taken');
+
 /** IronRDP's ScreenScale.Fit: the picture scaled to the element, its aspect kept. */
 const FIT = 1;
 
@@ -369,17 +372,23 @@ function remoteDesktop(
   // The picture: the canvas in the element's (open) shadow root.
   const canvas = () => el.shadowRoot?.querySelector('canvas') ?? null;
   const ext = backend as Extensions;
-  // A session extension's answer; undefined without the extension (an older build) or the session.
-  const ask = <K extends 'serverInputFlags' | 'graphicsCodecs' | 'relativeMouseMove' | 'relativeMouseButton'>(
+  /**
+   * A session extension's answer: NOT_TAKEN without the extension (an
+   * older build) or when IronRDP throws (`failed` hears why); undefined
+   * when IronRDP answers nothing (no session, or nothing to answer).
+   */
+  const ask = <K extends 'serverInputFlags' | 'graphicsCodecs' | 'relativeMouseMove' | 'relativeMouseButton' | 'driveReply'>(
     name: K,
-    ...args: Parameters<NonNullable<Extensions[K]>>
+    args: Parameters<NonNullable<Extensions[K]>>,
+    failed?: (e: unknown) => void
   ): unknown => {
     const make = ext[name] as ((...a: unknown[]) => unknown) | undefined;
-    if (typeof make !== 'function') return undefined;
+    if (typeof make !== 'function') return NOT_TAKEN;
     try {
       return ui.invokeExtension(make(...args));
-    } catch {
-      return undefined;
+    } catch (e) {
+      failed?.(e);
+      return NOT_TAKEN;
     }
   };
   return {
@@ -401,17 +410,9 @@ function remoteDesktop(
     },
     ctrlAltDel: () => ui.ctrlAltDel(),
     shutdown: () => ui.shutdown(),
-    driveReply(reply) {
-      if (typeof ext.driveReply !== 'function') return false;
-      try {
-        // Without a running session IronRDP drops it (undefined); a reply it cannot read throws.
-        ui.invokeExtension(ext.driveReply(reply));
-        return true;
-      } catch (e) {
-        console.warn('Hangar shared folder: the reply did not reach the remote desktop', e);
-        return false;
-      }
-    },
+    // Without a running session IronRDP drops it (undefined); a reply it cannot read throws.
+    driveReply: reply =>
+      ask('driveReply', [reply], e => console.warn('Hangar shared folder: the reply did not reach the remote desktop', e)) !== NOT_TAKEN,
     focus: () => el.focus({ preventScroll: true }),
     resize: ({ width, height, scale }) => {
       try {
@@ -472,14 +473,14 @@ function remoteDesktop(
       return () => observer.disconnect();
     },
     serverInputFlags() {
-      const flags = ask('serverInputFlags');
+      const flags = ask('serverInputFlags', []);
       return typeof flags === 'number' ? flags : null;
     },
     graphicsCodecs() {
-      const g = ask('graphicsCodecs') as GraphicsCodecs | null | undefined;
+      const g = ask('graphicsCodecs', []) as GraphicsCodecs | null | undefined;
       return g && typeof g === 'object' && typeof g.version === 'string' ? g : null;
     },
-    moveMouseBy: (dx, dy) => ask('relativeMouseMove', dx, dy) === true,
-    relativeButton: (button, pressed) => ask('relativeMouseButton', button, pressed) === true,
+    moveMouseBy: (dx, dy) => ask('relativeMouseMove', [dx, dy]) === true,
+    relativeButton: (button, pressed) => ask('relativeMouseButton', [button, pressed]) === true,
   };
 }
