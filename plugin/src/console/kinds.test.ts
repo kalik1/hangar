@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest';
+import type { Obj } from '../model/types';
+import { CONSOLE_KINDS, consoleKind, consoleKindOfTab, kindAvailability } from './kinds';
+import { initialSession, SessionEvent, sessionReducer } from './session';
+import { screenView } from './view';
+
+describe('console kinds', () => {
+  it('lists Graphical, then Serial', () => {
+    expect(CONSOLE_KINDS.map(k => [k.id, k.label])).toEqual([
+      ['vnc', 'Graphical'],
+      ['serial', 'Serial'],
+    ]);
+  });
+
+  it('reads the kind of a console window route, Graphical when absent or unknown', () => {
+    expect(consoleKind('serial').id).toBe('serial');
+    expect(consoleKind('vnc').id).toBe('vnc');
+    expect(consoleKind(undefined).id).toBe('vnc');
+    expect(consoleKind('telnet').id).toBe('vnc');
+  });
+
+  it('maps the Console tab paths of a VM page to kinds', () => {
+    expect(consoleKindOfTab('console')?.id).toBe('vnc');
+    expect(consoleKindOfTab('serial')?.id).toBe('serial');
+    expect(consoleKindOfTab('guest')).toBeUndefined();
+    expect(consoleKindOfTab(undefined)).toBeUndefined();
+  });
+});
+
+describe('console kinds: sessions', () => {
+  const dropped = (id: string) => {
+    const opts = consoleKind(id).session;
+    const events: SessionEvent[] = [
+      { type: 'vmi', available: true, uid: 'u1', now: 0 },
+      { type: 'opened', epoch: 1 },
+      { type: 'closed', epoch: 1, opened: true, now: 60000 },
+    ];
+    return events.reduce((s, e) => sessionReducer(s, e, opts), initialSession());
+  };
+
+  it('a dropped graphical session reconnects on its own, without taking the console over', () => {
+    expect(dropped('vnc')).toMatchObject({ phase: 'connecting', takeover: false });
+  });
+
+  it('a dropped serial session waits for the user, who may be on it elsewhere', () => {
+    const s = dropped('serial');
+    expect(s).toMatchObject({ phase: 'stopped', reason: 'closed' });
+    const on = { loaded: true, missing: false, available: true, power: { kind: 'on', label: 'Powered on', tone: 'on', printable: '' } } as const;
+    expect(screenView(on, s, 'serial').message?.detail).toBe(
+      'The session ended. The serial console may be open in another tab, window or terminal.'
+    );
+    expect(screenView(on, { ...s }, 'vnc').message?.detail).toBe('The session ended.');
+  });
+});
+
+describe('console kinds: availability', () => {
+  const vm = (devices: Record<string, unknown> = {}): Obj =>
+    ({ metadata: { name: 'web-01', namespace: 'demo' }, spec: { template: { spec: { domain: { devices } } } } }) as Obj;
+
+  it('a VM without a graphics card has no graphical console, and points to the serial one', () => {
+    expect(kindAvailability(consoleKind('vnc'), vm({ autoattachGraphicsDevice: false }))).toEqual({
+      state: 'unavailable',
+      icon: 'mdi:monitor-off',
+      title: 'web-01 runs headless',
+      detail: 'It has no graphics card, so there is no screen to show. Use the serial console, or add a graphics card in Configure → Devices.',
+      action: { label: 'Open the serial console', kind: 'serial' },
+    });
+    expect(kindAvailability(consoleKind('serial'), vm({ autoattachGraphicsDevice: false }))).toEqual({ state: 'available' });
+  });
+
+  it('every console is available on a VM with a graphics card', () => {
+    for (const k of CONSOLE_KINDS) {
+      expect(kindAvailability(k, vm())).toEqual({ state: 'available' });
+      expect(kindAvailability(k, vm({ autoattachGraphicsDevice: true }))).toEqual({ state: 'available' });
+    }
+  });
+});

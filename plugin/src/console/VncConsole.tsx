@@ -20,6 +20,7 @@ import { ConsoleChannel } from './channel';
 import { ClipboardTray, writeHostClipboard } from './ClipboardTray';
 import { DesktopSizeReply, linkDesktopSize } from './desktopSize';
 import { comboEvents, CTRL_ALT_DEL, KeyCombo, KEYS, planTyping, strokeEvents } from './keys';
+import type { ConsoleProps } from './kinds';
 import {
   Bezel,
   ConsoleShell,
@@ -57,21 +58,7 @@ import { SendKeyMenu } from './SendKeyMenu';
 import { TypeTextDialog } from './TypeTextDialog';
 import { resolveCluster, useConsoleSession } from './useConsoleSession';
 
-export interface VncConsoleProps {
-  namespace: string;
-  /** The VM (and its instance) name. */
-  name: string;
-  /** Defaults to the cluster of the current route. */
-  cluster?: string;
-  /** Give the keyboard to the VM as soon as the console connects. */
-  autoFocus?: boolean;
-  /** Shown as "Power on" when the VM is off. */
-  onRequestPowerOn?: () => void;
-  /** Shown as "Resume" when the VM is paused. */
-  onRequestResume?: () => void;
-  /** The smallest height of the whole unit (toolbar + screen); 260 px by default. */
-  minHeight?: number;
-}
+export type VncConsoleProps = ConsoleProps;
 
 /** Give up on a handshake after this long. */
 const CONNECT_TIMEOUT_MS = 20000;
