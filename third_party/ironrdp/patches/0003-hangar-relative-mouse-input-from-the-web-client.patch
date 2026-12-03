@@ -1,0 +1,547 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kalik1 <milleniumbug89@hotmail.com>
+Date: Thu, 3 Dec 2026 09:04:00 +0100
+Subject: [PATCH] hangar: relative mouse input from the web client
+
+A page that captures the mouse with Pointer Lock gets the mouse's
+movement, not positions. 3D applications and games turn their camera
+with that movement; absolute positions stop at the edge of the desktop.
+RDP 10.12 has relative pointer events for this (MS-RDPBCGR 2.2.8.1.2.2.7)
+and the connector already announces them (relative_mouse_input), but the
+web client had no way to turn that on or to send one.
+
+The new relative_mouse builder extension sets relative_mouse_input, and
+the relative_mouse_event session extension sends a fast-path relative
+pointer event: { dx, dy } moves the pointer, { button, pressed } presses
+or releases a button numbered like MouseEvent.button. The events go
+through the session's input queue, in order with the other input. A
+page sends them only when the server's input flags include
+INPUT_FLAG_MOUSE_RELATIVE: Windows 10 ends the session on one it did
+not announce. relativeMouse(), relativeMouseMove() and
+relativeMouseButton() in iron-remote-desktop-rdp create the extensions.
+Without them nothing changes.
+
+The Hangar code is in crates/ironrdp-web/src/relative_mouse.rs, with
+session tests: the events reach the server as relative pointer events.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/ironrdp-web/src/relative_mouse.rs      | 347 ++++++++++++++++++
+ crates/ironrdp-web/src/session.rs             |  15 +
+ .../iron-remote-desktop-rdp/src/main.ts       |   1 +
+ .../src/relativeMouse.test.ts                 |  46 +++
+ .../src/relativeMouse.ts                      |  28 ++
+ 5 files changed, 437 insertions(+)
+ create mode 100644 crates/ironrdp-web/src/relative_mouse.rs
+ create mode 100644 web-client/iron-remote-desktop-rdp/src/relativeMouse.test.ts
+ create mode 100644 web-client/iron-remote-desktop-rdp/src/relativeMouse.ts
+
+diff --git a/crates/ironrdp-web/src/relative_mouse.rs b/crates/ironrdp-web/src/relative_mouse.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..62174856ed73f02b164621563b8fd8f604da0fa1
+--- /dev/null
++++ b/crates/ironrdp-web/src/relative_mouse.rs
+@@ -0,0 +1,347 @@
++//! Hangar: relative mouse input.
++//!
++//! A page that captures the mouse (Pointer Lock) gets the mouse's movement rather than positions. 3D applications
++//! and games turn their camera with that movement, and absolute positions stop at the edge of the desktop. RDP 10.12
++//! adds relative pointer events for this ([MS-RDPBCGR] 2.2.8.1.2.2.7, `TS_FP_RELPOINTER_EVENT`).
++//!
++//! The `relative_mouse` builder extension announces them: the connector then sets `RNS_UD_CS_RELATIVE_MOUSE_INPUT`
++//! and announces at least RDP 10.12 ([`connector::Config::relative_mouse_input`]). A server that takes them sets
++//! `INPUT_FLAG_MOUSE_RELATIVE` in its Input Capability Set; a client sends them only then (Windows 10 ends the
++//! session on one it did not announce).
++//!
++//! The `relative_mouse_event` session extension sends one: `{ dx, dy }` moves the pointer by that many units, and
++//! `{ button, pressed }` presses or releases a button, numbered like `MouseEvent.button` (0 left, 1 middle,
++//! 2 right, 3 back, 4 forward). It returns `true` once the event is on its way.
++//!
++//! [`connector::Config::relative_mouse_input`]: ironrdp::connector::Config::relative_mouse_input
++
++use anyhow::Context as _;
++use ironrdp::input::MouseButton;
++use ironrdp::pdu::input::fast_path::FastPathInputEvent;
++use ironrdp::pdu::input::mouse_rel::{MouseRelPdu, PointerRelFlags};
++use wasm_bindgen::JsValue;
++
++use crate::error::IronError;
++
++/// The fast-path relative pointer event a `relative_mouse_event` value asks for.
++pub(crate) fn event(value: &JsValue) -> Result<FastPathInputEvent, IronError> {
++    let field = |name: &str| {
++        js_sys::Reflect::get(value, &JsValue::from_str(name))
++            .map_err(|error| anyhow::anyhow!("get property `{name}`: {error:?}"))
++    };
++    if !value.is_object() {
++        return Err(anyhow::anyhow!("relative_mouse_event expects an object").into());
++    }
++
++    let button = field("button")?;
++    if button.is_undefined() {
++        return Ok(FastPathInputEvent::MouseEventRel(MouseRelPdu {
++            flags: PointerRelFlags::MOVE,
++            x_delta: delta(&field("dx")?, "dx")?,
++            y_delta: delta(&field("dy")?, "dy")?,
++        }));
++    }
++
++    let button = button
++        .as_f64()
++        .filter(|number| number.is_finite())
++        .and_then(|number| u8::try_from(f64_to_i32(number)).ok())
++        .and_then(MouseButton::from_web_button)
++        .context("relative_mouse_event: `button` must be 0 to 4")?;
++    let mut flags = match button {
++        MouseButton::Left => PointerRelFlags::BUTTON1,
++        MouseButton::Right => PointerRelFlags::BUTTON2,
++        MouseButton::Middle => PointerRelFlags::BUTTON3,
++        MouseButton::X1 => PointerRelFlags::XBUTTON1,
++        MouseButton::X2 => PointerRelFlags::XBUTTON2,
++    };
++    if field("pressed")?.as_bool().unwrap_or(false) {
++        flags |= PointerRelFlags::DOWN;
++    }
++    Ok(FastPathInputEvent::MouseEventRel(MouseRelPdu {
++        flags,
++        x_delta: 0,
++        y_delta: 0,
++    }))
++}
++
++/// A move's `dx` or `dy`: whole units, kept in the 16 bits the event has; none is no move.
++fn delta(value: &JsValue, name: &str) -> Result<i16, IronError> {
++    if value.is_undefined() {
++        return Ok(0);
++    }
++    let number = value
++        .as_f64()
++        .filter(|number| number.is_finite())
++        .with_context(|| format!("relative_mouse_event: `{name}` must be a number"))?;
++    let clamped = f64_to_i32(number).clamp(i32::from(i16::MIN), i32::from(i16::MAX));
++    Ok(i16::try_from(clamped).expect("clamped to the i16 range"))
++}
++
++#[expect(
++    clippy::as_conversions,
++    clippy::cast_possible_truncation,
++    reason = "a saturating float to integer conversion, rounded"
++)]
++fn f64_to_i32(number: f64) -> i32 {
++    number.round() as i32
++}
++
++#[cfg(all(test, target_arch = "wasm32"))]
++pub(crate) mod tests {
++    use core::cell::RefCell;
++
++    use futures_channel::mpsc;
++    use futures_util::future::{Either, select};
++    use gloo_net::websocket::futures::WebSocket;
++    use iron_remote_desktop::{DesktopSize, Extension, IronError as _, Session as _, SessionBuilder as _};
++    use ironrdp::connector;
++    use ironrdp::connector::connection_activation::ConnectionActivationFactory;
++    use ironrdp::pdu::gcc::RdpVersion;
++    use ironrdp::pdu::input::fast_path::{FastPathInput, FastPathInputEvent};
++    use ironrdp::pdu::input::mouse_rel::{MouseRelPdu, PointerRelFlags};
++    use ironrdp::pdu::mcs::{DisconnectProviderUltimatum, DisconnectReason, McsMessage};
++    use ironrdp::pdu::rdp::capability_sets::InputFlags;
++    use ironrdp::pdu::x224::X224;
++    use ironrdp_futures::bytes::BytesMut;
++    use wasm_bindgen::{JsCast as _, JsValue};
++    use wasm_bindgen_test::wasm_bindgen_test;
++    use web_sys::HtmlCanvasElement;
++
++    use crate::session::{SecurityConfig, Session, SessionBuilder, build_config};
++
++    pub(crate) const USER_CHANNEL_ID: u16 = 1002;
++    pub(crate) const IO_CHANNEL_ID: u16 = 1003;
++    pub(crate) const SHARE_ID: u32 = 0x0001_0000;
++
++    /// A session over a fake websocket, as the connection sequence leaves it with these server input flags.
++    pub(crate) struct TestSession {
++        pub(crate) session: Session,
++        /// What the session writes to the server.
++        pub(crate) written: mpsc::UnboundedReceiver<Vec<u8>>,
++        socket: JsValue,
++        restore: js_sys::Function,
++    }
++
++    impl TestSession {
++        pub(crate) fn new(input_flags: InputFlags) -> Self {
++            let fixture = js_sys::Function::new_no_args(
++                r#"
++                const previousContext = globalThis.CanvasRenderingContext2D;
++                globalThis.CanvasRenderingContext2D = class {};
++                const socket = {
++                    readyState: 1,
++                    listeners: new Map(),
++                    addEventListener(type, listener) { this.listeners.set(type, listener); },
++                    removeEventListener() {},
++                    close() {},
++                    dispatchEvent() {},
++                    emit(data) { this.listeners.get("message")({ data }); },
++                };
++                return {
++                    socket,
++                    canvas: { getContext() { return new CanvasRenderingContext2D(); } },
++                    restore() {
++                        if (previousContext === undefined) delete globalThis.CanvasRenderingContext2D;
++                        else globalThis.CanvasRenderingContext2D = previousContext;
++                    },
++                };
++                "#,
++            )
++            .call0(&JsValue::NULL)
++            .expect("create browser fixture");
++            let get = |name| js_sys::Reflect::get(&fixture, &JsValue::from_str(name)).expect("read browser fixture");
++            let socket = get("socket");
++            let websocket = WebSocket::try_from(socket.clone().unchecked_into::<web_sys::WebSocket>())
++                .expect("create WebSocket adapter");
++            let (reader, _writer) = futures_util::AsyncReadExt::split(websocket);
++
++            let (writer_tx, written) = mpsc::unbounded();
++            let (input_events_tx, input_events_rx) = mpsc::unbounded();
++            let desktop_size = connector::DesktopSize {
++                width: 1920,
++                height: 1080,
++            };
++            let config = build_config(
++                String::new(),
++                String::new(),
++                None,
++                "ironrdp-web-test".to_owned(),
++                DesktopSize {
++                    width: 1920,
++                    height: 1080,
++                },
++                false,
++                SecurityConfig {
++                    enable_credssp: true,
++                    enable_standard_rdp_security: false,
++                },
++            );
++            let session = Session {
++                desktop_size,
++                input_database: RefCell::new(ironrdp::input::Database::new()),
++                writer_tx,
++                input_events_tx,
++                render_canvas: get("canvas").unchecked_into::<HtmlCanvasElement>(),
++                set_cursor_style_callback: js_sys::Function::new_no_args(""),
++                set_cursor_style_callback_context: JsValue::NULL,
++                audio_playback_callback: None,
++                drive_request_callback: None,
++                camera_callback: None,
++                camera: None,
++                monitor_layout_callback: None,
++                pointer_position_callback: None,
++                input_events_rx: RefCell::new(Some(input_events_rx)),
++                rdp_reader: RefCell::new(Some((reader, BytesMut::new()))),
++                clipboard: RefCell::new(Some(None)),
++                printer: RefCell::new(Some(None)),
++                connection_result: RefCell::new(Some(connector::ConnectionResult {
++                    io_channel_id: IO_CHANNEL_ID,
++                    user_channel_id: USER_CHANNEL_ID,
++                    message_channel_id: None,
++                    share_id: SHARE_ID,
++                    static_channels: ironrdp_svc::StaticChannelSet::new(),
++                    desktop_size,
++                    input_flags,
++                    enable_server_pointer: false,
++                    pointer_software_rendering: false,
++                    refresh_rect_support: false,
++                    suppress_output_support: false,
++                    window_support_level: None,
++                    monitor_layout: None,
++                    network_characteristics: None,
++                    activation_factory: ConnectionActivationFactory::new(config, IO_CHANNEL_ID, USER_CHANNEL_ID),
++                    compression_type: None,
++                    server_rdp_version: RdpVersion::V10_12,
++                })),
++            };
++            Self {
++                session,
++                written,
++                socket,
++                restore: get("restore").unchecked_into(),
++            }
++        }
++
++        /// Runs the session: it first takes the input already given, then the server ends it.
++        pub(crate) async fn run_until_the_server_ends_it(&self) {
++            let socket = self.socket.clone();
++            let emit: js_sys::Function = js_sys::Reflect::get(&socket, &JsValue::from_str("emit"))
++                .expect("read message emitter")
++                .unchecked_into();
++            wasm_bindgen_futures::spawn_local(async move {
++                gloo_timers::future::TimeoutFuture::new(20).await;
++                emit.call1(&socket, &js_sys::Uint8Array::from(disconnect().as_slice()).buffer())
++                    .expect("deliver disconnect");
++            });
++            let result = select(
++                Box::pin(self.session.run()),
++                Box::pin(gloo_timers::future::TimeoutFuture::new(5_000)),
++            )
++            .await;
++            match result {
++                Either::Left((Ok(_), _)) => {}
++                Either::Left((Err(error), _)) => panic!("session failed: {}", error.backtrace()),
++                Either::Right(_) => panic!("session timed out"),
++            }
++        }
++
++        /// The fast-path input events the session sent to the server.
++        pub(crate) fn input_sent(&mut self) -> Vec<FastPathInputEvent> {
++            let mut events = Vec::new();
++            while let Ok(frame) = self.written.try_recv() {
++                if let Ok(input) = ironrdp_core::decode::<FastPathInput>(&frame) {
++                    events.extend(input.input_events().iter().cloned());
++                }
++            }
++            events
++        }
++    }
++
++    impl Drop for TestSession {
++        fn drop(&mut self) {
++            self.restore.call0(&JsValue::NULL).expect("restore canvas context");
++        }
++    }
++
++    pub(crate) fn disconnect() -> Vec<u8> {
++        ironrdp_core::encode_vec(&X224(McsMessage::DisconnectProviderUltimatum(
++            DisconnectProviderUltimatum::from_reason(DisconnectReason::ProviderInitiated),
++        )))
++        .expect("encode disconnect")
++    }
++
++    /// The value of a `relative_mouse_event` extension, from JavaScript.
++    pub(crate) fn js(source: &str) -> JsValue {
++        js_sys::Function::new_no_args(&format!("return {source};"))
++            .call0(&JsValue::NULL)
++            .expect("evaluate the value")
++    }
++
++    pub(crate) fn relative(flags: PointerRelFlags, x_delta: i16, y_delta: i16) -> FastPathInputEvent {
++        FastPathInputEvent::MouseEventRel(MouseRelPdu {
++            flags,
++            x_delta,
++            y_delta,
++        })
++    }
++
++    #[wasm_bindgen_test]
++    fn the_builder_extension_turns_relative_mouse_input_on_and_off() {
++        let builder = SessionBuilder::create().extension(Extension::create("relative_mouse".to_owned(), JsValue::TRUE));
++        assert!(builder.0.borrow().relative_mouse);
++
++        let builder = builder.extension(Extension::create("relative_mouse".to_owned(), JsValue::FALSE));
++        assert!(!builder.0.borrow().relative_mouse);
++    }
++
++    #[wasm_bindgen_test]
++    async fn moves_and_buttons_reach_the_server_as_relative_pointer_events() {
++        // oracle: spec MS-RDPBCGR 2.2.8.1.2.2.7 (TS_FP_RELPOINTER_EVENT): PTRFLAGS_MOVE 0x0800, PTRFLAGS_DOWN 0x8000,
++        // PTRFLAGS_BUTTON1 (left) 0x1000, BUTTON2 (right) 0x2000, BUTTON3 (middle) 0x4000, PTRXFLAGS_BUTTON1 0x0001,
++        // PTRXFLAGS_BUTTON2 0x0002; xDelta and yDelta are signed 16-bit.
++        let mut test = TestSession::new(InputFlags::MOUSE_RELATIVE);
++        for value in [
++            "{ dx: 12, dy: -7 }",
++            "{ dx: 0.6, dy: -40000 }",
++            "{ button: 0, pressed: true }",
++            "{ button: 0, pressed: false }",
++            "{ button: 2, pressed: true }",
++            "{ button: 1, pressed: true }",
++            "{ button: 4, pressed: true }",
++            "{ button: 3, pressed: false }",
++        ] {
++            let sent = test
++                .session
++                .invoke_extension(Extension::create("relative_mouse_event".to_owned(), js(value)))
++                .unwrap_or_else(|error| panic!("{value}: {}", error.backtrace()));
++            assert_eq!(sent, JsValue::TRUE, "{value}");
++        }
++        test.run_until_the_server_ends_it().await;
++
++        assert_eq!(
++            test.input_sent(),
++            [
++                relative(PointerRelFlags::MOVE, 12, -7),
++                relative(PointerRelFlags::MOVE, 1, i16::MIN),
++                relative(PointerRelFlags::DOWN | PointerRelFlags::BUTTON1, 0, 0),
++                relative(PointerRelFlags::BUTTON1, 0, 0),
++                relative(PointerRelFlags::DOWN | PointerRelFlags::BUTTON2, 0, 0),
++                relative(PointerRelFlags::DOWN | PointerRelFlags::BUTTON3, 0, 0),
++                relative(PointerRelFlags::DOWN | PointerRelFlags::XBUTTON2, 0, 0),
++                relative(PointerRelFlags::XBUTTON1, 0, 0),
++            ]
++        );
++    }
++
++    #[wasm_bindgen_test]
++    fn a_value_that_is_no_event_is_an_error() {
++        let test = TestSession::new(InputFlags::MOUSE_RELATIVE);
++        for value in ["7", "{ button: 9, pressed: true }", "{ dx: 'far' }"] {
++            let result = test
++                .session
++                .invoke_extension(Extension::create("relative_mouse_event".to_owned(), js(value)));
++            assert!(result.is_err(), "{value}");
++        }
++    }
++}
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index 1e2dfc63e03af878bcb6d01f8aa788e515e34144..86a2a7fabb977cae02b74d66103562d1a7e84122 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -126,6 +126,8 @@ struct SessionBuilderInner {
+     keyboard_layout: u32,
+     /// Hangar: the `pointer_position` extension (pointer_position.rs).
+     pointer_position_callback: Option<js_sys::Function>,
++    /// Hangar: the `relative_mouse` extension (relative_mouse.rs).
++    relative_mouse: bool,
+ }
+ 
+ impl Default for SessionBuilderInner {
+@@ -188,6 +190,7 @@ impl Default for SessionBuilderInner {
+             monitor_layout_callback: None,
+             keyboard_layout: 0,
+             pointer_position_callback: None,
++            relative_mouse: false,
+         }
+     }
+ }
+@@ -420,6 +423,8 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             |pointer_position: JsValue| {
+                 self.0.borrow_mut().pointer_position_callback = pointer_position.dyn_into::<js_sys::Function>().ok();
+             };
++            // Hangar: announce relative mouse input (relative_mouse.rs).
++            |relative_mouse: bool| { self.0.borrow_mut().relative_mouse = relative_mouse };
+             |client_name: String| {
+                 if !client_name.is_empty() {
+                     self.0.borrow_mut().client_name = client_name;
+@@ -659,6 +664,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+ 
+         let enable_server_pointer = self.0.borrow().enable_server_pointer;
+         config.enable_server_pointer = enable_server_pointer;
++        config.relative_mouse_input = self.0.borrow().relative_mouse;
+         config.keyboard_layout = self.0.borrow().keyboard_layout;
+ 
+         if let Some(performance_flags) = self.0.borrow().performance_flags {
+@@ -1792,6 +1798,12 @@ impl iron_remote_desktop::Session for Session {
+                 drop(camera_wanted);
+                 return Ok(JsValue::from(self.camera()?.wanted()));
+             };
++            // Hangar: a relative mouse move or button (relative_mouse.rs).
++            |relative_mouse_event: JsValue| {
++                let event = relative_mouse::event(&relative_mouse_event)?;
++                self.h_send_inputs(smallvec::smallvec![event])?;
++                return Ok(JsValue::TRUE);
++            };
+             |drive_reply: JsValue| {
+                 let reply = DriveReply::from_js(drive_reply).map_err(IronError::from)?;
+                 self.input_events_tx
+@@ -3987,3 +3999,6 @@ mod monitor_layout_tests;
+ 
+ #[path = "pointer_position.rs"]
+ mod pointer_position;
++
++#[path = "relative_mouse.rs"]
++mod relative_mouse;
+diff --git a/web-client/iron-remote-desktop-rdp/src/main.ts b/web-client/iron-remote-desktop-rdp/src/main.ts
+index 4cadd8c2c97a4027497e374a63b602dfbc0bf591..269243463ba56e1e189777843823beb5eb457cff 100644
+--- a/web-client/iron-remote-desktop-rdp/src/main.ts
++++ b/web-client/iron-remote-desktop-rdp/src/main.ts
+@@ -250,6 +250,7 @@ export function displayUpdates(allow: boolean): Extension {
+ // --- Hangar ---
+ 
+ export { pointerPosition } from './pointerPosition';
++export { relativeMouse, relativeMouseButton, relativeMouseMove } from './relativeMouse';
+ 
+ // --- RDCleanPath ---
+ 
+diff --git a/web-client/iron-remote-desktop-rdp/src/relativeMouse.test.ts b/web-client/iron-remote-desktop-rdp/src/relativeMouse.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cb382ed3e31df69188521a567b98a3df15bde3b6
+--- /dev/null
++++ b/web-client/iron-remote-desktop-rdp/src/relativeMouse.test.ts
+@@ -0,0 +1,46 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++
++const captured = vi.hoisted(() => ({
++    extensions: [] as Array<{ name: string; value: unknown }>,
++}));
++
++vi.mock('../../../crates/ironrdp-web/pkg/ironrdp_web', () => ({
++    default: vi.fn(),
++    setup: vi.fn(),
++    DesktopSize: class {},
++    DeviceEvent: class {},
++    InputTransaction: class {},
++    SessionBuilder: class {},
++    ClipboardData: class {},
++    RdpFile: class {},
++    Extension: class {
++        constructor(name: string, value: unknown) {
++            captured.extensions.push({ name, value });
++        }
++    },
++}));
++
++import { relativeMouse, relativeMouseButton, relativeMouseMove } from './main';
++
++describe('relative mouse extensions', () => {
++    beforeEach(() => {
++        captured.extensions.length = 0;
++    });
++
++    it('announces relative mouse input at connection', () => {
++        // oracle: crates/ironrdp-web/src/relative_mouse.rs, builder extension `relative_mouse` (a boolean).
++        relativeMouse(true);
++        expect(captured.extensions).toEqual([{ name: 'relative_mouse', value: true }]);
++    });
++
++    it('sends moves and buttons as the session extension the session turns into relative pointer events', () => {
++        // oracle: crates/ironrdp-web/src/relative_mouse.rs, session extension `relative_mouse_event`:
++        // { dx, dy } or { button, pressed } with buttons numbered like MouseEvent.button.
++        relativeMouseMove(12, -7);
++        relativeMouseButton(2, true);
++        expect(captured.extensions).toEqual([
++            { name: 'relative_mouse_event', value: { dx: 12, dy: -7 } },
++            { name: 'relative_mouse_event', value: { button: 2, pressed: true } },
++        ]);
++    });
++});
+diff --git a/web-client/iron-remote-desktop-rdp/src/relativeMouse.ts b/web-client/iron-remote-desktop-rdp/src/relativeMouse.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3413de05c28f1e9e335df7788c753e0107d0ad5
+--- /dev/null
++++ b/web-client/iron-remote-desktop-rdp/src/relativeMouse.ts
+@@ -0,0 +1,28 @@
++// Hangar: relative mouse input (crates/ironrdp-web/src/relative_mouse.rs).
++
++import { Extension } from '../../../crates/ironrdp-web/pkg/ironrdp_web';
++
++/**
++ * Announces relative mouse input (RDP 10.12) when the session connects. The server takes it when its input
++ * flags include `INPUT_FLAG_MOUSE_RELATIVE` (0x0080); send `relativeMouseMove` and `relativeMouseButton` only
++ * then: a server that did not announce them may end the session on one (Windows 10 does).
++ */
++export function relativeMouse(enable: boolean): Extension {
++    return new Extension('relative_mouse', enable);
++}
++
++/**
++ * Moves the pointer by (`dx`, `dy`) units of mouse movement, as a relative pointer event (a captured mouse's
++ * `movementX` and `movementY`). Whole units, -32768 to 32767. A session extension (`invokeExtension`).
++ */
++export function relativeMouseMove(dx: number, dy: number): Extension {
++    return new Extension('relative_mouse_event', { dx, dy });
++}
++
++/**
++ * Presses or releases a button, as a relative pointer event (no position): `button` as `MouseEvent.button`
++ * numbers it (0 left, 1 middle, 2 right, 3 back, 4 forward). A session extension (`invokeExtension`).
++ */
++export function relativeMouseButton(button: number, pressed: boolean): Extension {
++    return new Extension('relative_mouse_event', { button, pressed });
++}
