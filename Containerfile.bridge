@@ -20,14 +20,19 @@ ARG GO_IMAGE=docker.io/library/golang:${GO_VERSION}-alpine
 ARG BASE_IMAGE=gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
-ARG TARGETOS
-ARG TARGETARCH
-ARG BRIDGE_VERSION=dev
 WORKDIR /src
 COPY bridge/go.mod bridge/go.sum ./
 RUN go mod download
+# Declared after the download, whose layer then depends on neither the target
+# nor the version: a release reuses CI's.
+ARG TARGETOS
+ARG TARGETARCH
+ARG BRIDGE_VERSION=dev
 COPY bridge/ ./
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+# Go's build cache is a cache mount, not part of the layer: CI's layer cache
+# stays small, and a local rebuild reuses it.
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags "-s -w -X main.version=${BRIDGE_VERSION}" \
       -o /out/hangar-guest-bridge ./cmd/hangar-guest-bridge
 

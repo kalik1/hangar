@@ -13,6 +13,7 @@ import React from 'react';
 import { useHistory } from 'react-router-dom';
 import * as A from '../../api/actions';
 import { useHangar } from '../../api/data';
+import { consoleKindOfTab } from '../../console';
 import { isTemplate, key, pendingRestart, powerState } from '../../model/vm';
 import { hrefFor } from '../../shell/nav';
 import { useK8s } from '../../shell/settings';
@@ -57,7 +58,9 @@ export function VmPage({ namespace, name, tab }: { namespace: string; name: stri
     ['events', 'Events'],
     ...(k8s ? ([['kubernetes', 'Kubernetes']] as [string, string][]) : []),
   ];
-  const current = tab === 'serial' ? 'console' : tabs.some(([id]) => id === tab) ? (tab as string) : 'summary';
+  // Each console kind has its own path (console, serial, …): all of them are the Console tab.
+  const shownKind = tpl ? undefined : consoleKindOfTab(tab);
+  const current = shownKind ? 'console' : tabs.some(([id]) => id === tab) ? (tab as string) : 'summary';
   const stuck = stuckMoveOf(vm, d);
   // A restart of a VM whose disk move cannot end boots the blank disk: no "Restart now" then.
   const restart = stuck ? undefined : pendingRestart(vm);
@@ -131,7 +134,7 @@ export function VmPage({ namespace, name, tab }: { namespace: string; name: stri
       </Box>
       <Box sx={current === 'console' ? { flex: 1, minHeight: 44 + CONSOLE_MIN, display: 'flex', flexDirection: 'column' } : { flex: 1, p: 2 }}>
         {current === 'summary' && <SummaryTab vm={vm} />}
-        {current === 'console' && <ConsoleTab vm={vm} p={p} serial={tab === 'serial'} />}
+        {current === 'console' && shownKind && <ConsoleTab vm={vm} p={p} kind={shownKind} />}
         {current === 'guest' && <GuestTab vm={vm} />}
         {current === 'files' && <FilesTab vm={vm} />}
         {current === 'configure' && <ConfigureTab vm={vm} />}
