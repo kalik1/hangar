@@ -135,6 +135,28 @@ history keeps growing, the tasks keep being followed.
     open downloads IronRDP ("Loading the remote desktop client"); where it
     cannot load (Headlamp desktop) the console says the remote desktop is
     unavailable here. A viewer sees the type in the switch, disabled.
+  - Remote desktop availability: before the sign-in, the console asks the
+    guest bridge's `rdpprobe` whether the VM answers RDP (a kind's `check`
+    in `console/kinds.ts`, run by `useConsoleAvailability` while a console
+    of the VM is shown: at once, every 15 s, at once again when the VM
+    restarts or its port changes; the bridge keeps answers 30 s). While it
+    checks, and when the VM does not answer, the console's place says why
+    (RDP off for the VM, no address yet, nothing on the port, no answer in
+    time, not an RDP server, no guest bridge) with "Open the RDP settings"
+    (Configure, `#rdp`); a VM that does not run is left to the console,
+    which offers to power it on; a role without `rdpprobe`, or a failed
+    check, never blocks it. Once a console has been shown for the VM and
+    its instance, a later failed check does not take it away
+    (`useShownAvailability`). The switch lights the RDP button when the VM
+    answers, with the address and port; a viewer, who may not connect,
+    reads it in the disabled button's tooltip. The Actions menu offers
+    "Open remote desktop" only for VMs with RDP on.
+  - Configure → Remote desktop (RDP): Automatic (on for Windows guests by
+    Hangar's guest OS detection, off for others), On or Off, and the port
+    (empty: 3389), as the VM's annotations `hangar.magesgate.com/rdp` and
+    `hangar.magesgate.com/rdp-port` (`model/rdp.ts`); read-only for users
+    who cannot patch the VM. The guest bridge reads them with the same
+    rule: both test it on `bridge/internal/rdp/testdata/settings.json`.
   - Clipboard sharing (Configure → Clipboard sharing, or the wizard's last
     step): a KubeVirt hook sidecar (feature gate `Sidecar`, KubeVirt's
     sidecar-shim image, a script in the ConfigMap `hangar-clipboard-hook`
@@ -760,7 +782,14 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
   pod IP with masquerade binding, else the guest agent's first address)
   and port, whatever the client asks, and opens the tunnel only after a
   valid X.224 Connection Confirm: it is not a TCP proxy into the cluster.
-  Any bridge pod serves it (no forwarding to the VM's host). The guest's
+  The port and whether to connect at all are the VM's settings (its
+  VirtualMachine's annotations, read for each session and probe): with RDP
+  off, by the VM's choice or because the guest is not Windows, the bridge
+  never connects. The OS detection is the plugin's, without the library
+  image's hint, which the bridge cannot read. `rdpprobe` checks with one
+  X.224 exchange (no TLS, no sign-in) and keeps the answer 30 s per VM
+  instance, address and port. Any bridge pod serves both (no forwarding
+  to the VM's host); `rdpprobe` answers for a VM that does not run too. The guest's
   certificate is accepted without a prompt (the browser to bridge leg is
   Kubernetes', the rest stays in the cluster network); its SHA-256 is
   logged per session, the content never.

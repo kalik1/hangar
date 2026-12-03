@@ -127,9 +127,9 @@ Controls a user's role does not allow are disabled with the reason.
 `hangar-vm-admin` may create Secrets, only to keep a VM's cloud-init user
 data when it is longer than KubeVirt takes inline (2,048 bytes); no role
 reads, lists or changes Secrets. With the guest bridge (below),
-`hangar-viewer` also reads what a VM's guest agent reports,
-`hangar-vm-operator` opens remote desktops, and `hangar-guest-admin` gives
-the files inside VMs.
+`hangar-viewer` also reads what a VM's guest agent reports and whether it
+answers remote desktop, `hangar-vm-operator` opens remote desktops, and
+`hangar-guest-admin` gives the files inside VMs.
 
 ```bash
 kubectl apply -f distribution/rbac.yaml
@@ -176,13 +176,14 @@ filesystems). Hangar's guest bridge gives the rest, and the files inside
 the VM, to the users RBAC allows: a DaemonSet in `hangar-system` (image
 `ghcr.io/kalik1/hangar-guest-bridge:<version>`, amd64 and arm64) that
 serves an aggregated API, `subresources.hangar.magesgate.com/v1alpha1`,
-with three subresources of KubeVirt's `virtualmachineinstances`:
+with four subresources of KubeVirt's `virtualmachineinstances`:
 
 | Subresource | Verbs | Role |
 |---|---|---|
 | `guestinfo` | get | `hangar-viewer` (and the roles that include it) |
 | `guestfiles` | get, create, update, delete | `hangar-guest-admin` |
 | `rdp` | get (a websocket) | `hangar-vm-operator` (and `hangar-vm-admin`) |
+| `rdpprobe` | get | `hangar-viewer` (and the roles that include it) |
 
 The API server checks the user's RBAC on the subresource, as for KubeVirt's
 own (`virtualmachineinstances/vnc`); the bridge builds every guest command
@@ -204,8 +205,9 @@ sockets, under the kubelet's `/var/lib/kubelet/pods` (read-only): it runs as
 root with only the `DAC_OVERRIDE` capability, as `spc_t` under SELinux, with
 the runtime's default seccomp filter, not privileged (the namespace's Pod Security level is `privileged`, as the node
 agent needs too). A call for a VM on another host goes to the bridge pod of
-that host; the remote desktop (`rdp`) is served by any bridge pod, which
-dials the VM over the cluster network. The bridge makes its own CA and serving certificate (the Secret
+that host; the remote desktop (`rdp`, `rdpprobe`) is served by any bridge
+pod, which dials the VM over the cluster network. The bridge reads the VMIs
+and the VMs (their remote desktop settings). The bridge makes its own CA and serving certificate (the Secret
 `hangar-guest-bridge-tls`) and sets the APIService's `caBundle`; it needs no
 cert-manager. Each pod requests 10m CPU and 64 MiB of memory (limit
 128 MiB).
@@ -228,9 +230,10 @@ is gone too.
 The console's third type, **Remote desktop (RDP)**, is a full RDP client in
 the browser (IronRDP's web client, downloaded the first time one opens). It
 reaches the VM through the cluster API only: the guest bridge's `rdp`
-subresource tunnels the session (IronRDP's RDCleanPath protocol) to port
-3389 of the VM's own address, its pod IP with the default NAT (masquerade)
-adapter, or else the first address its guest agent reports. You sign in
+subresource tunnels the session (IronRDP's RDCleanPath protocol) to the
+RDP port (3389 unless the VM sets another) of the VM's own address, its pod
+IP with the default NAT (masquerade) adapter, or else the first address its
+guest agent reports. You sign in
 with an account of the guest in a form on the console's screen: the user
 name is remembered per VM in your browser, the password is never stored
 and is typed for each connection. The sign-in (Network Level
@@ -238,6 +241,19 @@ Authentication) runs between your browser and the guest; the bridge never
 sees it. The picture uses H.264 where the browser decodes it (WebCodecs),
 and RDP's other codecs elsewhere. One connection at a time; when a session
 ends the console says why and offers Reconnect.
+
+Before you sign in, the console checks whether the VM answers RDP (the
+bridge's `rdpprobe`: one exchange with the guest's RDP server, no sign-in)
+and, when it does not, says why: RDP off for the VM, no address yet,
+nothing on the port, no answer in time, not an RDP server. The console type
+switch lights up when the VM answers; viewers see it too. Each VM's
+**Configure → Remote desktop (RDP)** section sets it (users who may edit
+the VM; read-only for others), as annotations of the VirtualMachine:
+
+| Annotation | Values |
+|---|---|
+| `hangar.magesgate.com/rdp` | `auto` (the default): on for Windows guests (Hangar's guest OS detection: the guest agent, else the VM's OS annotations, preference or labels), off for others; `on`; `off`. With RDP off the bridge never connects to the VM. |
+| `hangar.magesgate.com/rdp-port` | the guest's RDP port, 1 to 65535; 3389 when absent |
 
 It needs the guest bridge (above), the role `hangar-vm-operator` (or
 `hangar-vm-admin`), and in a Windows guest (Pro, Enterprise, Education or
@@ -260,7 +276,8 @@ Server; Home has no RDP server):
 Windows desktop editions have one interactive session: signing in over RDP
 locks the VM's own screen (the graphical console shows the lock screen),
 and signing in there ends the RDP session. Linux guests work on a best
-effort basis with an RDP server on port 3389 that speaks TLS:
+effort basis, with RDP switched on in Configure, and an RDP server that
+speaks TLS:
 gnome-remote-desktop (recommended), or xrdp with `security_layer=tls`
 (xrdp opens a session of its own). On Headlamp desktop the remote desktop
 client may not load: the console then says it is unavailable there.
