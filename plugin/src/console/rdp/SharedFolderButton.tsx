@@ -23,6 +23,8 @@ export function SharedFolderButton({
   setting,
   connected,
   sessionHasDrive,
+  container,
+  onOpenChange,
 }: {
   share: SharedFolder;
   vmName: string;
@@ -31,6 +33,10 @@ export function SharedFolderButton({
   connected: boolean;
   /** The open session announced the drive (it started with the setting on). */
   sessionHasDrive: boolean;
+  /** Where the panel opens: the fullscreen element in fullscreen (null: the page). */
+  container?: HTMLElement | null;
+  /** The panel opened or closed (fullscreen keeps the toolbar shown while it is open). */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const t = useTokens();
   const [anchor, setAnchor] = React.useState<HTMLElement | null>(null);
@@ -38,6 +44,11 @@ export function SharedFolderButton({
   React.useEffect(() => {
     if (!usable) setAnchor(null);
   }, [usable]);
+  React.useEffect(() => {
+    onOpenChange?.(!!anchor);
+    // On the panel's state only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchor]);
   if (share.unavailable || (!setting && !sessionHasDrive)) return null;
 
   const tooltip = !connected
@@ -66,6 +77,7 @@ export function SharedFolderButton({
         open={!!anchor}
         anchorEl={anchor}
         onClose={() => setAnchor(null)}
+        container={container}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
         transformOrigin={{ vertical: 'top', horizontal: 'right' }}
         slotProps={{

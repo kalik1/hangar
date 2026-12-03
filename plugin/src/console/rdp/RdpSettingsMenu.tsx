@@ -30,6 +30,7 @@ export function RdpSettingsMenu({
   diagnostics,
   onDiagnostics,
   unavailable = {},
+  container,
 }: {
   anchorEl: HTMLElement | null;
   onClose: () => void;
@@ -42,6 +43,8 @@ export function RdpSettingsMenu({
   onDiagnostics: (on: boolean) => void;
   /** Options this browser or guest cannot have, with why: shown disabled. */
   unavailable?: Partial<Record<RdpOption, string>>;
+  /** Where the menu goes in the page (a fullscreen console); the page's body otherwise. */
+  container?: HTMLElement | null;
 }) {
   const t = useTokens();
   const shown = RDP_OPTION_KEYS.filter(k => RDP_OPTIONS[k].offered);
@@ -56,6 +59,7 @@ export function RdpSettingsMenu({
       open={!!anchorEl}
       anchorEl={anchorEl}
       onClose={onClose}
+      container={container ?? undefined}
       anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
       transformOrigin={{ vertical: 'top', horizontal: 'right' }}
       slotProps={{

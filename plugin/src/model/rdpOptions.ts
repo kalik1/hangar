@@ -94,8 +94,8 @@ export const RDP_OPTIONS = {
     default: true,
     applies: 'now',
     label: 'Capture the mouse in fullscreen',
-    help: 'Fullscreen also captures the mouse.',
-    offered: false,
+    help: 'Capture mouse also makes the console fullscreen.',
+    offered: true,
   },
 } satisfies Record<string, RdpOptionSpec>;
 

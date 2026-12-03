@@ -107,6 +107,23 @@ describe('the IronRDP session configuration', () => {
     });
   });
 
+  it("tells the console where the VM moves its pointer, where the build has Hangar's pointer-position patch", () => {
+    const moves: [number, number][] = [];
+    const withPointer = { ...backend, pointerPosition: (cb: (x: number, y: number) => void) => ({ ext: 'pointer_position', cb }) };
+    const r = recorder();
+    sessionConfig(r.builder as any, withPointer, { ...options, onPointerPosition: (x, y) => moves.push([x, y]) });
+    const ext = extensions(r.calls).find(e => (e as { ext: string }).ext === 'pointer_position') as { cb: (x: number, y: number) => void };
+    ext.cb(960, 540);
+    expect(moves).toEqual([[960, 540]]);
+    // Without the patch, or without a listener, it is not asked for.
+    const plain = recorder();
+    sessionConfig(plain.builder as any, backend, { ...options, onPointerPosition: () => undefined });
+    expect(extensions(plain.calls)).not.toContainEqual(expect.objectContaining({ ext: 'pointer_position' }));
+    const none = recorder();
+    sessionConfig(none.builder as any, withPointer, options);
+    expect(extensions(none.calls)).not.toContainEqual(expect.objectContaining({ ext: 'pointer_position' }));
+  });
+
   describe('sound', () => {
     const withSound = { ...backend, audioPlayback: (cb: unknown) => ({ ext: 'audio_playback', cb }) };
     const play = () => undefined;
@@ -240,5 +257,70 @@ describe('the remote desktop following the console', () => {
     const { desktop } = await connected();
     resizeThrows = true;
     expect(() => desktop.resize({ width: 1024, height: 768, scale: 100 })).not.toThrow();
+  });
+});
+
+/** A connected desktop whose 1920×1080 picture is shown at 960×540 from (100, 50); `moves` is what IronRDP's
+ * mousemove handler (getMousePos in iron-remote-desktop.svelte) makes of the console's moves. */
+async function pictured() {
+  const { desktop, canvas } = await connected();
+  canvas.width = 1920;
+  canvas.height = 1080;
+  canvas.getBoundingClientRect = () => ({ left: 100, top: 50, width: 960, height: 540, right: 1060, bottom: 590, x: 100, y: 50, toJSON: () => '' });
+  const moves: [number, number][] = [];
+  canvas.addEventListener('mousemove', e => {
+    const r = canvas.getBoundingClientRect();
+    moves.push([Math.round((e.clientX - r.left) * (canvas.width / r.width)), Math.round((e.clientY - r.top) * (canvas.height / r.height))]);
+  });
+  const el = canvas.getRootNode() instanceof ShadowRoot ? ((canvas.getRootNode() as ShadowRoot).host as HTMLElement) : null;
+  return { desktop, canvas, el: el!, moves };
+}
+
+describe("the remote desktop's picture and pointer", () => {
+  it('knows its pixels and where it is shown, and moves the VM pointer to a desktop pixel through IronRDP', async () => {
+    const { desktop, moves } = await pictured();
+    expect(desktop.geometry()).toEqual({ desktop: { width: 1920, height: 1080 }, shown: { left: 100, top: 50, width: 960, height: 540 } });
+    desktop.moveMouse(0, 0);
+    desktop.moveMouse(1919, 1079);
+    desktop.moveMouse(961, 3);
+    expect(moves).toEqual([
+      [0, 0],
+      [1919, 1079],
+      [961, 3],
+    ]);
+    desktop.dispose();
+  });
+
+  it('captures the mouse with Pointer Lock on the picture, the raw movement where the browser has it', async () => {
+    const { desktop, canvas, el } = await pictured();
+    const asked: unknown[] = [];
+    canvas.requestPointerLock = function (this: HTMLCanvasElement, o?: { unadjustedMovement?: boolean }) {
+      // As the browser's: a method of the element.
+      if (this !== canvas) throw new TypeError('Illegal invocation');
+      asked.push(o);
+      if (o?.unadjustedMovement) return Promise.reject(new DOMException('no raw input', 'NotSupportedError'));
+      Object.defineProperty(document, 'pointerLockElement', { value: el, configurable: true });
+      return Promise.resolve();
+    } as typeof canvas.requestPointerLock;
+    expect(desktop.pointerLocked()).toBe(false);
+    await desktop.lockPointer({ unadjustedMovement: true });
+    expect(asked).toEqual([{ unadjustedMovement: true }, undefined]);
+    expect(desktop.pointerLocked()).toBe(true);
+    Object.defineProperty(document, 'pointerLockElement', { value: null, configurable: true });
+    desktop.dispose();
+  });
+
+  it("reports the VM pointer's CSS cursor now and when IronRDP changes it", async () => {
+    const { desktop, canvas } = await pictured();
+    canvas.style.cursor = 'default';
+    const seen: string[] = [];
+    const stop = desktop.watchPointer(css => seen.push(css));
+    canvas.style.cursor = 'none';
+    await settle();
+    stop();
+    canvas.style.cursor = 'default';
+    await settle();
+    expect(seen).toEqual(['default', 'none']);
+    desktop.dispose();
   });
 });

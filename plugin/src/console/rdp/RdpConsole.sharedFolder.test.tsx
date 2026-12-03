@@ -146,9 +146,13 @@ beforeEach(() => {
   vmWith();
 });
 
+const requestFullscreen = HTMLElement.prototype.requestFullscreen;
+
 afterEach(() => {
   localStorage.clear();
   delete (window as any).showDirectoryPicker;
+  HTMLElement.prototype.requestFullscreen = requestFullscreen;
+  Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true });
 });
 
 describe('the shared folder', () => {
@@ -213,6 +217,25 @@ describe('the shared folder', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Disconnect' })).toHaveProperty('disabled', true));
     expect(shareButton()!.disabled).toBe(true);
+  });
+
+  it('in fullscreen, its panel opens inside the fullscreen console, like Clipboard and Settings', async () => {
+    (window as any).showDirectoryPicker = vi.fn();
+    sharedFolderOn();
+    HTMLElement.prototype.requestFullscreen = function (this: HTMLElement) {
+      Object.defineProperty(document, 'fullscreenElement', { value: this, configurable: true });
+      document.dispatchEvent(new Event('fullscreenchange'));
+      return Promise.resolve();
+    };
+    render(<RdpConsole namespace="vms" name="win" cluster="main" ironrdp={ironrdp} />);
+    await signIn();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }));
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeTruthy());
+    fireEvent.click(shareButton()!);
+    const shell = screen.getByRole('region', { name: 'Remote desktop of win', hidden: true });
+    expect(shell.contains(screen.getByRole('dialog', { name: 'Shared folder' }))).toBe(true);
   });
 
   it('turned on during a session: the button waits for the next connection', async () => {

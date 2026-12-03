@@ -1,0 +1,429 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kalik1 <milleniumbug89@hotmail.com>
+Date: Thu, 3 Dec 2026 08:40:48 +0100
+Subject: [PATCH] hangar: tell JavaScript where the server puts the pointer
+
+A server moves the pointer itself when an application in the session
+does (SetCursorPos: a game centring the pointer under its camera, a
+dialog snapping it to its default button), with a pointer position
+update. The web client drew no pointer of its own and dropped these
+("Not applicable for web").
+
+A page that captures the mouse with Pointer Lock and moves the remote
+pointer with absolute positions keeps its own idea of where the pointer
+is, and needs these updates to stay in step with the server. The new
+pointer_position builder extension takes a function (x, y), called in
+desktop pixels for every update; pointerPosition() in
+iron-remote-desktop-rdp creates it. Without the extension nothing
+changes.
+
+The Hangar code is in crates/ironrdp-web/src/pointer_position.rs, with a
+session test: fast-path pointer position updates reach the callback.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../ironrdp-web/src/monitor_layout_tests.rs   |   1 +
+ crates/ironrdp-web/src/pointer_position.rs    | 220 ++++++++++++++++++
+ crates/ironrdp-web/src/session.rs             |  17 +-
+ .../iron-remote-desktop-rdp/src/main.ts       |   4 +
+ .../src/pointerPosition.test.ts               |  43 ++++
+ .../src/pointerPosition.ts                    |  12 +
+ 6 files changed, 295 insertions(+), 2 deletions(-)
+ create mode 100644 crates/ironrdp-web/src/pointer_position.rs
+ create mode 100644 web-client/iron-remote-desktop-rdp/src/pointerPosition.test.ts
+ create mode 100644 web-client/iron-remote-desktop-rdp/src/pointerPosition.ts
+
+diff --git a/crates/ironrdp-web/src/monitor_layout_tests.rs b/crates/ironrdp-web/src/monitor_layout_tests.rs
+index 1e608c34b584634b866e1df6db71d81e58df775b..28f1aec2461ae1aefeca8772c14361861c16bab5 100644
+--- a/crates/ironrdp-web/src/monitor_layout_tests.rs
++++ b/crates/ironrdp-web/src/monitor_layout_tests.rs
+@@ -168,6 +168,7 @@ async fn callback_receives_initial_changed_and_reactivated_layouts() {
+         camera_callback: None,
+         camera: None,
+         monitor_layout_callback: Some(callback),
++        pointer_position_callback: None,
+         input_events_rx: RefCell::new(Some(input_events_rx)),
+         // The connection sequence already read the first frame, so the session must read it before the socket.
+         rdp_reader: RefCell::new(Some((reader, BytesMut::from(leftover.as_slice())))),
+diff --git a/crates/ironrdp-web/src/pointer_position.rs b/crates/ironrdp-web/src/pointer_position.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..35d3efe1b19a934b9aed3b9ba570210f776b2d87
+--- /dev/null
++++ b/crates/ironrdp-web/src/pointer_position.rs
+@@ -0,0 +1,220 @@
++//! Hangar: the server's pointer position, told to JavaScript.
++//!
++//! A server moves the pointer itself when an application in the session does (`SetCursorPos` on Windows: a game
++//! centring the pointer under its camera, a dialog snapping it to its default button), with a pointer position
++//! update ([MS-RDPBCGR] 2.2.9.1.1.4.2, fast-path 2.2.9.1.2.1.6). The web client draws no pointer of its own, so it
++//! used to drop these. A page that captures the mouse (Pointer Lock) and moves the remote pointer with absolute
++//! positions keeps its own idea of where the pointer is, and needs them to stay in step with the server.
++//!
++//! The `pointer_position` extension takes a function `(x, y)`, called with desktop pixels for every update.
++
++use tracing::warn;
++use wasm_bindgen::JsValue;
++
++/// Tells `callback`, when there is one, that the server put the pointer at (`x`, `y`).
++pub(crate) fn report(callback: Option<&js_sys::Function>, x: u16, y: u16) {
++    let Some(callback) = callback else {
++        return;
++    };
++    if let Err(error) = callback.call2(&JsValue::NULL, &JsValue::from(x), &JsValue::from(y)) {
++        warn!(?error, "Pointer position callback failed");
++    }
++}
++
++#[cfg(all(test, target_arch = "wasm32"))]
++mod tests {
++    use core::cell::RefCell;
++
++    use futures_channel::mpsc;
++    use futures_util::future::{Either, select};
++    use gloo_net::websocket::futures::WebSocket;
++    use iron_remote_desktop::{DesktopSize, Extension, IronError as _, Session as _, SessionBuilder as _};
++    use ironrdp::connector;
++    use ironrdp::connector::connection_activation::ConnectionActivationFactory;
++    use ironrdp::pdu::fast_path::{EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode};
++    use ironrdp::pdu::gcc::RdpVersion;
++    use ironrdp::pdu::mcs::{DisconnectProviderUltimatum, DisconnectReason, McsMessage};
++    use ironrdp::pdu::rdp::capability_sets::InputFlags;
++    use ironrdp::pdu::x224::X224;
++    use ironrdp_futures::bytes::BytesMut;
++    use wasm_bindgen::{JsCast as _, JsValue};
++    use wasm_bindgen_test::wasm_bindgen_test;
++    use web_sys::HtmlCanvasElement;
++
++    use crate::session::{SecurityConfig, Session, SessionBuilder, build_config};
++
++    const USER_CHANNEL_ID: u16 = 1002;
++    const IO_CHANNEL_ID: u16 = 1003;
++
++    /// A fast-path pointer position update (TS_FP_POINTERPOSATTRIBUTE).
++    fn pointer_position_update(x: u16, y: u16) -> Vec<u8> {
++        let position = [x.to_le_bytes(), y.to_le_bytes()].concat();
++        let update = FastPathUpdatePdu {
++            fragmentation: Fragmentation::Single,
++            update_code: UpdateCode::PositionPointer,
++            compression_flags: None,
++            compression_type: None,
++            data: &position,
++        };
++        let update = ironrdp_core::encode_vec(&update).expect("encode pointer position update");
++        let header = FastPathHeader::new(EncryptionFlags::empty(), update.len());
++        [
++            ironrdp_core::encode_vec(&header).expect("encode fast-path header"),
++            update,
++        ]
++        .concat()
++    }
++
++    #[wasm_bindgen_test]
++    fn the_extension_takes_a_function() {
++        let callback = js_sys::Function::new_no_args("");
++        let builder =
++            SessionBuilder::create().extension(Extension::create("pointer_position".to_owned(), callback.into()));
++        assert!(builder.0.borrow().pointer_position_callback.is_some());
++
++        let builder =
++            SessionBuilder::create().extension(Extension::create("pointer_position".to_owned(), JsValue::TRUE));
++        assert!(builder.0.borrow().pointer_position_callback.is_none());
++    }
++
++    #[wasm_bindgen_test]
++    async fn the_callback_receives_each_server_pointer_position() {
++        // oracle: spec MS-RDPBCGR 2.2.9.1.2.1.6 defines the fast-path pointer position update (xPos, yPos).
++        let fixture = js_sys::Function::new_no_args(
++            r#"
++            const previousContext = globalThis.CanvasRenderingContext2D;
++            globalThis.CanvasRenderingContext2D = class {};
++            const socket = {
++                readyState: 1,
++                listeners: new Map(),
++                addEventListener(type, listener) { this.listeners.set(type, listener); },
++                removeEventListener() {},
++                close() {},
++                dispatchEvent() {},
++                emit(data) { this.listeners.get("message")({ data }); },
++            };
++            const positions = [];
++            return {
++                socket,
++                positions,
++                callback: (x, y) => positions.push([x, y]),
++                canvas: { getContext() { return new CanvasRenderingContext2D(); } },
++                restore() {
++                    if (previousContext === undefined) delete globalThis.CanvasRenderingContext2D;
++                    else globalThis.CanvasRenderingContext2D = previousContext;
++                },
++            };
++            "#,
++        )
++        .call0(&JsValue::NULL)
++        .expect("create browser fixture");
++        let get = |name| js_sys::Reflect::get(&fixture, &JsValue::from_str(name)).expect("read browser fixture");
++        let socket = get("socket");
++        let emit: js_sys::Function = js_sys::Reflect::get(&socket, &JsValue::from_str("emit"))
++            .expect("read message emitter")
++            .unchecked_into();
++        let websocket = WebSocket::try_from(socket.clone().unchecked_into::<web_sys::WebSocket>())
++            .expect("create WebSocket adapter");
++        let (reader, _writer) = futures_util::AsyncReadExt::split(websocket);
++
++        let first = pointer_position_update(960, 540);
++        for frame in [
++            pointer_position_update(0, 1079),
++            ironrdp_core::encode_vec(&X224(McsMessage::DisconnectProviderUltimatum(
++                DisconnectProviderUltimatum::from_reason(DisconnectReason::ProviderInitiated),
++            )))
++            .expect("encode disconnect"),
++        ] {
++            emit.call1(&socket, &js_sys::Uint8Array::from(frame.as_slice()).buffer())
++                .expect("deliver server frame");
++        }
++
++        let (writer_tx, _writer_rx) = mpsc::unbounded();
++        let (input_events_tx, input_events_rx) = mpsc::unbounded();
++        let desktop_size = connector::DesktopSize {
++            width: 1920,
++            height: 1080,
++        };
++        let config = build_config(
++            String::new(),
++            String::new(),
++            None,
++            "ironrdp-web-test".to_owned(),
++            DesktopSize {
++                width: 1920,
++                height: 1080,
++            },
++            false,
++            SecurityConfig {
++                enable_credssp: true,
++                enable_standard_rdp_security: false,
++            },
++        );
++        let session = Session {
++            desktop_size,
++            input_database: RefCell::new(ironrdp::input::Database::new()),
++            writer_tx,
++            input_events_tx,
++            render_canvas: get("canvas").unchecked_into::<HtmlCanvasElement>(),
++            set_cursor_style_callback: js_sys::Function::new_no_args(""),
++            set_cursor_style_callback_context: JsValue::NULL,
++            audio_playback_callback: None,
++            drive_request_callback: None,
++            camera_callback: None,
++            camera: None,
++            monitor_layout_callback: None,
++            pointer_position_callback: Some(get("callback").unchecked_into()),
++            input_events_rx: RefCell::new(Some(input_events_rx)),
++            // The connection sequence already read the first frame, so the session must read it before the socket.
++            rdp_reader: RefCell::new(Some((reader, BytesMut::from(first.as_slice())))),
++            clipboard: RefCell::new(Some(None)),
++            printer: RefCell::new(Some(None)),
++            connection_result: RefCell::new(Some(connector::ConnectionResult {
++                io_channel_id: IO_CHANNEL_ID,
++                user_channel_id: USER_CHANNEL_ID,
++                message_channel_id: None,
++                share_id: 0x0001_0000,
++                static_channels: ironrdp_svc::StaticChannelSet::new(),
++                desktop_size,
++                input_flags: InputFlags::empty(),
++                // The pointer updates are processed only with the server's pointer on (the web client's default).
++                enable_server_pointer: true,
++                pointer_software_rendering: false,
++                refresh_rect_support: false,
++                suppress_output_support: false,
++                window_support_level: None,
++                monitor_layout: None,
++                network_characteristics: None,
++                activation_factory: ConnectionActivationFactory::new(config, IO_CHANNEL_ID, USER_CHANNEL_ID),
++                compression_type: None,
++                server_rdp_version: RdpVersion::V5_PLUS,
++            })),
++        };
++
++        let result = select(
++            Box::pin(session.run()),
++            Box::pin(gloo_timers::future::TimeoutFuture::new(5_000)),
++        )
++        .await;
++        get("restore")
++            .unchecked_into::<js_sys::Function>()
++            .call0(&JsValue::NULL)
++            .expect("restore canvas context");
++        match result {
++            Either::Left((Ok(_), _)) => {}
++            Either::Left((Err(error), _)) => panic!("session failed: {}", error.backtrace()),
++            Either::Right(_) => panic!("session timed out"),
++        }
++
++        let observed: Vec<Vec<f64>> = js_sys::Array::from(&get("positions"))
++            .iter()
++            .map(|p| {
++                js_sys::Array::from(&p)
++                    .iter()
++                    .map(|v| v.as_f64().expect("numeric coordinate"))
++                    .collect()
++            })
++            .collect();
++        assert_eq!(observed, [vec![960.0, 540.0], vec![0.0, 1079.0]]);
++    }
++}
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index 6a785497cef164dffc2812410f9663e7b453cf06..1e2dfc63e03af878bcb6d01f8aa788e515e34144 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -124,6 +124,8 @@ struct SessionBuilderInner {
+     monitor_layout: Option<MonitorLayout>,
+     monitor_layout_callback: Option<js_sys::Function>,
+     keyboard_layout: u32,
++    /// Hangar: the `pointer_position` extension (pointer_position.rs).
++    pointer_position_callback: Option<js_sys::Function>,
+ }
+ 
+ impl Default for SessionBuilderInner {
+@@ -185,6 +187,7 @@ impl Default for SessionBuilderInner {
+             monitor_layout: None,
+             monitor_layout_callback: None,
+             keyboard_layout: 0,
++            pointer_position_callback: None,
+         }
+     }
+ }
+@@ -413,6 +416,10 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             |monitor_layout_callback: JsValue| {
+                 self.0.borrow_mut().monitor_layout_callback = monitor_layout_callback.dyn_into::<js_sys::Function>().ok();
+             };
++            // Hangar: a function (x, y) told where the server puts the pointer; anything else turns it off.
++            |pointer_position: JsValue| {
++                self.0.borrow_mut().pointer_position_callback = pointer_position.dyn_into::<js_sys::Function>().ok();
++            };
+             |client_name: String| {
+                 if !client_name.is_empty() {
+                     self.0.borrow_mut().client_name = client_name;
+@@ -668,6 +675,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+ 
+         let monitor_layout = self.0.borrow().monitor_layout.clone();
+         let monitor_layout_callback = self.0.borrow().monitor_layout_callback.clone();
++        let pointer_position_callback = self.0.borrow().pointer_position_callback.clone();
+         if let Some(layout) = monitor_layout {
+             config.desktop_size = layout.desktop_size;
+             config.monitor_layout = Some(ironrdp::pdu::gcc::ClientMonitorData {
+@@ -839,6 +847,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             camera,
+             monitor_layout_callback,
+             drive_request_callback,
++            pointer_position_callback,
+ 
+             input_events_rx: RefCell::new(Some(input_events_rx)),
+             rdp_reader: RefCell::new(Some((rdp_reader, leftover))),
+@@ -1002,6 +1011,7 @@ pub(crate) struct Session {
+     camera: Option<crate::camera::CameraSink>,
+     monitor_layout_callback: Option<js_sys::Function>,
+     drive_request_callback: Option<js_sys::Function>,
++    pointer_position_callback: Option<js_sys::Function>,
+ 
+     // Consumed when `run` is called
+     input_events_rx: RefCell<Option<mpsc::UnboundedReceiver<RdpInputEvent>>>,
+@@ -1473,8 +1483,8 @@ impl iron_remote_desktop::Session for Session {
+                     ActiveStageOutput::PointerHidden => {
+                         self.set_cursor_style(CursorStyle::Hidden)?;
+                     }
+-                    ActiveStageOutput::PointerPosition { .. } => {
+-                        // Not applicable for web.
++                    ActiveStageOutput::PointerPosition { x, y } => {
++                        pointer_position::report(self.pointer_position_callback.as_ref(), x, y);
+                     }
+                     ActiveStageOutput::PointerBitmap(pointer) => {
+                         let fitted = crate::cursor::fit(&pointer)?;
+@@ -3974,3 +3984,6 @@ mod tests {
+ #[cfg(test)]
+ #[path = "monitor_layout_tests.rs"]
+ mod monitor_layout_tests;
++
++#[path = "pointer_position.rs"]
++mod pointer_position;
+diff --git a/web-client/iron-remote-desktop-rdp/src/main.ts b/web-client/iron-remote-desktop-rdp/src/main.ts
+index b0e1d07a5b38beea6ff7d4826080d5bcdf6cd6af..4cadd8c2c97a4027497e374a63b602dfbc0bf591 100644
+--- a/web-client/iron-remote-desktop-rdp/src/main.ts
++++ b/web-client/iron-remote-desktop-rdp/src/main.ts
+@@ -247,6 +247,10 @@ export function displayUpdates(allow: boolean): Extension {
+     return new Extension('display_updates', allow);
+ }
+ 
++// --- Hangar ---
++
++export { pointerPosition } from './pointerPosition';
++
+ // --- RDCleanPath ---
+ 
+ export { RDCleanPathErrorCode } from './RDCleanPathErrorCode';
+diff --git a/web-client/iron-remote-desktop-rdp/src/pointerPosition.test.ts b/web-client/iron-remote-desktop-rdp/src/pointerPosition.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..12c8319b6249ced8b5d1ce58406e0c5f5b8b885d
+--- /dev/null
++++ b/web-client/iron-remote-desktop-rdp/src/pointerPosition.test.ts
+@@ -0,0 +1,43 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++
++const captured = vi.hoisted(() => ({
++    extensions: [] as Array<{ name: string; value: unknown }>,
++}));
++
++vi.mock('../../../crates/ironrdp-web/pkg/ironrdp_web', () => ({
++    default: vi.fn(),
++    setup: vi.fn(),
++    DesktopSize: class {},
++    DeviceEvent: class {},
++    InputTransaction: class {},
++    SessionBuilder: class {},
++    ClipboardData: class {},
++    RdpFile: class {},
++    Extension: class {
++        constructor(name: string, value: unknown) {
++            captured.extensions.push({ name, value });
++        }
++    },
++}));
++
++import { pointerPosition } from './main';
++
++describe('pointer position extension', () => {
++    beforeEach(() => {
++        captured.extensions.length = 0;
++    });
++
++    it('hands the callback to the session, which calls it with the server position', () => {
++        // oracle: crates/ironrdp-web/src/pointer_position.rs calls the function with (x, y) in desktop pixels.
++        const callback = vi.fn();
++        pointerPosition(callback);
++
++        const extension = captured.extensions[0];
++        expect(extension.name).toBe('pointer_position');
++        if (typeof extension.value !== 'function') {
++            throw new Error('pointer position extension must be a function');
++        }
++        extension.value(960, 540);
++        expect(callback).toHaveBeenCalledWith(960, 540);
++    });
++});
+diff --git a/web-client/iron-remote-desktop-rdp/src/pointerPosition.ts b/web-client/iron-remote-desktop-rdp/src/pointerPosition.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b2d27af6107ab50f732c07287e9c927bafd9fb01
+--- /dev/null
++++ b/web-client/iron-remote-desktop-rdp/src/pointerPosition.ts
+@@ -0,0 +1,12 @@
++// Hangar: the server's pointer position (crates/ironrdp-web/src/pointer_position.rs).
++
++import { Extension } from '../../../crates/ironrdp-web/pkg/ironrdp_web';
++
++/**
++ * Calls `callback(x, y)`, in desktop pixels, each time the server moves the pointer itself: an application in the
++ * session moved it (a game centring it under its camera, a dialog snapping it to its default button).
++ * A page that captures the mouse and sends absolute positions keeps its own pointer in step with it.
++ */
++export function pointerPosition(callback: (x: number, y: number) => void): Extension {
++    return new Extension('pointer_position', callback);
++}
