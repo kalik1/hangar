@@ -70,6 +70,8 @@ function fakeUserInteraction() {
       };
     },
     setVisibility: () => undefined,
+    setScale: () => undefined,
+    resize: () => undefined,
     ctrlAltDel: () => undefined,
     shutdown: () => endSession?.(),
     invokeExtension: (e: { driveReply?: DriveReply }) => {

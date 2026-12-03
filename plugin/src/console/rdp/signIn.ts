@@ -1,7 +1,8 @@
 /*
- * What the remote desktop's sign-in keeps, and the size it asks for. The
- * user name is remembered per VM in this browser, next to the console's
- * other per-VM choices; the password is never stored anywhere.
+ * What the remote desktop's sign-in keeps. The user name is remembered per
+ * VM in this browser, next to the console's other per-VM choices; the
+ * password is never stored anywhere. (The size a connection asks for:
+ * autoResolution.ts.)
  */
 
 type KeyValue = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -66,20 +67,8 @@ export function writeCoolUntil(key: string, until: number, s: KeyValue | null = 
   }
 }
 
+/** A desktop's size in pixels. */
 export interface DesktopSize {
   width: number;
   height: number;
-}
-
-const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
-
-/**
- * The desktop size a connection asks for, kept for its whole life: the
- * console's screen in CSS pixels, 640–8192 × 480–8192, with an even width
- * (RDP's monitor layout wants one); 1280 × 800 while the screen has no size.
- */
-export function connectionDesktopSize(screen: DesktopSize | null): DesktopSize {
-  if (!screen || screen.width <= 0 || screen.height <= 0) return { width: 1280, height: 800 };
-  const width = clamp(Math.round(screen.width), 640, 8192);
-  return { width: width - (width % 2), height: clamp(Math.round(screen.height), 480, 8192) };
 }

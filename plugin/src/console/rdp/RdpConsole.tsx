@@ -3,9 +3,11 @@
  * guest bridge's rdp subresource, through Headlamp's proxy and auth. The
  * user signs in with the guest's own account in a form on the screen; the
  * user name is remembered per VM in this browser, the password is never
- * stored. One connection at a time, at a fixed size; when a session ends,
- * an overlay says why and offers Reconnect, which leads back to the
- * sign-in: nothing reconnects on its own (session.ts, manualConnect).
+ * stored. One connection at a time; while automatic resolution is on, the
+ * guest's desktop follows the console's size (useAutoResolution.ts). When
+ * a session ends, an overlay says why and offers Reconnect, which leads
+ * back to the sign-in: nothing reconnects on its own (session.ts,
+ * manualConnect).
  * Connect waits a few seconds after a session ended (the guest is still
  * closing it), also across a reload or in another tab of this browser; a
  * connection whose websocket gets nothing for a while is closed.
@@ -13,9 +15,11 @@
  * (useRdpClipboard.ts). The settings menu holds the console's options,
  * built-in, then the VM's defaults, then the user's choices for this VM in
  * this browser (useRdpSettings.ts): a connection opens with the settings of
- * the moment, and a change it cannot take offers to reconnect. With the
- * Shared folder option on, in Chrome and Edge, a folder of this computer is
- * shared with the VM for the session (useSharedFolder.ts).
+ * the moment, and a change it cannot take offers to reconnect.
+ * The guest's sound plays through Web Audio (useRdpSound.ts), started by
+ * the Connect click, with Mute in the toolbar. With the Shared folder
+ * option on, in Chrome and Edge, a folder of this computer is shared with
+ * the VM for the session (useSharedFolder.ts).
  */
 
 import Box from '@mui/material/Box';
@@ -37,6 +41,7 @@ import {
   StatusReadout,
   ToolbarDivider,
   ToolbarSpacer,
+  ToolButton,
   ToolTextButton,
 } from '../parts';
 import { rdpPath } from '../paths';
@@ -49,7 +54,6 @@ import { RdpSettingsMenu } from './RdpSettingsMenu';
 import { DIAGNOSTICS_LOG_LEVEL, readDiagnostics, settingsKey, writeDiagnostics } from './settings';
 import { SharedFolderButton } from './SharedFolderButton';
 import {
-  connectionDesktopSize,
   coolDownKey,
   DesktopSize,
   readCoolUntil,
@@ -59,8 +63,10 @@ import {
   writeUserName,
 } from './signIn';
 import { headlampSocket, SocketWatch, watchSocket } from './socket';
+import { useAutoResolution } from './useAutoResolution';
 import { useRdpClipboard } from './useRdpClipboard';
 import { useRdpSettings } from './useRdpSettings';
+import { useRdpSound } from './useRdpSound';
 import { useSharedFolder } from './useSharedFolder';
 
 /** The remote desktop's session options (kinds.ts): cool-down and stall timeout. */
@@ -72,12 +78,6 @@ const GOODBYE_MS = 2000;
 export interface Credentials {
   username: string;
   password: string;
-}
-
-/** The size of the console's screen in CSS pixels; null while hidden. */
-function screenOf(el: HTMLElement | null): DesktopSize | null {
-  const r = el?.getBoundingClientRect();
-  return r && r.width > 0 && r.height > 0 ? { width: r.width, height: r.height } : null;
 }
 
 /**
@@ -153,6 +153,8 @@ export function RdpConsole(props: RdpConsoleProps) {
   live.current = { autoFocus, settings: settings.values };
   const [clipAnchor, setClipAnchor] = React.useState<HTMLElement | null>(null);
   const clip = useRdpClipboard({ screenRef, desktop: () => desktopRef.current, vmName: name });
+  const sound = useRdpSound();
+  const autoResolution = useAutoResolution(screenRef, settings.values.autoResolution);
   const share = useSharedFolder(ironrdp.backend);
 
   const active = session.phase === 'connecting' || session.phase === 'connected';
@@ -194,6 +196,7 @@ export function RdpConsole(props: RdpConsoleProps) {
     let opened = false;
     let desktop: RemoteDesktop | null = null;
     let watch: SocketWatch | null = null;
+    let stopFollowing: (() => void) | undefined;
     byUser.current = false;
     setDisconnecting(false);
     clip.session();
@@ -219,7 +222,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         return;
       }
       try {
-        desktop = await mountRemoteDesktop(host, ironrdp, { clipboard: clip.hooks });
+        desktop = await mountRemoteDesktop(host, ironrdp, { clipboard: clip.hooks, onDesktopSize: setResolution });
         if (disposed) {
           desktop.dispose();
           return;
@@ -231,14 +234,17 @@ export function RdpConsole(props: RdpConsoleProps) {
         progress();
         watch = watchSocket(socket.url, { progress });
         socketWatch.current = watch;
+        const asked = autoResolution.connectionDesktop();
         const open = await desktop
           .connect({
             ...socket,
             destination: name,
             username: creds.username,
             password: creds.password,
-            desktopSize: connectionDesktopSize(screenOf(host)),
+            desktopSize: asked,
+            scale: asked.scale,
             settings: options,
+            audio: sound.player.available ? sound.player.play : undefined,
             drive,
           })
           .finally(() => {
@@ -254,6 +260,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         clearTimeout(stall);
         dispatch({ type: 'opened', epoch });
         setResolution(open.desktopSize);
+        stopFollowing = autoResolution.follow(desktop, asked);
         if (live.current.autoFocus) desktop.focus();
         let message: string;
         try {
@@ -269,6 +276,7 @@ export function RdpConsole(props: RdpConsoleProps) {
     return () => {
       disposed = true;
       clearTimeout(stall);
+      stopFollowing?.();
       desktop?.shutdown();
       // A connection that has not opened (stalled, or left) is closed at
       // once; an open session first says goodbye to the guest.
@@ -281,6 +289,7 @@ export function RdpConsole(props: RdpConsoleProps) {
       setSessionSettings(null);
       setFocused(false);
       clip.ended();
+      sound.player.stop();
       if (drive) share.ended();
     };
     // A new connection per epoch; the rest is read through refs.
@@ -302,6 +311,8 @@ export function RdpConsole(props: RdpConsoleProps) {
 
   const signIn = (c: Credentials) => {
     credentials.current = c;
+    // Browsers start a page's sound only from a click: this one.
+    if (live.current.settings.audio) sound.player.start();
     dispatch({ type: 'connect' });
   };
 
@@ -345,6 +356,8 @@ export function RdpConsole(props: RdpConsoleProps) {
     : clip.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
   const canType = view.interactive;
   const notConnected = 'Available when the remote desktop is connected';
+  // The session's sound as it opened; before one, as the next one will.
+  const soundOn = sound.player.available && (sessionSettings ?? settings.values).audio;
 
   return (
     <ConsoleShell label={`Remote desktop of ${name}`} minHeight={props.minHeight}>
@@ -376,6 +389,22 @@ export function RdpConsole(props: RdpConsoleProps) {
           aria-haspopup="dialog"
           aria-expanded={!!clipAnchor}
           tooltip={clip.status.tooltip}
+        />
+        <ToolButton
+          icon={sound.muted ? 'mdi:volume-off' : 'mdi:volume-high'}
+          label="Mute"
+          pressed={sound.muted}
+          disabled={!soundOn}
+          tooltip={
+            !sound.player.available
+              ? 'This browser plays no sound'
+              : !soundOn
+              ? 'Sound is off in the settings'
+              : sound.muted
+              ? "The VM's sound is muted. Unmute"
+              : "Mute the VM's sound"
+          }
+          onClick={() => sound.setMuted(!sound.muted)}
         />
         <SharedFolderButton
           share={share}
