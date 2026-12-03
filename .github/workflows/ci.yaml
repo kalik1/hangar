@@ -148,11 +148,12 @@ jobs:
       - name: The plugin folder and the tarball carry IronRDP
         run: |
           build="$(node scripts/gen-ironrdp.mjs --print)"
+          # Listed once: grep -q in a pipe could end tar early (pipefail).
+          tar -tzvf hangar-headlamp-plugin-*.tar.gz | tee "${RUNNER_TEMP}/tarball.txt"
           for f in iron-remote-desktop.js iron-remote-desktop-rdp.js ironrdp_web_bg.wasm; do
             test -s "dist/ironrdp/${build}/${f}"
-            tar -tzf hangar-headlamp-plugin-*.tar.gz | grep -qx "[^/]*/ironrdp/${build}/${f}"
+            grep -q " [^/ ]*/ironrdp/${build}/${f}\$" "${RUNNER_TEMP}/tarball.txt"
           done
-          tar -tzvf hangar-headlamp-plugin-*.tar.gz
 
       # The image and the release use these files as they are.
       - name: Keep the built plugin

@@ -113,7 +113,8 @@ toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$src/rust-toolchain.toml")"
 # crates/ironrdp-web has its own rust-toolchain.toml without a channel (it
 # would mean "stable"); upstream's xtask runs wasm-pack under the root one.
 export RUSTUP_TOOLCHAIN="$toolchain"
-if ! rustup target list --installed --toolchain "$toolchain" 2>/dev/null | grep -qx wasm32-unknown-unknown; then
+targets="$(rustup target list --installed --toolchain "$toolchain" 2>/dev/null || true)"
+if ! grep -qx wasm32-unknown-unknown <<<"$targets"; then
   cmd="rustup toolchain install $toolchain --profile minimal --target wasm32-unknown-unknown"
   $install_tools || fail "Rust $toolchain with the wasm32-unknown-unknown target is missing: $cmd"
   $cmd
