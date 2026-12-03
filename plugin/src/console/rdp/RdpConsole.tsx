@@ -13,7 +13,9 @@
  * (useRdpClipboard.ts). The settings menu holds the console's options,
  * built-in, then the VM's defaults, then the user's choices for this VM in
  * this browser (useRdpSettings.ts): a connection opens with the settings of
- * the moment, and a change it cannot take offers to reconnect.
+ * the moment, and a change it cannot take offers to reconnect. With the
+ * Shared folder option on, in Chrome and Edge, a folder of this computer is
+ * shared with the VM for the session (useSharedFolder.ts).
  */
 
 import Box from '@mui/material/Box';
@@ -45,6 +47,7 @@ import { connectError, sessionEnd } from './endReason';
 import { pastedPicture } from './hostClipboard';
 import { RdpSettingsMenu } from './RdpSettingsMenu';
 import { DIAGNOSTICS_LOG_LEVEL, readDiagnostics, settingsKey, writeDiagnostics } from './settings';
+import { SharedFolderButton } from './SharedFolderButton';
 import {
   connectionDesktopSize,
   coolDownKey,
@@ -58,6 +61,7 @@ import {
 import { headlampSocket, SocketWatch, watchSocket } from './socket';
 import { useRdpClipboard } from './useRdpClipboard';
 import { useRdpSettings } from './useRdpSettings';
+import { useSharedFolder } from './useSharedFolder';
 
 /** The remote desktop's session options (kinds.ts): cool-down and stall timeout. */
 const SESSION = resolveKind('rdp').session;
@@ -149,6 +153,7 @@ export function RdpConsole(props: RdpConsoleProps) {
   live.current = { autoFocus, settings: settings.values };
   const [clipAnchor, setClipAnchor] = React.useState<HTMLElement | null>(null);
   const clip = useRdpClipboard({ screenRef, desktop: () => desktopRef.current, vmName: name });
+  const share = useSharedFolder(ironrdp.backend);
 
   const active = session.phase === 'connecting' || session.phase === 'connected';
   const connected = session.phase === 'connected';
@@ -192,6 +197,8 @@ export function RdpConsole(props: RdpConsoleProps) {
     byUser.current = false;
     setDisconnecting(false);
     clip.session();
+    // The shared folder's drive, announced when the session opens with the setting on.
+    const drive = options.sharedFolder ? share.session(r => desktop?.driveReply(r) ?? false) : undefined;
     const fail = (e: unknown) => {
       if (!disposed) dispatch({ type: 'failed', epoch, message: connectError(e), now: Date.now() });
     };
@@ -232,6 +239,7 @@ export function RdpConsole(props: RdpConsoleProps) {
             password: creds.password,
             desktopSize: connectionDesktopSize(screenOf(host)),
             settings: options,
+            drive,
           })
           .finally(() => {
             if (credentials.current === creds) credentials.current = null;
@@ -273,6 +281,7 @@ export function RdpConsole(props: RdpConsoleProps) {
       setSessionSettings(null);
       setFocused(false);
       clip.ended();
+      if (drive) share.ended();
     };
     // A new connection per epoch; the rest is read through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -368,6 +377,13 @@ export function RdpConsole(props: RdpConsoleProps) {
           aria-expanded={!!clipAnchor}
           tooltip={clip.status.tooltip}
         />
+        <SharedFolderButton
+          share={share}
+          vmName={name}
+          setting={settings.values.sharedFolder}
+          connected={connected}
+          sessionHasDrive={!!sessionSettings?.sharedFolder}
+        />
         <ToolTextButton
           icon="mdi:cog-outline"
           label="Settings"
@@ -455,6 +471,7 @@ export function RdpConsole(props: RdpConsoleProps) {
         onReconnect={reconnectNow}
         diagnostics={diagnostics}
         onDiagnostics={showDiagnostics}
+        unavailable={share.unavailable ? { sharedFolder: share.unavailable } : undefined}
       />
     </ConsoleShell>
   );

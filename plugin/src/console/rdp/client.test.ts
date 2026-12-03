@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { builtInRdpSettings } from '../../model/rdpOptions';
-import { RDP_PROTOCOL, sessionConfig } from './client';
+import { RDP_PROTOCOL, sessionConfig, SHARED_FOLDER_DEVICE_ID } from './client';
 
 /** IronRDP's ConfigBuilder, recording each call. */
 function recorder() {
@@ -60,6 +60,35 @@ describe('the IronRDP session configuration', () => {
     const r = recorder();
     sessionConfig(r.builder as any, {}, options);
     expect(r.calls.some(([m]) => m === 'withExtension')).toBe(false);
+  });
+
+  describe('the shared folder', () => {
+    const withDrives = {
+      ...backend,
+      drives: (list: unknown) => ({ ext: 'drives', list }),
+      driveRequestCallback: (cb: unknown) => ({ ext: 'drive_request_callback', cb }),
+    };
+    const request = () => undefined;
+    const on = { ...builtInRdpSettings(), sharedFolder: true };
+
+    it('with the setting on, announces the drive and takes its requests', () => {
+      const r = recorder();
+      sessionConfig(r.builder as any, withDrives, { ...options, settings: on, drive: { name: 'Hangar', request } });
+      expect(extensions(r.calls)).toEqual([
+        { ext: 'gfx_h264', on: true },
+        { ext: 'drives', list: [{ deviceId: SHARED_FOLDER_DEVICE_ID, name: 'Hangar' }] },
+        { ext: 'drive_request_callback', cb: request },
+      ]);
+    });
+
+    it('announces none with the setting off (the default), in a browser that cannot share one, or a build without drives', () => {
+      const cases = [
+        sessionConfig(recorder().builder as any, withDrives, { ...options, drive: { name: 'Hangar', request } }),
+        sessionConfig(recorder().builder as any, withDrives, { ...options, settings: on }),
+        sessionConfig(recorder().builder as any, backend, { ...options, settings: on, drive: { name: 'Hangar', request } }),
+      ] as { built: [string, unknown][] }[];
+      for (const c of cases) expect(extensions(c.built)).toEqual([{ ext: 'gfx_h264', on: true }]);
+    });
   });
 
   it('the subprotocol is the one the guest bridge selects', () => {

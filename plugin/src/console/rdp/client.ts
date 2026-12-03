@@ -9,6 +9,7 @@
 import type { RdpConsoleSettings } from '../../model/rdpOptions';
 import type { IronRdp, IronRdpBackend } from '../ironrdp';
 import { ClipboardChannel, ClipboardHooks, IronBackendModule, withClipboard } from './clipboardChannel';
+import type { DriveReply, DriveRequest } from './sharedFolder';
 import type { DesktopSize } from './signIn';
 
 /** The websocket subprotocol of the guest bridge's rdp subresource. */
@@ -16,6 +17,17 @@ export const RDP_PROTOCOL = 'rdcleanpath.hangar.magesgate.com';
 
 /** The proxy credential IronRDP requires; the bridge has the API server's and ignores it. */
 const AUTH_TOKEN = 'kubernetes';
+
+/** The shared folder's RDPDR device (unique among the session's drives and printers). */
+export const SHARED_FOLDER_DEVICE_ID = 100;
+
+/** The shared folder's drive for a session (useSharedFolder.ts). */
+export interface DriveHooks {
+  /** Its name in the VM ("<name> on <this computer's name>"). */
+  name: string;
+  /** Each file request of the VM; the replies go back with RemoteDesktop.driveReply. */
+  request(req: DriveRequest): void;
+}
 
 export interface ConnectOptions {
   /** The rdp websocket, as Headlamp opens it (socket.ts). */
@@ -31,6 +43,8 @@ export interface ConnectOptions {
    * the options negotiated at connection time are read here.
    */
   settings: RdpConsoleSettings;
+  /** The shared folder's drive, where this browser can share a folder; announced when the setting is on. */
+  drive?: DriveHooks;
 }
 
 /** The parts of IronRDP's ConfigBuilder the console uses. */
@@ -46,15 +60,21 @@ interface ConfigBuilder {
   build(): unknown;
 }
 
-type Extensions = Partial<Record<'gfxH264', (enable: boolean) => unknown>>;
+interface Extensions {
+  gfxH264?: (enable: boolean) => unknown;
+  drives?: (list: { deviceId: number; name: string }[]) => unknown;
+  driveRequestCallback?: (cb: (req: DriveRequest) => void) => unknown;
+  driveReply?: (reply: DriveReply) => unknown;
+}
 
 /**
  * The configuration of a session: through Headlamp to the guest bridge, as
  * the user (CredSSP runs in the browser with the guest), at a fixed size,
  * asking for H.264 through WebCodecs when the H.264 setting is on. IronRDP
  * offers H.264 only where the browser decodes it, and the graphics
- * pipeline's other codecs otherwise. The one place where the settings
- * negotiated at connection time reach IronRDP.
+ * pipeline's other codecs otherwise. With the shared folder setting on (and
+ * a drive to serve it), the drive is announced to the VM. The one place
+ * where the settings negotiated at connection time reach IronRDP.
  */
 export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: ConnectOptions): unknown {
   let b = builder
@@ -66,6 +86,11 @@ export function sessionConfig(builder: ConfigBuilder, backend: Extensions, o: Co
     .withPassword(o.password)
     .withDesktopSize(o.desktopSize);
   if (typeof backend.gfxH264 === 'function') b = b.withExtension(backend.gfxH264(o.settings.h264));
+  if (o.settings.sharedFolder && o.drive && typeof backend.drives === 'function' && typeof backend.driveRequestCallback === 'function') {
+    b = b
+      .withExtension(backend.drives([{ deviceId: SHARED_FOLDER_DEVICE_ID, name: o.drive.name }]))
+      .withExtension(backend.driveRequestCallback(o.drive.request));
+  }
   return b.build();
 }
 
@@ -89,6 +114,8 @@ export interface RemoteDesktop {
   dispose(): void;
   /** The running session's clipboard and keyboard (clipboardChannel.ts); null when mounted without clipboard hooks. */
   clipboard: ClipboardChannel | null;
+  /** Answers a request of the shared folder's drive; false when IronRDP did not take it. */
+  driveReply(reply: DriveReply): boolean;
 }
 
 /** IronRDP's UserInteraction, as far as the console uses it. */
@@ -98,6 +125,7 @@ interface UserInteraction {
   setVisibility(visible: boolean): void;
   ctrlAltDel(): void;
   shutdown(): void;
+  invokeExtension(ext: unknown): unknown;
 }
 
 /**
@@ -155,6 +183,18 @@ function remoteDesktop(
     },
     ctrlAltDel: () => ui.ctrlAltDel(),
     shutdown: () => ui.shutdown(),
+    driveReply(reply) {
+      const ext = backend as Extensions;
+      if (typeof ext.driveReply !== 'function') return false;
+      try {
+        // Without a running session IronRDP drops it (undefined); a reply it cannot read throws.
+        ui.invokeExtension(ext.driveReply(reply));
+        return true;
+      } catch (e) {
+        console.warn('Hangar shared folder: the reply did not reach the remote desktop', e);
+        return false;
+      }
+    },
     focus: () => el.focus({ preventScroll: true }),
     dispose: () => el.remove(),
   };
