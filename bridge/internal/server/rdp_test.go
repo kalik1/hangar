@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"io"
 	"net"
 	"net/http"
@@ -22,8 +21,6 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/klog/v2"
-	"k8s.io/klog/v2/textlogger"
 	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/kalik1/hangar/bridge/internal/apis/v1alpha1"
@@ -689,42 +686,6 @@ func TestRDPRefusalsRecordNoEvents(t *testing.T) {
 	if got := events.wait(t, 0); len(got) != 0 {
 		t.Errorf("Events for connections that never opened: %+v", got)
 	}
-}
-
-// captureLogs sends everything the bridge logs, at any verbosity and in
-// klog's text format, to the returned function until the test ends.
-func captureLogs(t *testing.T) func() string {
-	t.Helper()
-	w := &lockedBuffer{}
-	klog.SetLoggerWithOptions(textlogger.NewLogger(textlogger.NewConfig(textlogger.Output(w), textlogger.Verbosity(10))),
-		klog.ContextualLogger(true))
-	var fs flag.FlagSet
-	klog.InitFlags(&fs)
-	if err := fs.Set("v", "10"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = fs.Set("v", "0")
-		klog.ClearLogger()
-	})
-	return w.String
-}
-
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
 }
 
 func TestRDPLogsNoSessionContent(t *testing.T) {
