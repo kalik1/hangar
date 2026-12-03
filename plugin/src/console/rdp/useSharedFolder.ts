@@ -1,6 +1,6 @@
 /*
  * The remote desktop's shared folder: a folder of this computer the user
- * shares with the VM for the session, as the drive "Hangar" (IronRDP's
+ * shares with the VM for the session, as the drive "Shared" (IronRDP's
  * drive redirection, served by sharedFolder.ts). The drive is announced
  * when a session opens with the Shared folder setting on, in a browser
  * with the File System Access API (Chrome, Edge); the folder is chosen
@@ -9,11 +9,18 @@
  */
 
 import React from 'react';
-import type { DriveHooks } from './client';
+import { CLIENT_NAME, type DriveHooks } from './client';
 import { DriveReply, DriveServer, driveServer, FolderHandle } from './sharedFolder';
 
-/** The drive's name in the VM: "Hangar on Hangar" (the client's name, client.ts CLIENT_NAME), \\tsclient\Hangar. */
-export const SHARED_FOLDER_NAME = 'Hangar';
+/**
+ * The drive's name in the VM, \\tsclient\Shared. At most 7 ASCII letters:
+ * IronRDP also sends the name as the drive's DOS name (MS-RDPEFS
+ * PreferredDosName, cut to 7), which is then the same.
+ */
+export const SHARED_FOLDER_NAME = 'Shared';
+
+/** The drive as Windows shows it in This PC: "<name> on <the client's name>", "Shared on Hangar". */
+export const SHARED_FOLDER_LABEL = `${SHARED_FOLDER_NAME} on ${CLIENT_NAME}`;
 
 /** What the browser offers for it. */
 interface PickerWindow {

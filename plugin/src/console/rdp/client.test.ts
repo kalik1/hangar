@@ -79,7 +79,7 @@ describe('the IronRDP session configuration', () => {
     expect(extensions(r.calls)).not.toContainEqual({ ext: 'gfx_h264', on: true });
   });
 
-  it('names the client Hangar: the VM shows the shared folder as "Hangar on Hangar"', () => {
+  it('names the client Hangar: the VM shows the shared folder as "Shared on Hangar"', () => {
     const r = recorder();
     sessionConfig(r.builder as any, { ...backend, clientName: (name: string) => ({ ext: 'client_name', name }) }, options);
     expect(extensions(r.calls)).toContainEqual({ ext: 'client_name', name: 'Hangar' });
@@ -102,16 +102,16 @@ describe('the IronRDP session configuration', () => {
 
     it('with the setting on, announces the drive and takes its requests', () => {
       const r = recorder();
-      sessionConfig(r.builder as any, withDrives, { ...options, settings: on, drive: { name: 'Hangar', request } });
-      expect(extensions(r.calls)).toContainEqual({ ext: 'drives', list: [{ deviceId: SHARED_FOLDER_DEVICE_ID, name: 'Hangar' }] });
+      sessionConfig(r.builder as any, withDrives, { ...options, settings: on, drive: { name: 'Shared', request } });
+      expect(extensions(r.calls)).toContainEqual({ ext: 'drives', list: [{ deviceId: SHARED_FOLDER_DEVICE_ID, name: 'Shared' }] });
       expect(extensions(r.calls)).toContainEqual({ ext: 'drive_request_callback', cb: request });
     });
 
     it('announces none with the setting off (the default), in a browser that cannot share one, or a build without drives', () => {
       const cases = [
-        sessionConfig(recorder().builder as any, withDrives, { ...options, drive: { name: 'Hangar', request } }),
+        sessionConfig(recorder().builder as any, withDrives, { ...options, drive: { name: 'Shared', request } }),
         sessionConfig(recorder().builder as any, withDrives, { ...options, settings: on }),
-        sessionConfig(recorder().builder as any, backend, { ...options, settings: on, drive: { name: 'Hangar', request } }),
+        sessionConfig(recorder().builder as any, backend, { ...options, settings: on, drive: { name: 'Shared', request } }),
       ] as { built: [string, unknown][] }[];
       for (const c of cases) {
         expect(extensions(c.built)).not.toContainEqual(expect.objectContaining({ ext: 'drives' }));
@@ -155,10 +155,10 @@ describe('the IronRDP session configuration', () => {
         ...options,
         settings: { ...builtInRdpSettings(), sharedFolder: true },
         printer,
-        drive: { name: 'Hangar', request: () => undefined },
+        drive: { name: 'Shared', request: () => undefined },
       });
       expect(extensions(r.calls)).toContainEqual({ ext: 'printer_device_id', id: PRINTER_DEVICE_ID });
-      expect(extensions(r.calls)).toContainEqual({ ext: 'drives', list: [{ deviceId: SHARED_FOLDER_DEVICE_ID, name: 'Hangar' }] });
+      expect(extensions(r.calls)).toContainEqual({ ext: 'drives', list: [{ deviceId: SHARED_FOLDER_DEVICE_ID, name: 'Shared' }] });
     });
 
     it('announces none with the setting off, without the console\'s callbacks, or in a build without the printer', () => {

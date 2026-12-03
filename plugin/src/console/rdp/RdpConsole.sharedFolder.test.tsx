@@ -110,7 +110,7 @@ describe('the shared folder', () => {
     // Before a session there is nothing to share with.
     expect(shareButton()!.disabled).toBe(true);
     await signIn();
-    expect(driveOf(fakeIronRdp.connections[0])).toEqual([{ deviceId: 100, name: 'Hangar' }]);
+    expect(driveOf(fakeIronRdp.connections[0])).toEqual([{ deviceId: 100, name: 'Shared' }]);
     const vm = callbackOf(fakeIronRdp.connections[0]);
 
     // The drive is there before a folder is chosen, not ready.
@@ -119,6 +119,10 @@ describe('the shared folder', () => {
     fireEvent.click(shareButton()!);
     fireEvent.click(screen.getByRole('button', { name: 'Choose a folder…' }));
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Shared folder' }).textContent).toContain('“Projects” is shared with win'));
+    // Named as Windows shows it: "<drive> on <client name>".
+    expect(screen.getByRole('dialog', { name: 'Shared folder' }).textContent).toContain(
+      'the drive “Shared on Hangar” in This PC, or \\\\tsclient\\Shared.'
+    );
     expect(picker).toHaveBeenCalledWith({ id: 'hangar-shared-folder', mode: 'readwrite' });
 
     const root = await ask(vm, openRoot);

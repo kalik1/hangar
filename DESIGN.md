@@ -324,8 +324,8 @@ history keeps growing, the tasks keep being followed.
   - Remote desktop shared folder (`console/rdp/useSharedFolder.ts`,
     `sharedFolder.ts`): with the Shared folder option on (off by default)
     and the File System Access API (Chrome, Edge, on https), a session
-    announces the drive "Hangar" through IronRDP's drive redirection
-    (device 100; "Hangar on Hangar" in Windows: every session names its
+    announces the drive "Shared" through IronRDP's drive redirection
+    (device 100; "Shared on Hangar" in Windows: every session names its
     client Hangar, `CLIENT_NAME` in `console/rdp/client.ts`, instead of
     IronRDP's "ironrdp-web"); "Share folder" in the toolbar (a panel: Choose a folder…,
     Share another folder…, Stop sharing) lets the user pick a folder with
