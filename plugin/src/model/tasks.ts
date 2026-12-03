@@ -28,13 +28,11 @@ export type Until =
   | { type: 'hostDrained'; name: string }
   /** The VM runs on this host (a cold move: shut down, placed there, powered on). */
   | { type: 'vmOnHost'; namespace: string; name: string; host: string }
-  /** The running VM uses these claims for these volumes (a storage migration finished). */
-  | { type: 'volumesMoved'; namespace: string; name: string; volumes: { volume: string; claim: string }[] }
   /**
    * A disk move in stages, advanced by src/api/move.ts from the task
    * resolver (so it goes on after a reload, from any open Hangar page):
    * [stop (powered off: once the VM is off, the copies are made)] → copy (new
-   * DataVolumes ready) → switch (live: KubeVirt copies) → cleanup.
+   * DataVolumes ready) → switch (live: KubeVirt copies) or cleanup.
    */
   | {
       type: 'diskMove';
@@ -45,6 +43,8 @@ export type Until =
       stage: 'stop' | 'copy' | 'switch' | 'cleanup';
       /** Powered off for the move: Hangar shut it down, and starts it again once it uses the copies. */
       restart?: boolean;
+      /** The instance Hangar shut down for it: another one means that the VM was started since. */
+      instance?: string;
       /** root: the disk's first name (moved-from), for copies made at the stop stage. */
       moves: { volume: string; claim: string; newName: string; spec: any; root?: string }[];
     };
@@ -191,9 +191,9 @@ export interface UntilWorld {
   snapshot: (ns: string, name: string) => any | null;
   restore: (ns: string, name: string) => any | null;
   hostVmCount: (name: string) => number;
-  /** The running instance of a VM (for vmOnHost, volumesMoved). */
+  /** The running instance of a VM (for vmOnHost, diskMove). */
   vmi?: (ns: string, name: string) => any | null;
-  /** The VM object (for volumesMoved: its conditions). */
+  /** The VM object (for diskMove). */
   vm?: (ns: string, name: string) => any | null;
   /** The newest migration of a VM (for progress words). */
   vmMigration?: (ns: string, name: string) => any | null;
@@ -233,20 +233,6 @@ export function checkUntil(u: Until, w: UntilWorld, elapsedMs: number): UntilRes
         return elapsedMs > 180000 ? { status: 'warning', message: `It started on ${vmi.status.nodeName}` } : { status: 'running', message: 'Shutting down' };
       return { status: 'running', message: p.kind === 'off' ? 'Powered off, starting on the new host' : p.label };
     }
-    case 'volumesMoved': {
-      const vm = w.vm?.(u.namespace, u.name);
-      if (!vm) return null;
-      const stuck = (vm.status?.conditions ?? []).find((c: any) => c.type === 'ManualRecoveryRequired' && c.status === 'True');
-      if (stuck) return { status: 'failed', message: stuck.message || 'The disk copy stopped: put the old disk back in the VM' };
-      const vmi = w.vmi?.(u.namespace, u.name);
-      const vs: any[] = vmi?.status?.volumeStatus ?? [];
-      const moved = u.volumes.every(x => vs.find(v => v.name === x.volume)?.persistentVolumeClaimInfo?.claimName === x.claim);
-      const pending = volumesChanging(vm, vmi);
-      const m = w.vmMigration?.(u.namespace, u.name);
-      if (moved && !pending && (!m || m.status?.phase === 'Succeeded')) return { status: 'done' };
-      if (m?.status?.phase === 'Failed') return { status: 'running', message: `Copy failed, KubeVirt retries: ${migrationFailure(m)}` };
-      return { status: 'running', message: migrationPhaseWords(m?.status?.phase) ?? 'Copying the disk' };
-    }
     case 'dataVolume': {
       const dv = w.dataVolume(u.namespace, u.name);
       if (!dv) return null;
@@ -276,16 +262,6 @@ export function checkUntil(u: Until, w: UntilWorld, elapsedMs: number): UntilRes
       return w.hostVmCount(u.name) === 0 ? { status: 'done' } : null;
   }
   return null;
-}
-
-/**
- * KubeVirt is still swapping volumes: the VolumesChange condition (on the VM
- * or its instance). The VM's volumeMigrationState keeps the list of migrated
- * volumes after the end, so it cannot tell.
- */
-export function volumesChanging(vm: any, vmi: any): boolean {
-  const on = (o: any) => (o?.status?.conditions ?? []).some((c: any) => c.type === 'VolumesChange' && c.status === 'True');
-  return on(vm) || on(vmi);
 }
 
 /** What a running migration is doing, in plain words. */

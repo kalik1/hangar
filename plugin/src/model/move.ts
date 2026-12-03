@@ -18,7 +18,7 @@
 import { clone } from './edit';
 import { HostVerdict } from './placement';
 import { isProtected, PROTECTED_LABEL } from './protection';
-import { Until, UntilWorld, volumesChanging } from './tasks';
+import { Until, UntilWorld } from './tasks';
 import { Obj } from './types';
 import { claimNames, cond, runStrategy } from './vm';
 import { slugify } from './vmspec';
@@ -95,9 +95,70 @@ export function newDiskFromSpec(vm: Obj, root: string, name: string, spec: any, 
   };
 }
 
-/** The VM with each moved volume pointing at its new disk. */
-export function swapDisks(vm: Obj, moves: { move: DiskMove; newName: string; spec: any }[], live: boolean): Obj {
+/* ---------------------------------------- disks Hangar switched a VM to */
+
+/**
+ * On a VM, per volume: the disk Hangar switched it from and to, written in
+ * the change that does it. It outlives the page, and tells a copy that was
+ * finished from one that was only asked for, which KubeVirt's own record on
+ * the VM (volumeUpdateState) does not.
+ */
+const SWITCHED = 'move.hangar.magesgate.com/';
+
+export interface DiskSwitch {
+  volume: string;
+  oldClaim: string;
+  newClaim: string;
+  /** uid of the new disk. */
+  disk?: string;
+  /** The old disk was one of the VM's own (dataVolumeTemplates). */
+  owned?: boolean;
+  /** Live: the instance that ran on the old disk, and the last migration it had made. Only it can show that the copy was finished. */
+  instance?: string;
+  lastMigration?: string;
+  /** The new disk holds everything: seen, not assumed. */
+  complete?: boolean;
+}
+
+/** Every switch noted on the VM, also of disks it does not name any more. */
+export function diskSwitches(vm: Obj): DiskSwitch[] {
+  return Object.entries(vm.metadata.annotations ?? {}).flatMap(([k, v]) => {
+    if (!k.startsWith(SWITCHED)) return [];
+    try {
+      return [{ ...JSON.parse(v as string), volume: k.slice(SWITCHED.length) }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** The VM's annotations for these switches. */
+export function switchNotes(list: DiskSwitch[]): Record<string, string> {
+  return Object.fromEntries(list.map(({ volume, ...s }) => [SWITCHED + volume, JSON.stringify(s)]));
+}
+
+/** The same, to take them away. */
+export function noSwitchNotes(volumes: { volume: string }[]): Record<string, null> {
+  return Object.fromEntries(volumes.map(v => [SWITCHED + v.volume, null]));
+}
+
+/** The VM with each moved volume pointing at its new disk. Live: `vmi` is the instance KubeVirt copies for. */
+export function swapDisks(vm: Obj, moves: { move: DiskMove; newName: string; spec: any; disk?: string }[], live: boolean, vmi?: Obj | null): Obj {
   const out = clone(vm);
+  const own: any[] = vm.spec?.dataVolumeTemplates ?? [];
+  out.metadata.annotations = {
+    ...out.metadata.annotations,
+    ...switchNotes(
+      moves.map(({ move, newName, disk }) => ({
+        volume: move.volume,
+        oldClaim: move.claim,
+        newClaim: newName,
+        disk,
+        owned: own.some(d => d.metadata?.name === move.claim),
+        ...(live ? { instance: vmi?.metadata.uid, lastMigration: vmi?.status?.migrationState?.migrationUid } : { complete: true }),
+      }))
+    ),
+  };
   out.spec ??= {};
   const t = (out.spec.template ??= {}).spec ?? (out.spec.template.spec = {});
   const vols: any[] = t.volumes ?? [];
@@ -114,6 +175,7 @@ export function swapDisks(vm: Obj, moves: { move: DiskMove; newName: string; spe
   t.volumes = vols;
   out.spec.dataVolumeTemplates = templates;
   if (live) out.spec.updateVolumesStrategy = 'Migration';
+  else delete out.spec.updateVolumesStrategy;
   return out;
 }
 
@@ -175,6 +237,8 @@ export interface StuckDiskMove {
   volumes: { volume: string; oldClaim: string; newClaim: string }[];
   /** KubeVirt's kubevirt-workload-update migrations for it that have not finished. */
   migrations: string[];
+  /** The guest does not run on the old disk any more, and nothing shows that the new one holds its data. */
+  lost?: boolean;
 }
 
 const WORKLOAD_UPDATE = 'kubevirt-workload-update-';
@@ -184,27 +248,48 @@ function volumeClaim(v: any): string | undefined {
   return v?.dataVolume?.name ?? v?.persistentVolumeClaim?.claimName;
 }
 
+/** The claim a volume of the VM (or of its instance) names now. */
+function claimOf(o: Obj | null | undefined, volume: string): string | undefined {
+  return volumeClaim((o?.spec?.template?.spec ?? o?.spec)?.volumes?.find((v: any) => v.name === volume));
+}
+
+/** An instance that still writes disks, or will. */
+export const alive = (vmi: Obj | null | undefined) => !!vmi && !['Succeeded', 'Failed'].includes(vmi.status?.phase);
+
+/** The VM stopped or restarted on this new disk, and nothing shows that the copy to it was finished. */
+const unproven = (s: DiskSwitch, vmi: Obj | null | undefined) => !s.complete && !(alive(vmi) && s.instance === vmi?.metadata.uid);
+
+/** KubeVirt will not copy to this new disk: it left the instance on the old one, for a restart to change. That would start the empty disk. */
+const refused = (s: DiskSwitch, vm: Obj, vmi: Obj | null | undefined) => !s.complete && claimOf(vmi, s.volume) === s.oldClaim && cond(vm, 'RestartRequired')?.status === 'True';
+
 /**
- * A live disk move that cannot end, as Hangar 0.1.x started them where no
- * other host could take the VM (every single-host cluster): KubeVirt's
- * VolumesChange stays True, the VM names the new disk, still blank, while
- * the guest runs on the old one, and each kubevirt-workload-update
- * migration stays Pending. A restart would boot the blank disk. Null while
- * a copy runs, or for the first minutes of a move.
+ * A live disk move that needs the user. Either the VM stopped or restarted
+ * on its new disk before the copy was seen to be finished (`lost`), or the
+ * move cannot end, as Hangar 0.1.x started them where no other host could
+ * take the VM (every single-host cluster): KubeVirt's VolumesChange stays
+ * True, the VM names the new disk, still blank, while the guest runs on the
+ * old one, and each kubevirt-workload-update migration stays Pending. A
+ * restart would boot the blank disk. Null while a copy runs, or for the
+ * first minutes of a move.
  */
 export function stuckDiskMove(vm: Obj, vmi: Obj | null | undefined, migrations: Obj[], now = Date.now()): StuckDiskMove | null {
+  const notes = diskSwitches(vm).filter(s => claimOf(vm, s.volume) === s.newClaim);
+  const disksOf = (list: DiskSwitch[]) => ({ volumes: list.map(({ volume, oldClaim, newClaim }) => ({ volume, oldClaim, newClaim })), migrations: [] });
+  const lost = notes.filter(s => unproven(s, vmi));
+  if (lost.length) return { ...disksOf(lost), lost: true };
+  const never = notes.filter(s => refused(s, vm, vmi));
+  if (never.length) return disksOf(never);
   const c = cond(vm, 'VolumesChange');
   if (c?.status !== 'True') return null;
   const since = Date.parse(c.lastTransitionTime ?? '');
-  if (isFinite(since) && now - since < STUCK_AFTER) return null;
-  const vols: any[] = vm.spec?.template?.spec?.volumes ?? [];
+  if (alive(vmi) && isFinite(since) && now - since < STUCK_AFTER) return null;
   // The instance lists them; so does the VM (kept after the end: VolumesChange says whether it goes on).
   const migrated: any[] = vmi?.status?.migratedVolumes?.length
     ? vmi.status.migratedVolumes
     : vm.status?.volumeUpdateState?.volumeMigrationState?.migratedVolumes ?? [];
   const volumes = migrated
     .map(m => ({ volume: m.volumeName as string, oldClaim: m.sourcePVCInfo?.claimName as string, newClaim: m.destinationPVCInfo?.claimName as string }))
-    .filter(x => x.volume && x.oldClaim && x.newClaim && x.oldClaim !== x.newClaim && volumeClaim(vols.find(v => v.name === x.volume)) === x.newClaim);
+    .filter(x => x.volume && x.oldClaim && x.newClaim && x.oldClaim !== x.newClaim && claimOf(vm, x.volume) === x.newClaim);
   if (!volumes.length) return null;
   const open = migrations.filter(
     m =>
@@ -215,14 +300,16 @@ export function stuckDiskMove(vm: Obj, vmi: Obj | null | undefined, migrations: 
   );
   // A copy under way is not stuck.
   if (open.some(m => !['', 'Pending', 'Scheduling'].includes(m.status?.phase ?? ''))) return null;
-  return { volumes, migrations: open.map(m => m.metadata.name) };
+  return { volumes, migrations: open.map(m => m.metadata.name), ...(alive(vmi) ? {} : { lost: true }) };
 }
 
 /**
  * The VM with the old disks back: each volume names its old claim again
  * (a DataVolume when there is one), the new disk's dataVolumeTemplates
- * entry goes, and the old one comes back when the VM owns the old
- * DataVolume. KubeVirt then calls the volume change off.
+ * entry goes, and the old one comes back when it was the VM's own. KubeVirt
+ * then calls the volume change off. Not when the VM runs on the new disk
+ * (`lost`): there it would copy that one over the old one, so the Migration
+ * strategy goes too, and the change waits for a restart.
  */
 export function revertDiskMove(vm: Obj, stuck: StuckDiskMove, dvs: Map<string, Obj>): Obj {
   const out = clone(vm);
@@ -230,6 +317,9 @@ export function revertDiskMove(vm: Obj, stuck: StuckDiskMove, dvs: Map<string, O
   const t = out.spec.template.spec;
   const vols: any[] = t.volumes ?? [];
   let templates: any[] = out.spec.dataVolumeTemplates ?? [];
+  const notes = diskSwitches(vm);
+  for (const { volume } of stuck.volumes) delete out.metadata.annotations?.[SWITCHED + volume];
+  if (stuck.lost) delete out.spec.updateVolumesStrategy;
   for (const s of stuck.volumes) {
     const i = vols.findIndex(v => v.name === s.volume);
     if (i < 0) continue;
@@ -239,7 +329,9 @@ export function revertDiskMove(vm: Obj, stuck: StuckDiskMove, dvs: Map<string, O
       ? { name: s.volume, dataVolume: { name: s.oldClaim, ...(hot ? { hotpluggable: true } : {}) } }
       : { name: s.volume, persistentVolumeClaim: { claimName: s.oldClaim, ...(hot ? { hotpluggable: true } : {}) } };
     templates = templates.filter(d => d.metadata?.name !== s.newClaim);
-    const owned = !!vm.metadata.uid && (oldDv?.metadata.ownerReferences ?? []).some(r => r.uid === vm.metadata.uid);
+    const owned =
+      notes.some(n => n.volume === s.volume && n.oldClaim === s.oldClaim && n.owned) ||
+      (!!vm.metadata.uid && (oldDv?.metadata.ownerReferences ?? []).some(r => r.uid === vm.metadata.uid));
     if (oldDv && owned && !templates.some(d => d.metadata?.name === s.oldClaim))
       templates.push({ metadata: { name: s.oldClaim, ...(isProtected(vm) ? { labels: { [PROTECTED_LABEL]: 'true' } } : {}) }, spec: clone(oldDv.spec) });
   }
@@ -257,8 +349,8 @@ export type DiskMoveStep =
   /** Powered off: the copies can be made. */
   | { kind: 'create' }
   | { kind: 'swap' }
-  | { kind: 'cleanup' }
-  | { kind: 'done'; message?: string }
+  /** The VM names its new disks: what the cluster shows now says how it goes on (switchedMove). */
+  | { kind: 'finish' }
   | { kind: 'failed'; message: string };
 
 const COPY_TRIES = 3;
@@ -277,8 +369,11 @@ export function copyFailure(dv: Obj | null | undefined, now = Date.now()): strin
   const running = cond(dv, 'Running');
   if (st.phase === 'Failed') return running?.message || `${what} failed`;
   if (st.restartCount >= COPY_TRIES) return `${what} failed ${st.restartCount} times: check the free space there`;
-  if (running?.status === 'False' && now - Date.parse(running.lastTransitionTime ?? '') > COPY_IDLE)
-    return `${what} does not run${running.message ? `: ${running.message}` : ''}`;
+  if (running?.status === 'False' && now - Date.parse(running.lastTransitionTime ?? '') > COPY_IDLE) {
+    // No room in a quota is said on the Bound condition.
+    const why = running.message || cond(dv, 'Bound')?.message;
+    return `${what} does not run${why ? `: ${why}` : ''}`;
+  }
   return undefined;
 }
 
@@ -352,6 +447,8 @@ export function switchProblem(u: Pick<DiskMoveUntil, 'live' | 'moves'>, vm: Obj,
   if (u.live) {
     // KubeVirt copies only for an instance that runs, and not before a pending restart: the VM would start from the empty disk.
     if (vmi?.status?.phase !== 'Running' || vmi.metadata.deletionTimestamp) return 'The VM stopped before its disk was copied: move it again';
+    // KubeVirt would take the end of that migration, which copies no disk, for the end of the copy.
+    if (vmi.status.migrationState && !vmi.status.migrationState.completed) return 'The VM is moving to another host: move its disk when it is there';
     return cond(vm, 'RestartRequired') ? 'The VM has a change that waits for a restart, and its disk cannot be copied before: restart it, then move the disk again' : undefined;
   }
   const mark = offMark(vm, vmi);
@@ -366,6 +463,8 @@ export function diskMoveStep(u: DiskMoveUntil, w: UntilWorld): DiskMoveStep {
   if (u.stage === 'stop') {
     const p = w.vmPower(u.namespace, u.name);
     if (!p) return { kind: 'failed', message: 'The VM is gone' };
+    const vmi = w.vmi?.(u.namespace, u.name);
+    if (u.instance && vmi && vmi.metadata.uid !== u.instance) return { kind: 'failed', message: 'The VM was started again before its disk was copied: move it again' };
     if (p.kind === 'off') return { kind: 'create' };
     if (!u.restart) return { kind: 'failed', message: 'The VM was started before its disk was copied' };
     return { kind: 'wait', message: 'Shutting down the guest' };
@@ -383,23 +482,65 @@ export function diskMoveStep(u: DiskMoveUntil, w: UntilWorld): DiskMoveStep {
     if (dvs.every(d => d?.status?.phase === 'Succeeded')) return { kind: 'swap' };
     return { kind: 'wait', progress: copyProgress(dvs), message: u.live ? 'Preparing the new disk' : 'Copying the disk' };
   }
-  if (u.stage === 'switch') {
-    const vm = w.vm?.(u.namespace, u.name);
-    if (!vm) return { kind: 'wait', message: 'Waiting for the VM' };
-    const stuck = (vm.status?.conditions ?? []).find((c: any) => c.type === 'ManualRecoveryRequired' && c.status === 'True');
-    if (stuck) return { kind: 'failed', message: stuck.message || 'The disk copy stopped: put the old disk back in the VM' };
-    const vmi = w.vmi?.(u.namespace, u.name);
-    const vs: any[] = vmi?.status?.volumeStatus ?? [];
-    const moved = u.moves.every(x => vs.find(v => v.name === x.volume)?.persistentVolumeClaimInfo?.claimName === x.newName);
-    const pending = volumesChanging(vm, vmi);
-    // KubeVirt's record of the copy, on the VM or its instance: without it a restart put the VM on an empty disk, and the old one must stay.
-    const copied: any[] = [...(vm.status?.volumeUpdateState?.volumeMigrationState?.migratedVolumes ?? []), ...(vmi?.status?.migratedVolumes ?? [])];
-    const recorded = u.moves.every(x => copied.some(c => c.volumeName === x.volume && c.destinationPVCInfo?.claimName === x.newName));
-    const m = w.vmMigration?.(u.namespace, u.name);
-    if (moved && recorded && !pending && (!m || m.status?.phase === 'Succeeded')) return u.deleteOld ? { kind: 'cleanup' } : { kind: 'done' };
-    if (m?.status?.phase === 'Failed') return { kind: 'wait', message: 'Copy failed, KubeVirt retries' };
-    const phase = m?.status?.phase;
-    return { kind: 'wait', message: phase === 'Running' || phase === 'TargetReady' ? 'Copying the disk while the VM runs' : 'Starting the copy' };
-  }
-  return { kind: 'cleanup' };
+  const vmi = w.vmi?.(u.namespace, u.name);
+  if (u.stage === 'switch' && cond(vmi, 'VolumesChange')?.status === 'True') return { kind: 'wait', message: copyWords(w.vmMigration?.(u.namespace, u.name)?.status?.phase) };
+  return { kind: 'finish' };
+}
+
+function copyWords(phase: string | undefined): string {
+  if (phase === 'Failed') return 'Copy failed, KubeVirt retries';
+  return phase === 'Running' || phase === 'TargetReady' ? 'Copying the disk while the VM runs' : 'Starting the copy';
+}
+
+/** The claims of the pod the instance runs in (virt-controller's CurrentVMIPod) and of the pods that attach its hot-plugged disks. */
+export function runsOn(vmi: Obj | null, pods: Obj[]): string[] {
+  const of = (uid: string | undefined) =>
+    pods.filter(
+      p => p.status?.phase === 'Running' && p.spec?.nodeName === vmi?.status?.nodeName && !!uid && (p.metadata.ownerReferences ?? []).some(r => r.uid === uid)
+    );
+  return of(vmi?.metadata.uid)
+    .flatMap(p => [p, ...of(p.metadata.uid)])
+    .flatMap(p => p.spec?.volumes ?? [])
+    .flatMap((v: any) => v.persistentVolumeClaim?.claimName ?? []);
+}
+
+export type SwitchedMove =
+  | { kind: 'wait'; message: string }
+  /** The new disks hold everything, and the VM, if it runs, runs on them. */
+  | { kind: 'complete' }
+  /** `lost`: nothing shows that the new disks hold everything. Both stay. */
+  | { kind: 'failed'; message: string; lost?: boolean };
+
+/**
+ * How a move goes on once the VM names its new disks, from the VM, its
+ * instance and the pods just read. The old disk may go, and the move is
+ * complete, only on direct proof; a powered-off copy had it before the switch.
+ *
+ * What a finished live copy leaves behind (KubeVirt 1.7 to 1.9): virt-handler
+ * of the new host (migration-target.go, finalizeMigration) sets
+ * migrationState.completed on the instance and takes migratedVolumes off it,
+ * and the instance runs in the migration's pod, which mounts the new disk
+ * only. All of it goes with the instance (its migrations too), so after a
+ * restart nothing tells. What stays, the VM's volumeUpdateState, and what
+ * the instance's volumeStatus names, KubeVirt writes when the copy is asked for.
+ */
+export function switchedMove(u: DiskMoveUntil, vm: Obj, vmi: Obj | null, pods: Obj[]): SwitchedMove {
+  if (u.moves.some(m => claimOf(vm, m.volume) !== m.newName)) return { kind: 'failed', message: 'The VM does not use its new disk any more, so the old one stays' };
+  const notes = u.moves.map(m => diskSwitches(vm).find(s => s.volume === m.volume && s.newClaim === m.newName));
+  const on = runsOn(vmi, pods);
+  const onNew = u.moves.every(m => on.includes(m.newName) && !on.includes(m.claim));
+  if (notes.every(s => s?.complete))
+    return onNew || (!u.restart && !alive(vmi)) ? { kind: 'complete' } : { kind: 'wait', message: 'Waiting for the VM to run on its new disk. The old one stays until then' };
+  if (notes.some(s => !s || unproven(s, vmi)))
+    return {
+      kind: 'failed',
+      lost: true,
+      message:
+        'The VM stopped or restarted before its copy was seen to be finished, so the new disk may be empty. Both disks are kept: if the VM does not start or misses data, put the old disk back from its page',
+    };
+  if (notes.some(s => s && refused(s, vm, vmi)))
+    return { kind: 'failed', message: `KubeVirt does not copy this disk while the VM runs (${cond(vm, 'RestartRequired')?.message}). Do not restart the VM: put the old disk back from its page` };
+  const { migrationState: last, migratedVolumes } = vmi?.status ?? {};
+  const copied = last?.completed && !migratedVolumes?.length && notes.every(s => s?.lastMigration !== last.migrationUid);
+  return copied && onNew ? { kind: 'complete' } : { kind: 'wait', message: copyWords(undefined) };
 }

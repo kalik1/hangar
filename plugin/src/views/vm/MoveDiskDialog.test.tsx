@@ -1,14 +1,14 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { HangarData, useHangar } from '../../api/data';
-import { cancelDiskMove } from '../../api/move';
+import { cancelDiskMove, keepNewDisks } from '../../api/move';
 import { PoolReading, useTopolvmPools } from '../../api/storage';
-import { newDiskFromSpec } from '../../model/move';
+import { newDiskFromSpec, swapDisks } from '../../model/move';
 import { Obj } from '../../model/types';
-import { DiskMoveNotice, MoveDiskDialog } from './MoveDiskDialog';
+import { DiskMoveNotice, MoveDiskDialog, StuckMoveNotice,stuckMoveOf } from './MoveDiskDialog';
 
 vi.mock('../../api/data', () => ({ useHangar: vi.fn() }));
-vi.mock('../../api/move', () => ({ cancelDiskMove: vi.fn(), diskNames: vi.fn(), moveDisks: vi.fn(), putOldDisksBack: vi.fn() }));
+vi.mock('../../api/move', () => ({ cancelDiskMove: vi.fn(), diskNames: vi.fn(), keepNewDisks: vi.fn(), moveDisks: vi.fn(), putOldDisksBack: vi.fn() }));
 vi.mock('../../api/storage', () => ({ useTopolvmPools: vi.fn() }));
 vi.mock('./useVmPlacement', () => ({ useVmPlacement: () => ({ hosts: [] }) }));
 
@@ -91,5 +91,22 @@ describe('the page of a VM whose disk is being copied', () => {
 
   it('says what goes on when the VM was started outside Hangar', () => {
     expect(notice([copy], 'Paused')).toContain('The VM was started during a disk move.');
+  });
+});
+
+describe('the page of a VM that restarted during a live disk move', () => {
+  it('offers the old disk, and to keep the new one', () => {
+    const on = { metadata: { name: 'win11', uid: 'i1' } };
+    const switched = swapDisks(vm, [{ move: { volume: 'disk', claim: 'win11-disk', datastore: 'nfs', sizeBytes: 1 }, newName: 'win11-disk-nfs', spec: {} }], true, on);
+    const d = { idx: { vmi: new Map([['demo/win11', { metadata: { name: 'win11', uid: 'i2' }, status: { phase: 'Running' } }]]), migrations: new Map() } } as unknown as HangarData;
+    const stuck = stuckMoveOf(switched, d)!;
+    vi.mocked(useHangar).mockReturnValue(d);
+    vi.mocked(keepNewDisks).mockResolvedValue(undefined);
+    const text = render(<StuckMoveNotice vm={switched} stuck={stuck} />).container.textContent;
+    expect(text).toContain('The new disk may be empty.');
+    expect(text).toContain('The old disk is kept (win11-disk): if the VM does not start or misses data, put it back.');
+    screen.getByRole('button', { name: 'Put the old disk back…' });
+    fireEvent.click(screen.getByRole('button', { name: 'Keep the new disk' }));
+    expect(keepNewDisks).toHaveBeenCalledWith(switched, stuck);
   });
 });

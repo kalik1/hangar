@@ -20,7 +20,7 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import React from 'react';
 import { HangarData, useHangar } from '../../api/data';
-import { cancelDiskMove, diskNames, moveDisks, putOldDisksBack } from '../../api/move';
+import { cancelDiskMove, diskNames, keepNewDisks, moveDisks, putOldDisksBack } from '../../api/move';
 import { useTopolvmPools } from '../../api/storage';
 import { datastores } from '../../model/capacity';
 import { copyRoom } from '../../model/hostPools';
@@ -112,6 +112,7 @@ export function MoveDiskDialog({ vm, onClose, only }: { vm: Obj; onClose: () => 
       moves: chosen.map(r => ({ volume: r.name, claim: r.claim as string, datastore: target, sizeBytes: r.size })),
       live: mode === 'live',
       restart,
+      instance: vmi?.metadata.uid,
       deleteOld,
       taken,
       roots,
@@ -245,11 +246,74 @@ export function stuckMoveOf(vm: Obj, d: HangarData): StuckDiskMove | null {
   return stuckDiskMove(vm, d.idx.vmi.get(key(vm)), d.idx.migrations.get(key(vm)) ?? []);
 }
 
+/** On the VM's page: a live disk move that needs the user (stuckDiskMove). */
+export function StuckMoveNotice({ vm, stuck }: { vm: Obj; stuck: StuckDiskMove }) {
+  const t = useTokens();
+  const d = useHangar();
+  const one = stuck.volumes.length === 1;
+  const names = (claim: 'oldClaim' | 'newClaim') => stuck.volumes.map(v => v[claim]).join(', ');
+  return (
+    <Box
+      role="alert"
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 1.5,
+        px: 2,
+        py: 1,
+        background: t.dark ? 'rgba(229,62,62,0.14)' : '#FDECEC',
+        borderBottom: `1px solid ${t.rule}`,
+        fontSize: 14,
+      }}
+    >
+      <Icon icon="mdi:database-alert-outline" width={20} style={{ color: '#C53030', flex: 'none' }} />
+      {stuck.lost ? (
+        <Box sx={{ flex: 1 }}>
+          <b>The new disk{one ? '' : 's'} may be empty.</b> The VM stopped or restarted before its copy to {names('newClaim')} was seen to be finished. The old disk
+          {one ? ' is' : 's are'} kept ({names('oldClaim')}): if the VM does not start or misses data, put {one ? 'it' : 'them'} back.
+        </Box>
+      ) : (
+        <Box sx={{ flex: 1 }}>
+          <b>A disk move cannot end. Do not restart the VM.</b> It names {one ? 'a new disk that is' : 'new disks that are'} still empty ({names('newClaim')}), while the guest
+          runs on the old {one ? 'one' : 'ones'}.
+        </Box>
+      )}
+      {stuck.lost && (
+        <Button size="small" color="inherit" onClick={() => keepNewDisks(vm, stuck).catch(() => undefined)} sx={{ textTransform: 'none', flex: 'none' }}>
+          Keep the new disk{one ? '' : 's'}
+        </Button>
+      )}
+      <Button size="small" variant="outlined" color="inherit" onClick={() => confirmPutOldDisksBack(vm, stuck, d)} sx={{ textTransform: 'none', flex: 'none' }}>
+        Put the old disk{one ? '' : 's'} back…
+      </Button>
+    </Box>
+  );
+}
+
 /** "Put the old disk back": asks, then reverts the move; the new, blank disks go unless kept. */
 export async function confirmPutOldDisksBack(vm: Obj, stuck: StuckDiskMove, d: HangarData) {
   const one = stuck.volumes.length === 1;
+  const changes = stuck.volumes.map(v => `${v.volume}: back to ${v.oldClaim} (instead of ${v.newClaim})`).join('; ');
+  const title = `Put the old disk${one ? '' : 's'} of ${vm.metadata.name} back?`;
+  if (stuck.lost) {
+    const ok = await confirm({
+      title,
+      body: (
+        <>
+          <p>{changes}. If the VM runs, it is powered off at once and started again.</p>
+          <p>
+            What it wrote since it left the old disk{one ? '' : 's'} is only on the new {one ? 'one, which stays as an unattached disk' : 'ones, which stay as unattached disks'} in
+            Storage.
+          </p>
+        </>
+      ),
+      confirm: 'Put back',
+    });
+    if (ok) putOldDisksBack(vm, stuck, d.idx.dv, { deleteNew: false }).catch(() => undefined);
+    return;
+  }
   const r = await confirm({
-    title: `Put the old disk${one ? '' : 's'} of ${vm.metadata.name} back?`,
+    title,
     body: (
       <>
         <p>
@@ -258,7 +322,7 @@ export async function confirmPutOldDisksBack(vm: Obj, stuck: StuckDiskMove, d: H
           would start from the empty disk{one ? '' : 's'}.
         </p>
         <p>
-          {stuck.volumes.map(v => `${v.volume}: back to ${v.oldClaim} (instead of ${v.newClaim})`).join('; ')}. KubeVirt then calls the copy off
+          {changes}. KubeVirt then calls the copy off
           {stuck.migrations.length ? `, and Hangar deletes its waiting migration${stuck.migrations.length === 1 ? '' : 's'}` : ''}. The guest keeps running.
         </p>
         <p>To move the disks, use Move disks again: it shuts the VM down when it cannot copy them while it runs.</p>

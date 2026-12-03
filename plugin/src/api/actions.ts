@@ -5,9 +5,10 @@
  */
 
 import { alignedClipboardSidecars, clipboardOnVm, HOOK_ANNOTATION, sidecarImage } from '../model/clipboard';
-import { diskMoveHold } from '../model/move';
+import { diskMoveHold, diskSwitches } from '../model/move';
 import { Task, tasks, TaskTarget, Until } from '../model/tasks';
 import { Obj, VM } from '../model/types';
+import { claimNames } from '../model/vm';
 import { errorText, kdelete, kjsonpatch, kmerge, kpost, kput, kreq } from './client';
 import { createWithCloudInit } from './cloudInit';
 import { PATHS } from './resources';
@@ -254,10 +255,10 @@ async function listIn(path: string): Promise<Obj[]> {
  * go (else KubeVirt adopts a released DataVolume again when the template
  * still names it); then the VM's entry in each disk's ownerReferences (the
  * patch tests it is still there; other owners stay). A failure stops here,
- * before the VM is deleted.
+ * before the VM is deleted. `only`: just these, which no template names.
  */
-async function releaseDisksOf(vm: VM) {
-  if (vm.spec?.dataVolumeTemplates?.length)
+export async function releaseDisksOf(vm: VM, only?: string[]) {
+  if (!only && vm.spec?.dataVolumeTemplates?.length)
     await kmerge(PATHS.vm(ns(vm), nm(vm)), { spec: { dataVolumeTemplates: null } }).catch(e => {
       throw new Error(`Could not keep the disks: ${errorText(e)}`);
     });
@@ -265,6 +266,7 @@ async function releaseDisksOf(vm: VM) {
     throw new Error(`Could not list the disks to keep: ${errorText(e)}`);
   });
   for (const d of vmOwnedDisks(vm, dvs, pvcs)) {
+    if (only && !only.includes(d.name)) continue;
     const path = d.kind === 'dv' ? PATHS.dv(ns(vm), d.name) : PATHS.pvc(ns(vm), d.name);
     const ref = `/metadata/ownerReferences/${d.index}`;
     await kjsonpatch(path, [
@@ -293,7 +295,10 @@ export function deleteVm(vm: VM, opts: { keepDisks?: boolean } = {}) {
       until: { type: 'vmGone', namespace: ns(vm), name: nm(vm) },
     },
     async () => {
+      // The old disk of a move that was not seen to be complete may be the only good one.
+      const old = diskSwitches(vm).filter(s => !s.complete && !claimNames(vm).includes(s.oldClaim));
       if (opts.keepDisks) await releaseDisksOf(vm);
+      else if (old.length) await releaseDisksOf(vm, old.map(s => s.oldClaim));
       return kdelete(PATHS.vm(ns(vm), nm(vm)), {
         kind: 'DeleteOptions',
         apiVersion: 'v1',

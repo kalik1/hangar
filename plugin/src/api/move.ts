@@ -10,24 +10,32 @@ import {
   A_CANCELLED,
   A_MOVED_FROM,
   A_MOVING,
+  alive,
   DiskMove,
   diskMoveStep,
   DiskMoveUntil,
+  DiskSwitch,
+  diskSwitches,
   LIVE_MOVE,
   newDiskFromSpec,
   newDiskName,
   newDiskSpec,
+  noSwitchNotes,
   offMark,
   revertDiskMove,
+  runsOn,
   StuckDiskMove,
+  stuckDiskMove,
   swapDisks,
+  switchedMove,
+  switchNotes,
   switchProblem,
 } from '../model/move';
 import { pinnedHost, podSum } from '../model/placement';
 import { Task, tasks, UntilWorld } from '../model/tasks';
 import { Obj, VM } from '../model/types';
 import { claimNames } from '../model/vm';
-import { runTask } from './actions';
+import { releaseDisksOf, runTask } from './actions';
 import { errorText, kdelete, kmerge, kpost, kput, kreq } from './client';
 import { labelDisks } from './protection';
 import { PATHS } from './resources';
@@ -84,6 +92,8 @@ export interface MoveDisksInput {
   live: boolean;
   /** Powered off, but it runs now: shut it down first, start it again once it uses the copies. */
   restart?: boolean;
+  /** uid of the instance that runs now. */
+  instance?: string;
   /** Delete the old disks once the VM uses the new ones. */
   deleteOld: boolean;
   /** Names already used by claims and DataVolumes in the folder. */
@@ -124,7 +134,7 @@ export function moveDisks(i: MoveDisksInput) {
         live: i.live,
         deleteOld: i.deleteOld,
         stage: i.live ? 'copy' : 'stop',
-        ...(restart ? { restart: true } : {}),
+        ...(restart ? { restart: true, instance: i.instance } : {}),
         moves: plan.map(p => ({ volume: p.move.volume, claim: p.move.claim, newName: p.newName, spec: p.spec, root: p.move.root })),
       },
       timeoutMs: 12 * 60 * 60 * 1000,
@@ -168,6 +178,7 @@ async function deleteCopies(ns: string, name: string, copies: string[], tries = 
     if (dv?.metadata.annotations?.[A_MOVING]) dvs.push(dv);
   }
   if (!dvs.length) return;
+  if (diskSwitches(vm).some(s => dvs.some(d => d.metadata.uid === s.disk))) throw new Error('the VM has used it');
   try {
     await kmerge(PATHS.vm(ns, name), { metadata: { resourceVersion: vm.metadata.resourceVersion, annotations: { [A_CANCELLED]: dvs.map(d => d.metadata.uid).join(' ') } } });
   } catch (e: any) {
@@ -209,13 +220,15 @@ async function makeCopies(u: DiskMoveUntil) {
   throw new Error('KubeVirt does not say that the VM is off');
 }
 
+const podsIn = async (ns: string) => (await kreq<{ items?: Obj[] }>(`/api/v1/namespaces/${ns}/pods`)).items ?? [];
+
 /** Waits (a minute at most) until no pod uses the claims: the pod of a deleted copy takes a moment to go. */
 async function released(ns: string, claims: string[]) {
   for (let i = 0; i < 20; i++) {
-    const pods = await kreq<{ items?: Obj[] }>(`/api/v1/namespaces/${ns}/pods`).catch(() => null);
+    const pods = await podsIn(ns).catch(() => []);
     const uses = (p: Obj) =>
       !['Succeeded', 'Failed'].includes(p.status?.phase) && (p.spec?.volumes ?? []).some((v: any) => claims.includes(v.persistentVolumeClaim?.claimName));
-    if (!pods?.items?.some(uses)) return;
+    if (!pods.some(uses)) return;
     await new Promise(r => window.setTimeout(r, 3000));
   }
 }
@@ -246,21 +259,63 @@ async function endOnOldDisks(t: Task, why: string, startAgain: boolean, status: 
   }
 }
 
+/**
+ * The end of a move whose VM names its new disks, from what the cluster shows
+ * now: the page's lists can be behind, and it may have been closed for days.
+ */
+async function finish(t: Task, u: DiskMoveUntil) {
+  const [vm, vmi] = await vmAndInstance(u.namespace, u.name);
+  const pods = vmi
+    ? await podsIn(u.namespace).catch(e => {
+        throw e?.status === 403 ? new Error(`Hangar cannot see which disk the VM runs on, so both are kept: ${errorText(e)}`) : e;
+      })
+    : [];
+  const state = switchedMove(u, vm, vmi, pods);
+  if (state.kind === 'wait') return tasks.update(t.id, { message: state.message });
+  const old = u.moves.map(m => m.claim);
+  const notes = diskSwitches(vm).filter(s => u.moves.some(m => m.newName === s.newClaim));
+  const note = (list: DiskSwitch[]) => (list.length ? kmerge(PATHS.vm(u.namespace, u.name), { metadata: { annotations: switchNotes(list) } }) : undefined);
+  if (state.kind === 'failed') {
+    if (state.lost) {
+      // A move that Hangar 0.2 started has no note: with one, the VM's page offers the old disk too.
+      const missing = u.moves.filter(m => !notes.some(s => s.newClaim === m.newName));
+      await note(missing.map(m => ({ volume: m.volume, oldClaim: m.claim, newClaim: m.newName })));
+      await releaseDisksOf(vm, old);
+    }
+    return tasks.update(t.id, { status: 'failed', message: state.message });
+  }
+  // The proof goes with the instance: said on the VM before anything is deleted.
+  await note(notes.filter(s => !s.complete).map(s => ({ ...s, complete: true })));
+  if (!u.deleteOld) return tasks.update(t.id, { status: 'done', message: 'The VM uses the new disks' });
+  for (const m of u.moves) {
+    const dv = await kreq<Obj>(PATHS.dv(u.namespace, m.newName));
+    if (dv.status?.phase !== 'Succeeded' || dv.metadata.deletionTimestamp) throw new Error(`The new disk ${m.newName} is not there any more, so the old one stays`);
+  }
+  // Unattached since the switch: someone may have given it to another VM.
+  const user = (await kreq<{ items?: VM[] }>(PATHS.vm(u.namespace))).items?.find(v => claimNames(v).some(c => old.includes(c)));
+  if (user) return tasks.update(t.id, { status: 'done', message: `The VM uses the new disks; the old one stays, ${user.metadata.name} uses it` });
+  await deleteDisks(u.namespace, old);
+  tasks.update(t.id, { status: 'done', message: `The VM uses the new disks; old disk${old.length === 1 ? '' : 's'} deleted` });
+}
+
 /** One step of a staged disk move (called by the task resolver every few seconds). */
 export function advanceDiskMove(t: Task, w: UntilWorld) {
   const u = t.until as DiskMoveUntil;
   if (inFlight.has(t.id)) return;
+  // Not once the VM names its new disks: how that ends, the cluster still shows.
+  if (t.timeoutMs && Date.now() - t.started > t.timeoutMs && ['stop', 'copy'].includes(u.stage)) return tasks.update(t.id, { status: 'warning', message: 'Not confirmed yet: check the disks' });
   const step = diskMoveStep(u, w);
   const copying = !u.live && u.stage === 'copy';
   // Shut down for the move and still off: it starts again if the move ends here.
   const startAgain = !!u.restart && w.vmPower(u.namespace, u.name)?.kind === 'off';
   if (step.kind === 'wait') {
     tasks.update(t.id, { progress: step.progress, message: step.message });
-    if (!copying) return;
+    if (!copying && u.stage !== 'stop') return;
     if (!tasks.canCancel(t.id))
       tasks.setCancel(t.id, () => {
-        if (!inFlight.has(t.id)) void endOnOldDisks(t, 'Cancelled', startAgain, 'warning');
+        if (!inFlight.has(t.id)) void endOnOldDisks(t, copying ? 'Cancelled' : 'Cancelled: the guest may still shut down', startAgain, 'warning');
       });
+    if (!copying) return;
     // Deleted (the move was cancelled elsewhere), or the list does not show it yet.
     const missing = u.moves.find(m => !w.dataVolume(u.namespace, m.newName));
     if (missing) {
@@ -271,14 +326,10 @@ export function advanceDiskMove(t: Task, w: UntilWorld) {
     }
     return;
   }
-  if (copying) tasks.setCancel(t.id, null);
+  if (tasks.canCancel(t.id)) tasks.setCancel(t.id, null);
   if (step.kind === 'failed') {
     if (copying) void endOnOldDisks(t, step.message, startAgain);
     else tasks.update(t.id, { status: 'failed', message: step.message });
-    return;
-  }
-  if (step.kind === 'done') {
-    tasks.update(t.id, { status: 'done', message: step.message ?? 'The VM uses the new disks' });
     return;
   }
   inFlight.add(t.id);
@@ -288,71 +339,85 @@ export function advanceDiskMove(t: Task, w: UntilWorld) {
       tasks.update(t.id, { until: { ...u, stage: 'copy' }, message: 'Copying the disk' });
       return;
     }
-    if (step.kind === 'swap') {
-      const [latest, vmi] = await vmAndInstance(u.namespace, u.name);
-      const vols: any[] = latest.spec?.template?.spec?.volumes ?? [];
-      const already = u.moves.every(m => vols.find(v => v.name === m.volume)?.dataVolume?.name === m.newName);
-      if (!already) {
-        const dvs = u.moves.map(m => w.dataVolume(u.namespace, m.newName));
-        // Being deleted: the next pass finds them gone.
-        const cancelled = (latest.metadata.annotations?.[A_CANCELLED] ?? '').split(' ');
-        if (dvs.some(d => cancelled.includes(d?.metadata?.uid))) return;
-        const problem = switchProblem(u, latest, vmi, dvs.map(d => d?.metadata?.annotations?.[A_MOVING]));
-        if (problem) return endOnOldDisks(t, problem, false);
-        const next = swapDisks(
-          latest,
-          u.moves.map(m => ({ move: { volume: m.volume, claim: m.claim, datastore: '', sizeBytes: 0 }, newName: m.newName, spec: m.spec })),
-          u.live
-        );
-        // With the resourceVersion just read: refused if the VM was started, or changed in any way, since.
-        await kreq(PATHS.vm(u.namespace, u.name), { method: 'PUT', body: { apiVersion: 'kubevirt.io/v1', kind: 'VirtualMachine', ...next, status: undefined } });
-      }
-      if (u.restart) await startVm(u.namespace, u.name);
-      for (const m of u.moves) await kmerge(PATHS.dv(u.namespace, m.newName), { metadata: { annotations: { [A_MOVING]: null } } });
-      if (u.live) tasks.update(t.id, { until: { ...u, stage: 'switch' }, message: 'Starting the copy', progress: undefined });
-      else if (u.deleteOld) tasks.update(t.id, { until: { ...u, stage: 'cleanup' } });
-      else tasks.update(t.id, { status: 'done', message: u.restart ? 'The VM runs on the new disks' : 'The VM uses the new disks' });
-      return;
+    if (step.kind === 'finish') return finish(t, u);
+    const [latest, vmi] = await vmAndInstance(u.namespace, u.name);
+    const dvs = u.moves.map(m => w.dataVolume(u.namespace, m.newName));
+    // Switched by an earlier pass, whatever the VM names since.
+    if (!dvs.every(d => diskSwitches(latest).some(s => s.disk === d?.metadata?.uid))) {
+      // Being deleted: the next pass finds them gone.
+      const cancelled = (latest.metadata.annotations?.[A_CANCELLED] ?? '').split(' ');
+      if (dvs.some(d => cancelled.includes(d?.metadata?.uid))) return;
+      const problem = switchProblem(u, latest, vmi, dvs.map(d => d?.metadata?.annotations?.[A_MOVING]));
+      if (problem) return endOnOldDisks(t, problem, false);
+      const next = swapDisks(
+        latest,
+        u.moves.map((m, i) => ({ move: { volume: m.volume, claim: m.claim, datastore: '', sizeBytes: 0 }, newName: m.newName, spec: m.spec, disk: dvs[i]?.metadata?.uid })),
+        u.live,
+        vmi
+      );
+      // With the resourceVersion just read: refused if the VM was started, or changed in any way, since.
+      await kreq(PATHS.vm(u.namespace, u.name), { method: 'PUT', body: { apiVersion: 'kubevirt.io/v1', kind: 'VirtualMachine', ...next, status: undefined } });
     }
-    // cleanup: the old disks; their data lives on in the new ones.
-    const used = claimNames(await kreq<VM>(PATHS.vm(u.namespace, u.name)));
-    if (u.moves.some(m => used.includes(m.claim))) throw new Error('The VM uses its old disk again, so it stays');
-    await deleteDisks(u.namespace, u.moves.map(m => m.claim));
-    tasks.update(t.id, { status: 'done', message: `The VM uses the new disks; old disk${u.moves.length === 1 ? '' : 's'} deleted` });
+    if (u.restart) await startVm(u.namespace, u.name);
+    for (const m of u.moves) await kmerge(PATHS.dv(u.namespace, m.newName), { metadata: { annotations: { [A_MOVING]: null } } });
+    // A restart may put the VM on an empty disk from here on: the old one must outlive even the VM. If this fails, finish and deleteVm do it.
+    if (u.live) await releaseDisksOf(latest, u.moves.map(m => m.claim)).catch(() => undefined);
+    tasks.update(t.id, { until: { ...u, stage: u.live ? 'switch' : 'cleanup' }, message: u.live ? 'Starting the copy' : 'The VM uses the new disks', progress: undefined });
   };
   run()
     .catch(e => {
       if (step.kind === 'create') return endOnOldDisks(t, `The copy could not be made: ${errorText(e)}`, startAgain);
       // Changed meanwhile, or the cluster did not answer: the next pass looks at the VM again.
-      if (step.kind === 'swap' && (e?.status === 409 || e?.status === 408 || e?.status >= 500)) return tasks.update(t.id, { message: errorText(e) });
+      if (e?.status === 409 || e?.status === 408 || e?.status >= 500) return tasks.update(t.id, { message: errorText(e) });
       return tasks.update(t.id, { status: 'failed', message: errorText(e) });
     })
     .finally(() => inFlight.delete(t.id));
 }
 
 /**
- * Puts the old disks back in a VM whose live disk move cannot end
+ * Puts the old disks back in a VM whose live disk move needs it
  * (stuckDiskMove): the VM names its old claims again, KubeVirt calls the
  * volume change off, and its Pending migrations go. With `deleteNew`, the
- * new disks, never written, go too.
+ * new disks, never written, go too, if the VM is seen to run on the old
+ * ones. A VM that runs on the new disk (`lost`) is powered off and on, and
+ * that disk stays.
  */
 export function putOldDisksBack(vm: VM, stuck: StuckDiskMove, dvs: Map<string, Obj>, opts: { deleteNew: boolean }) {
   const ns = vm.metadata.namespace as string;
   const name = vm.metadata.name;
-  const gone = (e: any) => (e?.status === 404 ? undefined : Promise.reject(e));
-  return runTask(
-    { title: stuck.volumes.length === 1 ? 'Put the old disk back' : 'Put the old disks back', target: { kind: 'vm', namespace: ns, name } },
-    async () => {
-      const latest = await kreq<VM>(PATHS.vm(ns, name));
-      const next = revertDiskMove(latest, stuck, dvs);
-      await kreq(PATHS.vm(ns, name), { method: 'PUT', body: { apiVersion: 'kubevirt.io/v1', kind: 'VirtualMachine', ...next, status: undefined } });
-      for (const m of stuck.migrations) await kdelete(PATHS.migrations(ns, m)).catch(gone);
-      if (!opts.deleteNew) return;
-      for (const v of stuck.volumes) {
-        await kdelete(PATHS.dv(ns, v.newClaim)).catch(gone);
-        await kdelete(PATHS.pvc(ns, v.newClaim)).catch(gone);
-      }
+  const one = stuck.volumes.length === 1;
+  return runTask({ title: one ? 'Put the old disk back' : 'Put the old disks back', target: { kind: 'vm', namespace: ns, name } }, async () => {
+    const [latest, vmi] = await vmAndInstance(ns, name);
+    // A VM restarted since the page showed it: KubeVirt would copy the empty disk over the old one.
+    const now = stuckDiskMove(latest, vmi, []);
+    if (!now || !now.lost !== !stuck.lost) throw new Error('The VM changed meanwhile: look at its page again');
+    for (const v of stuck.volumes)
+      await kreq(PATHS.pvc(ns, v.oldClaim)).catch(e => {
+        throw e?.status === 404 ? new Error(`The old disk ${v.oldClaim} is not there any more`) : e;
+      });
+    const next = revertDiskMove(latest, stuck, dvs);
+    await kreq(PATHS.vm(ns, name), { method: 'PUT', body: { apiVersion: 'kubevirt.io/v1', kind: 'VirtualMachine', ...next, status: undefined } });
+    for (const m of stuck.migrations) await kdelete(PATHS.migrations(ns, m)).catch(e => (e?.status === 404 ? undefined : Promise.reject(e)));
+    if (stuck.lost) {
+      await releaseDisksOf(latest, stuck.volumes.map(v => v.newClaim));
+      if (alive(vmi)) await kput(PATHS.vmSub(ns, name, 'restart'), { gracePeriodSeconds: 0 });
+      return;
     }
+    if (!opts.deleteNew) return;
+    const on = runsOn(vmi, await podsIn(ns));
+    if (stuck.volumes.some(v => on.includes(v.newClaim) || !on.includes(v.oldClaim)))
+      throw new Error(`The old disk${one ? ' is' : 's are'} back. The new one${one ? ' stays' : 's stay'}: Hangar cannot see that the VM does not run on ${one ? 'it' : 'them'}`);
+    await deleteDisks(ns, stuck.volumes.map(v => v.newClaim));
+  });
+}
+
+/** The other answer to a `lost` move: the new disks have the VM's data. Nothing is deleted. */
+export function keepNewDisks(vm: VM, stuck: StuckDiskMove) {
+  const ns = vm.metadata.namespace as string;
+  const name = vm.metadata.name;
+  return runTask({ title: stuck.volumes.length === 1 ? 'Keep the new disk' : 'Keep the new disks', target: { kind: 'vm', namespace: ns, name } }, () =>
+    // Without the strategy KubeVirt, too, stops asking for the old disks.
+    kmerge(PATHS.vm(ns, name), { metadata: { annotations: noSwitchNotes(stuck.volumes) }, spec: { updateVolumesStrategy: null } })
   );
 }
 
