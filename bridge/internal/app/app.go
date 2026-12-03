@@ -70,7 +70,9 @@ type Env struct {
 
 // HandlersFunc builds the subresource handlers, by subresource name (see
 // v1alpha1.Subresources). ctx ends when the bridge stops: background work
-// such as connections to the launchers ends with it.
+// such as connections to the launchers ends with it. The bridge stops
+// without waiting for websocket sessions: a handler that closes them
+// cleanly watches ctx.
 type HandlersFunc func(ctx context.Context, env Env) (map[string]guest.Handler, error)
 
 // Options configures Run.
@@ -91,6 +93,9 @@ type Options struct {
 	ShutdownDelay time.Duration
 	// Handlers builds the subresource handlers. Nil serves none (501).
 	Handlers HandlersFunc
+	// API is the subresources the bridge lists and serves; nil is
+	// v1alpha1.Subresources, the approved API.
+	API v1alpha1.API
 
 	// Lease timings; zero means 30 s, 20 s and 5 s.
 	LeaseDuration, RenewDeadline, RetryPeriod time.Duration
@@ -197,6 +202,7 @@ func Run(ctx context.Context, o Options) error {
 			CA:         certManager.CA,
 			TokenFile:  o.PeerTokenFile,
 		},
+		API:      o.API,
 		Handlers: handlers,
 	}
 

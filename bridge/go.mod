@@ -6,6 +6,7 @@ toolchain go1.26.11
 
 require (
 	github.com/digitalocean/go-libvirt v0.0.0-20261013170128-efbbdf578ac8
+	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	golang.org/x/sys v0.50.0
 	k8s.io/api v0.36.7
 	k8s.io/apiextensions-apiserver v0.36.7

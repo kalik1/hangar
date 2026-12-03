@@ -279,9 +279,15 @@ type testServer struct {
 	servingCA []byte
 	forwarder *fakeForwarder
 	sar       *fakeSAR
+	// stopped is closed when the server has stopped; stop stops it.
+	stopped <-chan struct{}
+	stop    func()
 }
 
-func startServer(t *testing.T, fp FrontProxy, fpCA *testCA) *testServer {
+// startServer starts the bridge's server, with the subresources of
+// v1alpha1.Subresources served by echoHandler; opts change its Config
+// before it starts.
+func startServer(t *testing.T, fp FrontProxy, fpCA *testCA, opts ...func(*Config)) *testServer {
 	t.Helper()
 	bundle, err := certs.Generate(time.Now(), []string{serviceName})
 	if err != nil {
@@ -308,7 +314,7 @@ func startServer(t *testing.T, fp FrontProxy, fpCA *testCA) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{
+	cfg := Config{
 		Listener:    ln,
 		ServingCert: serving,
 		FrontProxy:  fp,
@@ -325,7 +331,11 @@ func startServer(t *testing.T, fp FrontProxy, fpCA *testCA) *testServer {
 			Forward:  fwd,
 			Handlers: map[string]guest.Handler{"guestinfo": guest.HandlerFunc(echoHandler), "guestfiles": guest.HandlerFunc(echoHandler)},
 		},
-	})
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	s, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +348,8 @@ func startServer(t *testing.T, fp FrontProxy, fpCA *testCA) *testServer {
 		}
 	}()
 	t.Cleanup(func() { cancel(); <-done })
-	ts := &testServer{url: "https://" + ln.Addr().String(), fpCA: fpCA, servingCA: bundle.CACert, forwarder: fwd, sar: sar}
+	ts := &testServer{url: "https://" + ln.Addr().String(), fpCA: fpCA, servingCA: bundle.CACert, forwarder: fwd, sar: sar,
+		stopped: done, stop: cancel}
 	ts.waitServing(t)
 	return ts
 }

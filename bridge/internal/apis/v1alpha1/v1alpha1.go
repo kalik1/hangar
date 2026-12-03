@@ -8,7 +8,8 @@
 //	/apis/subresources.hangar.magesgate.com/v1alpha1/namespaces/{ns}/virtualmachineinstances/{name}/{subresource}
 //
 // and the HTTP method decides the RBAC verb: GET get, POST create, PUT
-// update, DELETE delete.
+// update, DELETE delete. A websocket subresource is a GET that upgrades,
+// so its verb is get.
 package v1alpha1
 
 import (
@@ -47,6 +48,11 @@ type Subresource struct {
 	// Verbs are the RBAC verbs it accepts. A call with another verb is
 	// refused with 405 before it reaches the subresource's handler.
 	Verbs []string
+	// Websocket marks a subresource whose calls are websocket handshakes
+	// that last as long as their session: the bridge serves them as
+	// long-running requests, without the API server's request timeout. It
+	// refuses any other call to it with 400.
+	Websocket bool
 }
 
 // Allows reports whether the subresource accepts the RBAC verb.
@@ -54,16 +60,19 @@ func (s Subresource) Allows(verb string) bool {
 	return slices.Contains(s.Verbs, verb)
 }
 
-// Subresources is the approved API: what discovery lists and what the bridge
+// API is a list of subresources: what a bridge lists in discovery and
 // serves. Its order is discovery's order.
-var Subresources = []Subresource{
+type API []Subresource
+
+// Subresources is the approved API.
+var Subresources = API{
 	{Name: SubresourceGuestInfo, Kind: "GuestInfo", Verbs: []string{"get"}},
 	{Name: SubresourceGuestFiles, Kind: "GuestFiles", Verbs: []string{"get", "create", "update", "delete"}},
 }
 
 // Lookup returns the subresource with the given name.
-func Lookup(name string) (Subresource, bool) {
-	for _, s := range Subresources {
+func (a API) Lookup(name string) (Subresource, bool) {
+	for _, s := range a {
 		if s.Name == name {
 			return s, true
 		}
@@ -74,9 +83,9 @@ func Lookup(name string) (Subresource, bool) {
 // APIResources returns the group version's resources as legacy discovery
 // lists them: "virtualmachineinstances/<subresource>", namespaced, with the
 // answer's kind and the verbs.
-func APIResources() []metav1.APIResource {
-	out := make([]metav1.APIResource, 0, len(Subresources))
-	for _, s := range Subresources {
+func (a API) APIResources() []metav1.APIResource {
+	out := make([]metav1.APIResource, 0, len(a))
+	for _, s := range a {
 		out = append(out, metav1.APIResource{
 			Name:       Resource + "/" + s.Name,
 			Namespaced: true,

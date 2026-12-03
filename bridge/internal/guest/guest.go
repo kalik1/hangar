@@ -58,7 +58,10 @@ type Call struct {
 // Handler serves one subresource for the VMIs of this bridge's node.
 //
 // The request's body is capped at MaxBodyBytes; its context ends when the
-// caller goes away or the API server's request timeout (60 s) passes.
+// caller goes away or the API server's request timeout (60 s) passes. A
+// websocket subresource's handler gets websocket handshakes only, with no
+// timeout: it upgrades with UpgradeWebsocket and serves the session until
+// it returns.
 type Handler interface {
 	ServeGuest(w http.ResponseWriter, r *http.Request, call Call)
 }
