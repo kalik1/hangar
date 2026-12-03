@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diskMoveHold, diskMoveMode, DiskMoveModeInput, diskMoveStep, newDiskFromSpec, newDiskName, newDiskObject, newDiskSpec, revertDiskMove, stuckDiskMove, swapDisks } from './move';
+import { diskMoveHold, diskMoveMode, DiskMoveModeInput, diskMoveStep, LIVE_MOVE, newDiskFromSpec, newDiskName, newDiskSpec, offMark, revertDiskMove, stuckDiskMove, swapDisks, switchProblem } from './move';
 import { HostVerdict } from './placement';
 import { checkUntil, UntilWorld } from './tasks';
 
@@ -30,7 +30,7 @@ describe('disk moves', () => {
     const m = { volume: 'rootdisk', claim: 'web-01-rootdisk', datastore: 'ceph', sizeBytes: 10.2 * 2 ** 30 };
     expect(newDiskSpec(m, 'production', true)).toEqual({ source: { blank: {} }, storage: { storageClassName: 'ceph', resources: { requests: { storage: '11Gi' } } } });
     expect(newDiskSpec(m, 'production', false).source).toEqual({ pvc: { namespace: 'production', name: 'web-01-rootdisk' } });
-    const o = newDiskObject(vm, m, 'new', true);
+    const o = newDiskFromSpec(vm, m.claim, 'new', newDiskSpec(m, 'production', true), LIVE_MOVE);
     expect(o.metadata.ownerReferences?.[0]).toMatchObject({ kind: 'VirtualMachine', name: 'web-01', uid: 'u1', controller: true });
     expect(o.metadata.annotations?.['hangar.magesgate.com/moved-from']).toBe('web-01-rootdisk');
   });
@@ -103,8 +103,9 @@ describe('staged disk move', () => {
     expect(diskMoveStep({ ...base, stage: 'copy' }, world({ dataVolume: () => ({ metadata: { name: 'new' }, status: { phase: 'Failed' } }) })).kind).toBe('failed');
   });
   it('after the switch, cleans up or finishes', () => {
+    const after = { volumeUpdateState: { volumeMigrationState: { migratedVolumes: [{ volumeName: 'rootdisk', sourcePVCInfo: { claimName: 'old' }, destinationPVCInfo: { claimName: 'new' } }] } } };
     const w = world({
-      vm: () => ({ status: {} }),
+      vm: () => ({ status: after }),
       vmi: () => ({ status: { volumeStatus: [{ name: 'rootdisk', persistentVolumeClaimInfo: { claimName: 'new' } }] } }),
       vmMigration: () => ({ status: { phase: 'Succeeded' } }),
     });
@@ -112,11 +113,15 @@ describe('staged disk move', () => {
     expect(diskMoveStep({ ...base, deleteOld: false, stage: 'switch' }, w)).toEqual({ kind: 'done' });
     expect(diskMoveStep({ ...base, stage: 'switch' }, world({ vm: () => ({ status: {} }), vmi: () => null })).kind).toBe('wait');
     // KubeVirt keeps migratedVolumes after the end: VolumesChange says whether it is still going.
-    const after = { volumeUpdateState: { volumeMigrationState: { migratedVolumes: [{ volumeName: 'rootdisk' }] } } };
     const vmi = () => ({ status: { volumeStatus: [{ name: 'rootdisk', persistentVolumeClaimInfo: { claimName: 'new' } }] } });
     expect(diskMoveStep({ ...base, stage: 'switch' }, world({ vm: () => ({ status: after }), vmi, vmMigration: () => ({ status: { phase: 'Succeeded' } }) }))).toEqual({ kind: 'cleanup' });
     const changing = { ...after, conditions: [{ type: 'VolumesChange', status: 'True' }] };
     expect(diskMoveStep({ ...base, stage: 'switch' }, world({ vm: () => ({ status: changing }), vmi, vmMigration: () => ({ status: { phase: 'Succeeded' } }) })).kind).toBe('wait');
+  });
+  it('a VM restarted on the new disk without a copy keeps its old disk', () => {
+    const vmi = () => ({ status: { volumeStatus: [{ name: 'rootdisk', persistentVolumeClaimInfo: { claimName: 'new' } }] } });
+    const before = { volumeUpdateState: { volumeMigrationState: { migratedVolumes: [{ volumeName: 'rootdisk', destinationPVCInfo: { claimName: 'old' } }] } } };
+    for (const status of [{}, before]) expect(diskMoveStep({ ...base, stage: 'switch' }, world({ vm: () => ({ status }), vmi })).kind).toBe('wait');
   });
 });
 
@@ -126,6 +131,8 @@ describe('staged disk move, powered off for it', () => {
     expect(diskMoveStep({ ...base, stage: 'stop' }, world({ vmPower: () => ({ kind: 'stopping', label: 'Stopping' }) }))).toEqual({ kind: 'wait', message: 'Shutting down the guest' });
     expect(diskMoveStep({ ...base, stage: 'stop' }, world({ vmPower: () => ({ kind: 'off', label: 'Powered off' }) }))).toEqual({ kind: 'create' });
     expect(diskMoveStep({ ...base, stage: 'stop' }, world({ vmPower: () => null })).kind).toBe('failed');
+    // It was off when the move was asked: nobody shuts it down.
+    expect(diskMoveStep({ ...base, restart: undefined, stage: 'stop' }, world({ vmPower: () => ({ kind: 'on', label: 'Powered on' }) })).kind).toBe('failed');
   });
   it('a copy that CDI retries without end is a failed move', () => {
     const copy = (status: any) => diskMoveStep({ ...base, stage: 'copy' }, world({ vmPower: () => ({ kind: 'off', label: 'Powered off' }), dataVolume: () => ({ metadata: { name: 'new' }, spec: { storage: { storageClassName: 'topolvm' } }, status }) }));
@@ -149,7 +156,7 @@ describe('staged disk move, powered off for it', () => {
     expect(at('on', 'new')).toEqual({ kind: 'swap' });
   });
   it('the copy carries the first name of the disk and the VM as owner', () => {
-    const o = newDiskFromSpec(vm, 'first', 'new', { source: { pvc: { namespace: 'production', name: 'old' } } });
+    const o = newDiskFromSpec(vm, 'first', 'new', { source: { pvc: { namespace: 'production', name: 'old' } } }, T0);
     expect(o.metadata.annotations?.['hangar.magesgate.com/moved-from']).toBe('first');
     expect(o.metadata.ownerReferences?.[0]).toMatchObject({ kind: 'VirtualMachine', uid: 'u1' });
     expect(o.spec.source.pvc.name).toBe('old');
@@ -158,7 +165,7 @@ describe('staged disk move, powered off for it', () => {
 
 describe('an unfinished powered-off move, as the cluster tells it', () => {
   const spec = { source: { pvc: { namespace: 'production', name: 'web-01-rootdisk' } }, storage: { storageClassName: 'topolvm' } };
-  const copy = (status: any) => ({ ...newDiskFromSpec(vm, 'web-01-rootdisk', 'web-01-rootdisk-topolvm', spec), status });
+  const copy = (status: any) => ({ ...newDiskFromSpec(vm, 'web-01-rootdisk', 'web-01-rootdisk-topolvm', spec, T0), status });
   const reason = (dv: any, of: any = vm) => diskMoveHold(of, [dv])?.reason;
 
   it('holds the VM off, with the progress or what is wrong', () => {
@@ -174,7 +181,78 @@ describe('an unfinished powered-off move, as the cluster tells it', () => {
     const dv = copy({ phase: 'Succeeded' });
     expect(reason(dv, swapDisks(vm, [{ move: { volume: 'rootdisk', claim: 'web-01-rootdisk', datastore: 'topolvm', sizeBytes: 1 }, newName: 'web-01-rootdisk-topolvm', spec }], false))).toBeUndefined();
     expect(reason(dv, { ...vm, metadata: { ...vm.metadata, name: 'web-02', uid: 'u2' } })).toBeUndefined();
-    expect(reason(newDiskFromSpec(vm, 'web-01-rootdisk', 'new', { source: { blank: {} } }))).toBeUndefined();
+    expect(reason(newDiskFromSpec(vm, 'web-01-rootdisk', 'new', { source: { blank: {} } }, LIVE_MOVE))).toBeUndefined();
+  });
+});
+
+/** What virt-controller writes on a VM, as in KubeVirt 1.7 to 1.9 (watch/vm/vm.go). */
+const T0 = '2026-12-03T10:00:00Z';
+const T1 = '2026-12-03T11:00:00Z';
+const stopped = (since: string, over: any = {}) => ({
+  ...vm,
+  spec: { ...vm.spec, runStrategy: over.runStrategy ?? 'Halted' },
+  status: { conditions: [{ type: 'Ready', status: 'False', reason: 'VMINotExists', lastTransitionTime: since }], ...over.status },
+});
+const instance = (uid: string, phase: string) => ({ metadata: { name: 'web-01', uid }, status: { phase } });
+
+describe('offMark: a value that a run of the VM changes', () => {
+  it('is when its last instance went, which no edit of a powered-off VM changes', () => {
+    expect(offMark(stopped(T0), null)).toBe(T0);
+    expect(offMark(stopped(T0, { runStrategy: 'Manual' }), null)).toBe(T0);
+    expect(offMark(stopped(T1), null)).toBe(T1);
+    expect(offMark(stopped(T0, { runStrategy: 'RerunOnFailure', status: { runStrategy: 'RerunOnFailure' } }), null)).toBe(T0);
+  });
+
+  it('is the finished instance that a manual VM keeps after a shutdown in the guest', () => {
+    const vmOff = stopped(T0, { runStrategy: 'Manual' });
+    expect(offMark(vmOff, instance('i1', 'Succeeded'))).toBe('vmi/i1');
+    expect(offMark(vmOff, instance('i2', 'Failed'))).toBe('vmi/i2');
+    // With these KubeVirt deletes it next, or starts the VM again.
+    for (const runStrategy of ['Halted', 'Always', 'RerunOnFailure']) expect(offMark(stopped(T0, { runStrategy }), instance('i1', 'Succeeded'))).toBeUndefined();
+  });
+
+  it('is nothing for a VM that runs, ready or not, or that KubeVirt is about to start', () => {
+    for (const phase of ['Pending', 'Scheduling', 'Scheduled', 'Running', 'Unknown']) expect(offMark(stopped(T0), instance('i1', phase))).toBeUndefined();
+    expect(offMark(stopped(T0, { runStrategy: 'Always' }), null)).toBeUndefined();
+    expect(offMark(stopped(T0, { runStrategy: 'Once' }), null)).toBeUndefined();
+    expect(offMark(stopped(T0, { runStrategy: 'Manual', status: { stateChangeRequests: [{ action: 'Stop', uid: 'i1' }, { action: 'Start' }] } }), null)).toBeUndefined();
+    // Just changed to Restart after a failure: that starts it.
+    expect(offMark(stopped(T0, { runStrategy: 'RerunOnFailure', status: { runStrategy: 'Halted' } }), null)).toBeUndefined();
+  });
+
+  it('is nothing where KubeVirt does not say that the instance is gone', () => {
+    expect(offMark({ ...vm, spec: { ...vm.spec, runStrategy: 'Halted' } }, null)).toBeUndefined();
+    expect(offMark(stopped(T0, { status: { conditions: [{ type: 'Ready', status: 'False', reason: 'PodTerminating', lastTransitionTime: T0 }] } }), null)).toBeUndefined();
+  });
+});
+
+describe('whether a VM may change over to its new disks', () => {
+  const move = { volume: 'rootdisk', claim: 'web-01-rootdisk', newName: 'new', spec: {} };
+  const off = { live: false, moves: [move] };
+  const live = { live: true, moves: [move] };
+  const running = instance('i1', 'Running');
+
+  it('powered off: only if it has not run since the copy started, and Hangar can tell', () => {
+    expect(switchProblem(off, stopped(T0), null, [T0])).toBeUndefined();
+    const ran = /^The VM may have run since the copy started/;
+    expect(switchProblem(off, stopped(T1), null, [T0])).toMatch(ran);
+    expect(switchProblem(off, stopped(T0), running, [T0])).toMatch(ran);
+    expect(switchProblem(off, stopped(T0), null, [undefined])).toMatch(ran);
+    expect(switchProblem(off, stopped(T0, { status: { conditions: [] } }), null, [undefined])).toMatch(ran);
+    expect(switchProblem({ ...off, moves: [move, { ...move, volume: 'data', claim: 'web-01-data' }] }, stopped(T0), null, [T0, T1])).toMatch(ran);
+  });
+
+  it('live: only while it runs and KubeVirt would copy, or it starts from an empty disk', () => {
+    expect(switchProblem(live, vm, running, [])).toBeUndefined();
+    expect(switchProblem(live, vm, null, [])).toMatch(/^The VM stopped/);
+    expect(switchProblem(live, vm, instance('i1', 'Succeeded'), [])).toMatch(/^The VM stopped/);
+    expect(switchProblem(live, vm, { ...running, metadata: { ...running.metadata, deletionTimestamp: T1 } }, [])).toMatch(/^The VM stopped/);
+    expect(switchProblem(live, { ...vm, status: { conditions: [{ type: 'RestartRequired', status: 'True' }] } }, running, [])).toMatch(/waits for a restart/);
+  });
+
+  it('never when it does not use the copied disk any more (reverted to a snapshot meanwhile)', () => {
+    const reverted = swapDisks(stopped(T0), [{ move: { volume: 'rootdisk', claim: 'web-01-rootdisk', datastore: '', sizeBytes: 1 }, newName: 'restored', spec: {} }], false);
+    expect(switchProblem(off, reverted, null, [T0])).toMatch(/^The VM does not use the copied disk any more/);
   });
 });
 

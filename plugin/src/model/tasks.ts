@@ -33,7 +33,7 @@ export type Until =
   /**
    * A disk move in stages, advanced by src/api/move.ts from the task
    * resolver (so it goes on after a reload, from any open Hangar page):
-   * [stop (a running VM shuts down, then the copies are made)] → copy (new
+   * [stop (powered off: once the VM is off, the copies are made)] → copy (new
    * DataVolumes ready) → switch (live: KubeVirt copies) → cleanup.
    */
   | {

@@ -7,22 +7,26 @@
 import React from 'react';
 import { setPolicies } from '../model/edit';
 import {
+  A_CANCELLED,
   A_MOVED_FROM,
   A_MOVING,
   DiskMove,
   diskMoveStep,
   DiskMoveUntil,
+  LIVE_MOVE,
   newDiskFromSpec,
   newDiskName,
-  newDiskObject,
   newDiskSpec,
+  offMark,
   revertDiskMove,
   StuckDiskMove,
   swapDisks,
+  switchProblem,
 } from '../model/move';
 import { pinnedHost, podSum } from '../model/placement';
 import { Task, tasks, UntilWorld } from '../model/tasks';
 import { Obj, VM } from '../model/types';
+import { claimNames } from '../model/vm';
 import { runTask } from './actions';
 import { errorText, kdelete, kmerge, kpost, kput, kreq } from './client';
 import { labelDisks } from './protection';
@@ -89,13 +93,13 @@ export interface MoveDisksInput {
 }
 
 /**
- * Moves disks to another datastore: the new DataVolumes are created here,
- * the rest is a staged task ("diskMove") the resolver advances, so it goes
- * on after a reload. Live: blank disks, then the VM points at them with
- * updateVolumesStrategy Migration and KubeVirt copies while the guest runs.
- * Powered off: copies (CDI clones), and the VM is changed only when they
- * are complete. With `restart` the guest shuts down here, the copies are
- * made once it is off, and the VM starts again on them.
+ * Moves disks to another datastore: a staged task ("diskMove") the resolver
+ * advances, so it goes on after a reload. Live: blank disks, made here, then
+ * the VM points at them with updateVolumesStrategy Migration and KubeVirt
+ * copies while the guest runs. Powered off: copies (CDI clones), made once
+ * the VM is off, and the VM is changed only when they are complete and it
+ * has not run since. With `restart` the guest shuts down here, and the VM
+ * starts again on them.
  */
 export function moveDisks(i: MoveDisksInput) {
   const vm = i.vm;
@@ -119,16 +123,16 @@ export function moveDisks(i: MoveDisksInput) {
         name,
         live: i.live,
         deleteOld: i.deleteOld,
-        stage: restart ? 'stop' : 'copy',
+        stage: i.live ? 'copy' : 'stop',
         ...(restart ? { restart: true } : {}),
         moves: plan.map(p => ({ volume: p.move.volume, claim: p.move.claim, newName: p.newName, spec: p.spec, root: p.move.root })),
       },
       timeoutMs: 12 * 60 * 60 * 1000,
     },
     async () => {
-      // A clone of a disk in use waits for it: shut the guest down first, the copies come at the next stage.
+      // Powered off, the copies come at the next stage, once the VM is off: a clone of a disk in use waits for it.
       if (restart) await kput(PATHS.vmSub(ns, name, 'stop'), {});
-      else for (const p of plan) await kpost(PATHS.dv(ns), newDiskObject(vm, p.move, p.newName, i.live));
+      if (i.live) for (const p of plan) await kpost(PATHS.dv(ns), newDiskFromSpec(vm, p.move.root, p.newName, p.spec, LIVE_MOVE));
     }
   );
 }
@@ -149,20 +153,60 @@ async function deleteDisks(ns: string, claims: string[]) {
   }
 }
 
-/** Deletes the copies of an unfinished powered-off move; never a disk without its A_MOVING mark: the VM uses it, or did. */
-async function deleteCopies(ns: string, copies: string[]) {
+/**
+ * Deletes the new disks of an unfinished move. One without its A_MOVING mark
+ * stays: it is not known to be unfinished. Said on the VM first, in the
+ * version just read: whoever switches the VM to them at this moment is
+ * refused, or this is.
+ */
+async function deleteCopies(ns: string, name: string, copies: string[], tries = 5): Promise<void> {
+  const vm = await kreq<VM>(PATHS.vm(ns, name));
+  if (copies.some(c => claimNames(vm).includes(c))) throw new Error('the VM uses it by now');
+  const dvs: Obj[] = [];
   for (const c of copies) {
     const dv = await kreq<Obj>(PATHS.dv(ns, c)).catch(e => (e?.status === 404 ? null : Promise.reject(e)));
-    if (!dv) continue;
-    if (!dv.metadata.annotations?.[A_MOVING]) throw new Error(`${c} is not marked as an unfinished copy`);
-    await deleteDisks(ns, [c]);
+    if (dv?.metadata.annotations?.[A_MOVING]) dvs.push(dv);
   }
+  if (!dvs.length) return;
+  try {
+    await kmerge(PATHS.vm(ns, name), { metadata: { resourceVersion: vm.metadata.resourceVersion, annotations: { [A_CANCELLED]: dvs.map(d => d.metadata.uid).join(' ') } } });
+  } catch (e: any) {
+    if (e?.status === 409 && tries > 1) return deleteCopies(ns, name, copies, tries - 1);
+    throw e;
+  }
+  await deleteDisks(ns, dvs.map(d => d.metadata.name));
 }
 
 /** Cancels a powered-off disk move from its copies (diskMoveHold), whoever started it: the page that did sees them gone. */
 export function cancelDiskMove(vm: VM, copies: Obj[]) {
   const ns = vm.metadata.namespace as string;
-  return runTask({ title: 'Cancel disk move', target: { kind: 'vm', namespace: ns, name: vm.metadata.name } }, () => deleteCopies(ns, copies.map(c => c.metadata.name)));
+  const name = vm.metadata.name;
+  return runTask({ title: 'Cancel disk move', target: { kind: 'vm', namespace: ns, name } }, () => deleteCopies(ns, name, copies.map(c => c.metadata.name)));
+}
+
+/** The VM, then its instance (null: none). In this order, for offMark. */
+async function vmAndInstance(ns: string, name: string): Promise<[VM, Obj | null]> {
+  const vm = await kreq<VM>(PATHS.vm(ns, name));
+  return [vm, await kreq<Obj>(PATHS.vmi(ns, name)).catch(e => (e?.status === 404 ? null : Promise.reject(e)))];
+}
+
+/** Makes the copies of a powered-off VM's disks, and notes on them how it was off: the switch asks whether it ran since. */
+async function makeCopies(u: DiskMoveUntil) {
+  // KubeVirt says that the instance is gone a moment after it went.
+  for (let i = 0; i < 10; i++) {
+    const [vm, vmi] = await vmAndInstance(u.namespace, u.name);
+    const mark = offMark(vm, vmi);
+    if (mark) {
+      for (const m of u.moves)
+        await kpost(PATHS.dv(u.namespace), newDiskFromSpec(vm, m.root ?? m.claim, m.newName, m.spec, mark)).catch((e: any) => {
+          // Made by an earlier pass (another Hangar page, or before a reload).
+          if (e?.status !== 409) throw e;
+        });
+      return;
+    }
+    await new Promise(r => window.setTimeout(r, 3000));
+  }
+  throw new Error('KubeVirt does not say that the VM is off');
 }
 
 /** Waits (a minute at most) until no pod uses the claims: the pod of a deleted copy takes a moment to go. */
@@ -188,7 +232,7 @@ async function endOnOldDisks(t: Task, why: string, startAgain: boolean, status: 
   inFlight.add(t.id);
   let doing = 'Deleting the copy';
   try {
-    await deleteCopies(u.namespace, u.moves.map(m => m.newName));
+    await deleteCopies(u.namespace, u.name, u.moves.map(m => m.newName));
     if (startAgain) {
       doing = 'Starting the VM again';
       await released(u.namespace, u.moves.map(m => m.claim));
@@ -240,41 +284,49 @@ export function advanceDiskMove(t: Task, w: UntilWorld) {
   inFlight.add(t.id);
   const run = async () => {
     if (step.kind === 'create') {
-      const latest = await kreq<VM>(PATHS.vm(u.namespace, u.name));
-      for (const m of u.moves)
-        await kpost(PATHS.dv(u.namespace), newDiskFromSpec(latest, m.root ?? m.claim, m.newName, m.spec)).catch((e: any) => {
-          // Made by an earlier pass (another Hangar page, or before a reload).
-          if (e?.status !== 409) throw e;
-        });
+      await makeCopies(u);
       tasks.update(t.id, { until: { ...u, stage: 'copy' }, message: 'Copying the disk' });
       return;
     }
     if (step.kind === 'swap') {
-      const latest = await kreq<VM>(PATHS.vm(u.namespace, u.name));
+      const [latest, vmi] = await vmAndInstance(u.namespace, u.name);
       const vols: any[] = latest.spec?.template?.spec?.volumes ?? [];
       const already = u.moves.every(m => vols.find(v => v.name === m.volume)?.dataVolume?.name === m.newName);
       if (!already) {
-        // From here on nothing may delete the copies (deleteCopies); one that is gone ends the move here.
-        if (!u.live) for (const m of u.moves) await kmerge(PATHS.dv(u.namespace, m.newName), { metadata: { annotations: { [A_MOVING]: null } } });
+        const dvs = u.moves.map(m => w.dataVolume(u.namespace, m.newName));
+        // Being deleted: the next pass finds them gone.
+        const cancelled = (latest.metadata.annotations?.[A_CANCELLED] ?? '').split(' ');
+        if (dvs.some(d => cancelled.includes(d?.metadata?.uid))) return;
+        const problem = switchProblem(u, latest, vmi, dvs.map(d => d?.metadata?.annotations?.[A_MOVING]));
+        if (problem) return endOnOldDisks(t, problem, false);
         const next = swapDisks(
           latest,
           u.moves.map(m => ({ move: { volume: m.volume, claim: m.claim, datastore: '', sizeBytes: 0 }, newName: m.newName, spec: m.spec })),
           u.live
         );
+        // With the resourceVersion just read: refused if the VM was started, or changed in any way, since.
         await kreq(PATHS.vm(u.namespace, u.name), { method: 'PUT', body: { apiVersion: 'kubevirt.io/v1', kind: 'VirtualMachine', ...next, status: undefined } });
       }
       if (u.restart) await startVm(u.namespace, u.name);
+      for (const m of u.moves) await kmerge(PATHS.dv(u.namespace, m.newName), { metadata: { annotations: { [A_MOVING]: null } } });
       if (u.live) tasks.update(t.id, { until: { ...u, stage: 'switch' }, message: 'Starting the copy', progress: undefined });
       else if (u.deleteOld) tasks.update(t.id, { until: { ...u, stage: 'cleanup' } });
       else tasks.update(t.id, { status: 'done', message: u.restart ? 'The VM runs on the new disks' : 'The VM uses the new disks' });
       return;
     }
     // cleanup: the old disks; their data lives on in the new ones.
+    const used = claimNames(await kreq<VM>(PATHS.vm(u.namespace, u.name)));
+    if (u.moves.some(m => used.includes(m.claim))) throw new Error('The VM uses its old disk again, so it stays');
     await deleteDisks(u.namespace, u.moves.map(m => m.claim));
     tasks.update(t.id, { status: 'done', message: `The VM uses the new disks; old disk${u.moves.length === 1 ? '' : 's'} deleted` });
   };
   run()
-    .catch(e => tasks.update(t.id, { status: 'failed', message: errorText(e) }))
+    .catch(e => {
+      if (step.kind === 'create') return endOnOldDisks(t, `The copy could not be made: ${errorText(e)}`, startAgain);
+      // Changed meanwhile, or the cluster did not answer: the next pass looks at the VM again.
+      if (step.kind === 'swap' && (e?.status === 409 || e?.status === 408 || e?.status >= 500)) return tasks.update(t.id, { message: errorText(e) });
+      return tasks.update(t.id, { status: 'failed', message: errorText(e) });
+    })
     .finally(() => inFlight.delete(t.id));
 }
 

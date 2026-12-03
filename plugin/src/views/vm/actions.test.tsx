@@ -78,7 +78,7 @@ describe('VM actions: power', () => {
 
   it('a VM whose disk is being copied cannot be powered on, with the progress', () => {
     expect(start()).toEqual({ enabled: true, why: undefined });
-    const copy = newDiskFromSpec(vm, 'root', 'root-nfs', { source: { pvc: { name: 'root' } }, storage: { storageClassName: 'nfs' } });
+    const copy = newDiskFromSpec(vm, 'root', 'root-nfs', { source: { pvc: { name: 'root' } }, storage: { storageClassName: 'nfs' } }, '2026-12-03T10:00:00Z');
     expect(start({ ...copy, status: { phase: 'CloneInProgress', progress: '40.2%' } })).toEqual({
       enabled: false,
       why: 'Its disk is being copied to nfs (40%). The VM can be powered on once the move is over or cancelled.',

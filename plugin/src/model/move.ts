@@ -20,7 +20,7 @@ import { HostVerdict } from './placement';
 import { isProtected, PROTECTED_LABEL } from './protection';
 import { Until, UntilWorld, volumesChanging } from './tasks';
 import { Obj } from './types';
-import { claimNames, cond } from './vm';
+import { claimNames, cond, runStrategy } from './vm';
 import { slugify } from './vmspec';
 
 export interface DiskMove {
@@ -37,8 +37,14 @@ export interface DiskMove {
 
 /** On a moved disk: the name of the disk it was first. */
 export const A_MOVED_FROM = 'hangar.magesgate.com/moved-from';
-/** On the copy of a powered-off move, until the VM uses it: the VM has to stay off. */
+/**
+ * On the new disk of a move, until the VM uses it. Powered off: how the VM
+ * was off when the copy was made (offMark), and it has to stay off. Live: LIVE_MOVE.
+ */
 export const A_MOVING = 'hangar.magesgate.com/moving';
+export const LIVE_MOVE = 'live';
+/** On the VM: uids of the new disks being deleted. No page may switch it to them. */
+export const A_CANCELLED = 'hangar.magesgate.com/cancelled-copies';
 
 /**
  * A free name for the new disk: "<root>-<datastore>", numbered if taken, at
@@ -65,12 +71,8 @@ export function newDiskSpec(m: DiskMove, namespace: string, live: boolean): any 
   };
 }
 
-export function newDiskObject(vm: Obj, m: DiskMove, name: string, live: boolean): Obj {
-  return newDiskFromSpec(vm, m.root ?? m.claim, name, newDiskSpec(m, vm.metadata.namespace as string, live));
-}
-
-/** The new disk's DataVolume, owned by the VM. `root`: the disk's first name. */
-export function newDiskFromSpec(vm: Obj, root: string, name: string, spec: any): Obj {
+/** The new disk's DataVolume, owned by the VM. `root`: the disk's first name; `moving`: its A_MOVING mark. */
+export function newDiskFromSpec(vm: Obj, root: string, name: string, spec: any, moving: string): Obj {
   const ns = vm.metadata.namespace as string;
   return {
     apiVersion: 'cdi.kubevirt.io/v1beta1',
@@ -80,7 +82,7 @@ export function newDiskFromSpec(vm: Obj, root: string, name: string, spec: any):
       namespace: ns,
       // A protected VM's new disk is protected too.
       ...(isProtected(vm) ? { labels: { [PROTECTED_LABEL]: 'true' } } : {}),
-      annotations: { [A_MOVED_FROM]: root, ...(spec.source?.pvc ? { [A_MOVING]: 'true' } : {}), 'cdi.kubevirt.io/storage.bind.immediate.requested': 'true' },
+      annotations: { [A_MOVED_FROM]: root, [A_MOVING]: moving, 'cdi.kubevirt.io/storage.bind.immediate.requested': 'true' },
       ...(vm.metadata.uid
         ? {
             ownerReferences: [
@@ -296,7 +298,7 @@ export function diskMoveHold(vm: Obj, dvs: Obj[]): { copies: Obj[]; reason: stri
   const used = claimNames(vm);
   const copies = dvs.filter(
     d =>
-      d.metadata.annotations?.[A_MOVING] &&
+      ![undefined, LIVE_MOVE].includes(d.metadata.annotations?.[A_MOVING]) &&
       !d.metadata.deletionTimestamp &&
       (d.metadata.ownerReferences ?? []).some(r => r.uid === vm.metadata.uid) &&
       !used.includes(d.metadata.name)
@@ -313,6 +315,49 @@ export function diskMoveHold(vm: Obj, dvs: Obj[]): { copies: Obj[]; reason: stri
   return { copies, reason: `${state}. The VM can be powered on once the move is over or cancelled.` };
 }
 
+/**
+ * How a powered-off VM is off: a value that a run of the VM changes, whoever
+ * starts it and however short the run. Undefined: it runs, KubeVirt is about
+ * to start it, or nothing tells. Read the VM before its instance.
+ *
+ * virt-controller (1.7 to 1.9, watch/vm/vm.go) gives each instance it makes a
+ * finalizer, and takes it off only after it wrote the VM's status with the
+ * instance there (updateStatus). So every run takes the VM's Ready condition
+ * away from VMINotExists, and the condition comes back with a new time
+ * (UpdateCondition keeps the time while status and reason are the same).
+ * Values are compared for being equal, so clocks do not matter. A VM that is
+ * Manual or Once keeps its finished instance: the next run has another uid.
+ */
+export function offMark(vm: Obj, vmi: Obj | null): string | undefined {
+  const strategy = runStrategy(vm);
+  // What was asked of a VM shows here until its instance does.
+  if ((vm.status?.stateChangeRequests ?? []).some((r: any) => r.action === 'Start')) return undefined;
+  if (vmi) {
+    const over = ['Succeeded', 'Failed'].includes(vmi.status?.phase) && !vmi.metadata.deletionTimestamp;
+    return over && ['Manual', 'Once'].includes(strategy) ? `vmi/${vmi.metadata.uid}` : undefined;
+  }
+  // Changed to RerunOnFailure, KubeVirt starts it once: until then the status has the one before.
+  if (!['Halted', 'Manual'].includes(strategy) && !(strategy === 'RerunOnFailure' && vm.status?.runStrategy === strategy)) return undefined;
+  const ready = cond(vm, 'Ready');
+  return ready?.reason === 'VMINotExists' ? ready.lastTransitionTime : undefined;
+}
+
+/**
+ * Why the VM must keep its old disks, or undefined when it may change over.
+ * `marks`: how it was off when each copy was made (offMark).
+ */
+export function switchProblem(u: Pick<DiskMoveUntil, 'live' | 'moves'>, vm: Obj, vmi: Obj | null, marks: (string | undefined)[]): string | undefined {
+  const vols: any[] = vm.spec?.template?.spec?.volumes ?? [];
+  if (u.moves.some(m => volumeClaim(vols.find(v => v.name === m.volume)) !== m.claim)) return 'The VM does not use the copied disk any more';
+  if (u.live) {
+    // KubeVirt copies only for an instance that runs, and not before a pending restart: the VM would start from the empty disk.
+    if (vmi?.status?.phase !== 'Running' || vmi.metadata.deletionTimestamp) return 'The VM stopped before its disk was copied: move it again';
+    return cond(vm, 'RestartRequired') ? 'The VM has a change that waits for a restart, and its disk cannot be copied before: restart it, then move the disk again' : undefined;
+  }
+  const mark = offMark(vm, vmi);
+  return mark && marks.every(m => m === mark) ? undefined : 'The VM may have run since the copy started, and what it wrote then is not in the copy: move the disk again';
+}
+
 /** Power states of a VM that writes its disks, or is about to. */
 const RUNS = ['starting', 'on', 'paused', 'migrating', 'stopping'];
 
@@ -322,6 +367,7 @@ export function diskMoveStep(u: DiskMoveUntil, w: UntilWorld): DiskMoveStep {
     const p = w.vmPower(u.namespace, u.name);
     if (!p) return { kind: 'failed', message: 'The VM is gone' };
     if (p.kind === 'off') return { kind: 'create' };
+    if (!u.restart) return { kind: 'failed', message: 'The VM was started before its disk was copied' };
     return { kind: 'wait', message: 'Shutting down the guest' };
   }
   if (u.stage === 'copy') {
@@ -346,8 +392,11 @@ export function diskMoveStep(u: DiskMoveUntil, w: UntilWorld): DiskMoveStep {
     const vs: any[] = vmi?.status?.volumeStatus ?? [];
     const moved = u.moves.every(x => vs.find(v => v.name === x.volume)?.persistentVolumeClaimInfo?.claimName === x.newName);
     const pending = volumesChanging(vm, vmi);
+    // KubeVirt's record of the copy, on the VM or its instance: without it a restart put the VM on an empty disk, and the old one must stay.
+    const copied: any[] = [...(vm.status?.volumeUpdateState?.volumeMigrationState?.migratedVolumes ?? []), ...(vmi?.status?.migratedVolumes ?? [])];
+    const recorded = u.moves.every(x => copied.some(c => c.volumeName === x.volume && c.destinationPVCInfo?.claimName === x.newName));
     const m = w.vmMigration?.(u.namespace, u.name);
-    if (moved && !pending && (!m || m.status?.phase === 'Succeeded')) return u.deleteOld ? { kind: 'cleanup' } : { kind: 'done' };
+    if (moved && recorded && !pending && (!m || m.status?.phase === 'Succeeded')) return u.deleteOld ? { kind: 'cleanup' } : { kind: 'done' };
     if (m?.status?.phase === 'Failed') return { kind: 'wait', message: 'Copy failed, KubeVirt retries' };
     const phase = m?.status?.phase;
     return { kind: 'wait', message: phase === 'Running' || phase === 'TargetReady' ? 'Copying the disk while the VM runs' : 'Starting the copy' };

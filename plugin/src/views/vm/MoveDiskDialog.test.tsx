@@ -42,7 +42,7 @@ function cluster(dvs: Obj[], of: Obj = vm) {
   };
   vi.mocked(useHangar).mockReturnValue(d as unknown as HangarData);
 }
-const copy: Obj = { ...newDiskFromSpec(vm, 'win11-disk', 'win11-disk-nfs', { source: { pvc: {} }, storage: { storageClassName: 'nfs' } }), status: { progress: '7%' } };
+const copy: Obj = { ...newDiskFromSpec(vm, 'win11-disk', 'win11-disk-nfs', { source: { pvc: {} }, storage: { storageClassName: 'nfs' } }, '2026-12-03T10:00:00Z'), status: { progress: '7%' } };
 
 /** The dialog for the powered-off VM, its disk going to TopoLVM. */
 function open(pools: Partial<PoolReading>, dvs: Obj[] = []) {

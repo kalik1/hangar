@@ -937,6 +937,20 @@ ends early (failed, cancelled, or the VM was started outside Hangar) deletes
 the copies, then starts the VM again on its old disks if it had shut it
 down. Only copies with the annotation are ever deleted.
 
+A VM started with kubectl, also while no Hangar page is open, must not be
+switched to a copy that misses what it wrote. The annotation's value says how
+the VM was off when the copy was made (`offMark`), and a VM whose value is
+another one now, or is not known, keeps its old disk. The value is the time of
+the VM's Ready condition while its reason is `VMINotExists`: virt-controller
+(1.7 to 1.9) lets an instance go only after it wrote the VM's status with the
+instance there, so every run, however short, gives the condition a new time.
+A Manual or Once VM that was shut down in the guest keeps its finished
+instance: there the value is the instance's uid. The change of the VM carries
+the resourceVersion the check read, so a start in between refuses it. A live
+move has the opposite condition: the VM must run, with no restart pending,
+because KubeVirt copies nothing otherwise and the VM would start from an empty
+disk; the old disk goes only when KubeVirt recorded the copy.
+
 ## 5. Code layout
 
 ```
