@@ -13,6 +13,8 @@ import { guestOs, HANGAR } from './vm';
 export const A_RDP = `${HANGAR}/rdp`;
 /** The guest's RDP port, 1 to 65535 in decimal. Absent or anything else is 3389. */
 export const A_RDP_PORT = `${HANGAR}/rdp-port`;
+/** The console's defaults for the VM: a JSON object of options (model/rdpOptions.ts); the bridge does not read it. */
+export const A_RDP_DEFAULTS = `${HANGAR}/rdp-defaults`;
 
 export const RDP_DEFAULT_PORT = 3389;
 
@@ -61,14 +63,16 @@ export function rdpSettings(vm: VM | null | undefined, vmi?: VMI | null): RdpSet
   return { mode, windows, enabled: mode === 'on' || (mode === 'auto' && windows), port: parseRdpPort(a[A_RDP_PORT]) };
 }
 
-/** The merge patch that saves the settings; the defaults (auto, 3389) are no annotation. */
-export function rdpPatch(mode: RdpMode, port: number) {
-  return {
-    metadata: {
-      annotations: {
-        [A_RDP]: mode === 'auto' ? null : mode,
-        [A_RDP_PORT]: port === RDP_DEFAULT_PORT ? null : String(port),
-      },
-    },
+/**
+ * The merge patch that saves the settings; the defaults (auto, 3389) are
+ * no annotation. `consoleDefaults` is the rdp-defaults annotation
+ * (rdpDefaultsText): null removes it, undefined leaves it as it is.
+ */
+export function rdpPatch(mode: RdpMode, port: number, consoleDefaults?: string | null) {
+  const annotations: Record<string, string | null> = {
+    [A_RDP]: mode === 'auto' ? null : mode,
+    [A_RDP_PORT]: port === RDP_DEFAULT_PORT ? null : String(port),
   };
+  if (consoleDefaults !== undefined) annotations[A_RDP_DEFAULTS] = consoleDefaults;
+  return { metadata: { annotations } };
 }

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
-import { A_RDP, A_RDP_PORT, parseRdpMode, parseRdpPort, portFieldError, rdpPatch, rdpSettings } from './rdp';
+import { A_RDP, A_RDP_DEFAULTS, A_RDP_PORT, parseRdpMode, parseRdpPort, portFieldError, rdpPatch, rdpSettings } from './rdp';
 import { VM, VMI } from './types';
 
 // The guest bridge decides with the same rule (bridge/internal/rdp/settings.go):
@@ -68,5 +68,14 @@ describe('the RDP annotations', () => {
     expect(rdpPatch('auto', 3389)).toEqual({ metadata: { annotations: { [A_RDP]: null, [A_RDP_PORT]: null } } });
     expect(rdpPatch('on', 3390)).toEqual({ metadata: { annotations: { [A_RDP]: 'on', [A_RDP_PORT]: '3390' } } });
     expect(rdpPatch('off', 3389)).toEqual({ metadata: { annotations: { [A_RDP]: 'off', [A_RDP_PORT]: null } } });
+  });
+
+  it("writes the console defaults only when given: null removes them, undefined leaves them", () => {
+    expect(A_RDP_DEFAULTS).toBe('hangar.magesgate.com/rdp-defaults');
+    expect(rdpPatch('on', 3389, '{"h264":false}')).toEqual({
+      metadata: { annotations: { [A_RDP]: 'on', [A_RDP_PORT]: null, [A_RDP_DEFAULTS]: '{"h264":false}' } },
+    });
+    expect(rdpPatch('auto', 3389, null)).toEqual({ metadata: { annotations: { [A_RDP]: null, [A_RDP_PORT]: null, [A_RDP_DEFAULTS]: null } } });
+    expect(rdpPatch('auto', 3389).metadata.annotations).not.toHaveProperty(A_RDP_DEFAULTS);
   });
 });

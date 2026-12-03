@@ -10,12 +10,17 @@
  * closing it), also across a reload or in another tab of this browser; a
  * connection whose websocket gets nothing for a while is closed.
  * The clipboard is shared both ways: text, formatted text and pictures
- * (useRdpClipboard.ts).
+ * (useRdpClipboard.ts). The settings menu holds the console's options,
+ * built-in, then the VM's defaults, then the user's choices for this VM in
+ * this browser (useRdpSettings.ts): a connection opens with the settings of
+ * the moment, and a change it cannot take offers to reconnect.
  */
 
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import React from 'react';
+import { A_RDP_DEFAULTS } from '../../model/rdp';
+import { RdpConsoleSettings, reconnectNeeded } from '../../model/rdpOptions';
 import { useTokens } from '../../ui/useTokens';
 import { ClipboardTray } from '../ClipboardTray';
 import { IronRdp, loadIronRdp } from '../ironrdp';
@@ -37,6 +42,8 @@ import { resolveCluster, useConsoleSession } from '../useConsoleSession';
 import { mountRemoteDesktop, RDP_PROTOCOL, RemoteDesktop } from './client';
 import { connectError, sessionEnd } from './endReason';
 import { pastedPicture } from './hostClipboard';
+import { RdpSettingsMenu } from './RdpSettingsMenu';
+import { readDiagnostics, settingsKey, writeDiagnostics } from './settings';
 import {
   connectionDesktopSize,
   coolDownKey,
@@ -49,6 +56,7 @@ import {
 } from './signIn';
 import { headlampSocket, SocketWatch, watchSocket } from './socket';
 import { useRdpClipboard } from './useRdpClipboard';
+import { useRdpSettings } from './useRdpSettings';
 
 /** The remote desktop's session options (kinds.ts): cool-down and stall timeout. */
 const SESSION = resolveKind('rdp').session;
@@ -114,7 +122,14 @@ export interface RdpConsoleProps extends ConsoleProps {
 export function RdpConsole(props: RdpConsoleProps) {
   const { namespace, name, autoFocus = false, onRequestPowerOn, onRequestResume, ironrdp } = props;
   const cluster = resolveCluster(props.cluster);
-  const { session, dispatch, reconnect, view } = useConsoleSession(namespace, name, cluster, 'rdp');
+  const { vm: status, session, dispatch, reconnect, view } = useConsoleSession(namespace, name, cluster, 'rdp');
+  const settings = useRdpSettings(settingsKey(cluster, namespace, name), status.vm?.metadata.annotations?.[A_RDP_DEFAULTS]);
+  /** The settings the open connection started with; null without one. */
+  const [sessionSettings, setSessionSettings] = React.useState<RdpConsoleSettings | null>(null);
+  const [settingsAnchor, setSettingsAnchor] = React.useState<HTMLElement | null>(null);
+  const [diagnostics, setDiagnostics] = React.useState(readDiagnostics);
+  /** Reconnect now: once this session has ended, back to the sign-in. */
+  const reconnectAfter = React.useRef(false);
 
   const screenRef = React.useRef<HTMLDivElement>(null);
   const desktopRef = React.useRef<RemoteDesktop | null>(null);
@@ -126,8 +141,8 @@ export function RdpConsole(props: RdpConsoleProps) {
   const [disconnecting, setDisconnecting] = React.useState(false);
   /** The sign-in takes the keyboard when the console has it, or after Reconnect. */
   const [focusSignIn, setFocusSignIn] = React.useState(autoFocus);
-  const live = React.useRef({ autoFocus });
-  live.current = { autoFocus };
+  const live = React.useRef({ autoFocus, settings: settings.values });
+  live.current = { autoFocus, settings: settings.values };
   const [clipAnchor, setClipAnchor] = React.useState<HTMLElement | null>(null);
   const clip = useRdpClipboard({ screenRef, desktop: () => desktopRef.current, vmName: name });
 
@@ -164,6 +179,8 @@ export function RdpConsole(props: RdpConsoleProps) {
     if (!active || !host) return;
     const epoch = session.epoch;
     const creds = credentials.current;
+    const options = live.current.settings;
+    setSessionSettings(options);
     let disposed = false;
     let opened = false;
     let desktop: RemoteDesktop | null = null;
@@ -209,6 +226,7 @@ export function RdpConsole(props: RdpConsoleProps) {
             username: creds.username,
             password: creds.password,
             desktopSize: connectionDesktopSize(screenOf(host)),
+            settings: options,
           })
           .finally(() => {
             if (credentials.current === creds) credentials.current = null;
@@ -247,6 +265,7 @@ export function RdpConsole(props: RdpConsoleProps) {
       desktop?.dispose();
       if (desktopRef.current === desktop) desktopRef.current = null;
       setResolution(null);
+      setSessionSettings(null);
       setFocused(false);
       clip.ended();
     };
@@ -284,6 +303,24 @@ export function RdpConsole(props: RdpConsoleProps) {
     reconnect();
   };
 
+  // Settings negotiated when the session opened, changed since: they need a new connection.
+  const pending = reconnectNeeded(sessionSettings, settings.values);
+  const reconnectNow = () => {
+    setSettingsAnchor(null);
+    reconnectAfter.current = true;
+    disconnect();
+  };
+  React.useEffect(() => {
+    if (session.phase === 'stopped' && reconnectAfter.current) {
+      reconnectAfter.current = false;
+      signInAgain();
+    } else if (!active) {
+      reconnectAfter.current = false;
+    }
+    // On the session's end only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.phase]);
+
   const statusExtra = !connected
     ? undefined
     : clip.note ?? (resolution ? `${resolution.width}×${resolution.height}` : undefined);
@@ -320,6 +357,15 @@ export function RdpConsole(props: RdpConsoleProps) {
           aria-haspopup="dialog"
           aria-expanded={!!clipAnchor}
           tooltip={clip.status.tooltip}
+        />
+        <ToolTextButton
+          icon="mdi:cog-outline"
+          label="Settings"
+          dot={pending.length ? '#E0A030' : undefined}
+          onClick={e => setSettingsAnchor(e.currentTarget)}
+          aria-haspopup="dialog"
+          aria-expanded={!!settingsAnchor}
+          tooltip={pending.length ? 'Settings: some apply at the next connection' : 'Remote desktop settings'}
         />
         <ToolTextButton
           icon="mdi:lan-disconnect"
@@ -377,6 +423,18 @@ export function RdpConsole(props: RdpConsoleProps) {
         onSend={clip.sendFromTray}
         onCopy={clip.copyVmToHost}
         pictureFromPaste={pastedPicture}
+      />
+      <RdpSettingsMenu
+        anchorEl={settingsAnchor}
+        onClose={() => setSettingsAnchor(null)}
+        settings={settings}
+        pending={pending}
+        onReconnect={reconnectNow}
+        diagnostics={diagnostics}
+        onDiagnostics={on => {
+          writeDiagnostics(on);
+          setDiagnostics(on);
+        }}
       />
     </ConsoleShell>
   );
