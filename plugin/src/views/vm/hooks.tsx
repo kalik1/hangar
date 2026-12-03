@@ -8,6 +8,7 @@ import React from 'react';
 import { useHistory } from 'react-router-dom';
 import * as A from '../../api/actions';
 import {
+  ConsoleKindRef,
   consolePopupFeatures,
   consolePopupKey,
   consolePopupName,
@@ -16,6 +17,7 @@ import {
   openOrFocusPopup,
   POPUP_ROUTE_NAME,
   resolveCluster,
+  resolveKind,
 } from '../../console';
 import { Obj } from '../../model/types';
 import { openTakeSnapshot } from './SnapshotDialog';
@@ -31,11 +33,12 @@ const BLOCKED =
 export function useOpenConsole() {
   const history = useHistory();
   return React.useCallback(
-    (vm: Obj, kind: 'vnc' | 'serial', opts: { focusOnly?: boolean } = {}) => {
+    (vm: Obj, ref: ConsoleKindRef, opts: { focusOnly?: boolean } = {}) => {
+      const kind = resolveKind(ref);
       const namespace = vm.metadata.namespace as string;
       const name = vm.metadata.name;
       const cluster = resolveCluster();
-      const href = history.createHref({ pathname: Router.createRouteURL(POPUP_ROUTE_NAME, { namespace, name, kind }) });
+      const href = history.createHref({ pathname: Router.createRouteURL(POPUP_ROUTE_NAME, { namespace, name, kind: kind.id }) });
       const { result } = openOrFocusPopup(
         window as any,
         href,

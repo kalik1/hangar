@@ -89,7 +89,10 @@ history keeps growing, the tasks keep being followed.
     open the Console tab steps aside (KubeVirt serves one client per VM;
     the windows tell each other through a BroadcastChannel). If the browser
     blocks pop-ups the console opens in an in-page window (Headlamp
-    activity) that says so.
+    activity) that says so. The console types come from one list
+    (`console/kinds.ts`: name, icon, paths, permission, session behaviour,
+    component); a type the user's role does not allow (its subresource,
+    `vnc` or `console`) stays in the switch, disabled, with the reason.
   - Resize the desktop to the window (a toolbar switch next to Fit): the
     console asks for the size of its screen over VNC (RFB SetDesktopSize,
     the ExtendedDesktopSize extension; QEMU passes it to the display
@@ -663,7 +666,7 @@ plugin/
                              templates), library (images), networks, tasks, settings (features,
                              delete protection)
   src/wizard/                New VM wizard and its catalog (OS, size profiles, images)
-  src/console/               VNC and serial consoles, screenshots, console windows
+  src/console/               console kinds (kinds.ts: VNC, serial), screenshots, console windows
   src/api/                   resources, client, data provider, actions, metrics, guest
                              agent, permissions
   src/model/                 pure logic with unit tests: vm, vmspec, edit, vmoptions

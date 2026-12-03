@@ -6,6 +6,7 @@
 
 import type { PowerState } from '../model/vm';
 import type { LedTone } from '../ui/tokens';
+import { ConsoleKindRef, resolveKind } from './kinds';
 import type { SessionState } from './session';
 
 /** What the console knows about its VM. */
@@ -49,8 +50,6 @@ export interface ScreenView {
   interactive: boolean;
 }
 
-export type ConsoleKindName = 'vnc' | 'serial';
-
 function view(
   tone: LedTone,
   label: string,
@@ -60,7 +59,7 @@ function view(
   return { status: { tone, label }, message, interactive };
 }
 
-export function screenView(vm: VmStatus, s: SessionState, kind: ConsoleKindName): ScreenView {
+export function screenView(vm: VmStatus, s: SessionState, kind: ConsoleKindRef): ScreenView {
   if (vm.error) {
     return view('fault', 'Unavailable', {
       tone: 'fault',
@@ -163,10 +162,7 @@ export function screenView(vm: VmStatus, s: SessionState, kind: ConsoleKindName)
           return view('off', 'Disconnected', {
             tone: 'off',
             title: 'Disconnected',
-            detail:
-              kind === 'serial'
-                ? 'The session ended. The serial console may be open in another tab, window or terminal.'
-                : 'The session ended.',
+            detail: resolveKind(kind).closedDetail,
             action: 'reconnect',
           });
         default:
