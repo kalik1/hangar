@@ -458,6 +458,13 @@ export function switchProblem(u: Pick<DiskMoveUntil, 'live' | 'moves'>, vm: Obj,
 /** Power states of a VM that writes its disks, or is about to. */
 const RUNS = ['starting', 'on', 'paused', 'migrating', 'stopping'];
 
+/**
+ * How long a move may go unwatched before its copies are made. Nothing in the
+ * cluster tells whether a VM that is off now was started and stopped again
+ * meanwhile. Hidden tabs run their timers once a minute.
+ */
+const UNWATCHED = 3 * 60 * 1000;
+
 /** What a disk move needs next, from the live objects. */
 export function diskMoveStep(u: DiskMoveUntil, w: UntilWorld): DiskMoveStep {
   if (u.stage === 'stop') {
@@ -465,7 +472,11 @@ export function diskMoveStep(u: DiskMoveUntil, w: UntilWorld): DiskMoveStep {
     if (!p) return { kind: 'failed', message: 'The VM is gone' };
     const vmi = w.vmi?.(u.namespace, u.name);
     if (u.instance && vmi && vmi.metadata.uid !== u.instance) return { kind: 'failed', message: 'The VM was started again before its disk was copied: move it again' };
-    if (p.kind === 'off') return { kind: 'create' };
+    if (p.kind === 'off') {
+      if (Date.now() - (u.seen ?? 0) > UNWATCHED)
+        return { kind: 'failed', message: 'Hangar was closed before the disk was copied, and the VM may have run since. It is powered off, on its old disk: move it again' };
+      return { kind: 'create' };
+    }
     if (!u.restart) return { kind: 'failed', message: 'The VM was started before its disk was copied' };
     return { kind: 'wait', message: 'Shutting down the guest' };
   }
@@ -528,7 +539,8 @@ export function switchedMove(u: DiskMoveUntil, vm: Obj, vmi: Obj | null, pods: O
   if (u.moves.some(m => claimOf(vm, m.volume) !== m.newName)) return { kind: 'failed', message: 'The VM does not use its new disk any more, so the old one stays' };
   const notes = u.moves.map(m => diskSwitches(vm).find(s => s.volume === m.volume && s.newClaim === m.newName));
   const on = runsOn(vmi, pods);
-  const onNew = u.moves.every(m => on.includes(m.newName) && !on.includes(m.claim));
+  // The pod runs a moment before the guest does.
+  const onNew = vmi?.status?.phase === 'Running' && u.moves.every(m => on.includes(m.newName) && !on.includes(m.claim));
   if (notes.every(s => s?.complete))
     return onNew || (!u.restart && !alive(vmi)) ? { kind: 'complete' } : { kind: 'wait', message: 'Waiting for the VM to run on its new disk. The old one stays until then' };
   if (notes.some(s => !s || unproven(s, vmi)))

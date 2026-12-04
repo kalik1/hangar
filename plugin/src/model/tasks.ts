@@ -45,6 +45,8 @@ export type Until =
       restart?: boolean;
       /** The instance Hangar shut down for it: another one means that the VM was started since. */
       instance?: string;
+      /** Stop stage: when a Hangar page last followed it (this browser's clock). */
+      seen?: number;
       /** root: the disk's first name (moved-from), for copies made at the stop stage. */
       moves: { volume: string; claim: string; newName: string; spec: any; root?: string }[];
     };

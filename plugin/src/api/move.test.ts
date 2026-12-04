@@ -125,6 +125,25 @@ describe('a disk move of a running VM that cannot move live', () => {
     expect(did().filter(c => !c.startsWith('GET'))).toEqual([`PUT ${SUB('stop')}`, `PUT ${SUB('stop')}`]);
   });
 
+  it('does nothing to a VM found off after Hangar was closed: it may have been started and stopped since', async () => {
+    await start();
+    const t = lastTask();
+    tasks.update(t.id, { until: { ...(t.until as DiskMoveUntil), seen: Date.now() - 60 * 60 * 1000 } });
+    api.calls = [];
+    advanceDiskMove(lastTask(), world());
+    expect(task(t.id).status).toBe('failed');
+    expect(task(t.id).message).toContain('Hangar was closed before the disk was copied');
+    expect(did()).toEqual([]);
+  });
+
+  it('notes that a page follows the shutdown', async () => {
+    await start();
+    const t = lastTask();
+    tasks.update(t.id, { until: { ...(t.until as DiskMoveUntil), seen: 1 } });
+    advanceDiskMove(lastTask(), world({ vmPower: () => ({ kind: 'stopping', label: 'Stopping' }), vmi: () => ({ metadata: { uid: 'i1' } }) }));
+    expect((lastTask().until as DiskMoveUntil).seen).toBeGreaterThan(1);
+  });
+
   const T0 = '2026-12-03T10:00:00Z';
   const T1 = '2026-12-03T11:00:00Z';
   /** The finished copy, with how the VM was off when it was made. */
@@ -337,7 +356,7 @@ describe('a disk move of a powered-off VM', () => {
 describe('the old disk, after a powered-off move', () => {
   const NEW = 'web-01-rootdisk-nfs';
   /** The last stage, with the VM as the switch left it: what is in the cluster by now decides. */
-  const last = async (restart: boolean, over: { claim?: string; note?: boolean; runsOn?: string; phase?: string } = {}) => {
+  const last = async (restart: boolean, over: { claim?: string; note?: boolean; runsOn?: string; phase?: string; vm?: string } = {}) => {
     await moveDisks({ vm: stopped(), moves: [{ volume: 'rootdisk', claim: 'web-01-rootdisk', datastore: 'nfs', sizeBytes: 1 }], live: false, restart, deleteOld: true, taken: new Set() });
     const { id, until } = lastTask();
     tasks.update(id, { until: { ...(until as DiskMoveUntil), stage: 'cleanup' } });
@@ -347,7 +366,7 @@ describe('the old disk, after a powered-off move', () => {
     api.objects.set(VM_PATH, now);
     api.objects.set(`${DVS}/${NEW}`, { metadata: { name: NEW, uid: 'd1' }, status: { phase: over.phase ?? 'Succeeded' } });
     if (over.runsOn) {
-      api.objects.set(VMI_PATH, { metadata: { name: 'web-01', uid: 'i2' }, status: { phase: 'Running', nodeName: 'a' } });
+      api.objects.set(VMI_PATH, { metadata: { name: 'web-01', uid: 'i2' }, status: { phase: over.vm ?? 'Running', nodeName: 'a' } });
       const volumes = [{ persistentVolumeClaim: { claimName: over.runsOn } }];
       api.objects.set(`/api/v1/namespaces/${NS}/pods`, { items: [{ metadata: { name: 'l', ownerReferences: [{ uid: 'i2' }] }, spec: { nodeName: 'a', volumes }, status: { phase: 'Running' } }] } as any);
     }
@@ -366,6 +385,8 @@ describe('the old disk, after a powered-off move', () => {
   it('stays until a VM that the move shut down runs again', async () => {
     expect(await last(true)).toEqual({ status: 'running' });
     expect(await last(true, { runsOn: 'web-01-rootdisk' })).toEqual({ status: 'running' });
+    // Its pod runs already, the guest does not yet.
+    expect(await last(true, { runsOn: NEW, vm: 'Scheduled' })).toEqual({ status: 'running' });
   });
 
   it.each([

@@ -101,7 +101,14 @@ describe('staged disk move', () => {
 });
 
 describe('staged disk move, powered off for it', () => {
-  const base = { type: 'diskMove' as const, namespace: 'n', name: 'v', live: false, deleteOld: true, restart: true, moves: [{ volume: 'rootdisk', claim: 'old', newName: 'new', spec: {}, root: 'first' }] };
+  const base = { type: 'diskMove' as const, namespace: 'n', name: 'v', live: false, deleteOld: true, restart: true, seen: Date.now(), moves: [{ volume: 'rootdisk', claim: 'old', newName: 'new', spec: {}, root: 'first' }] };
+  it('does not start by itself after Hangar was closed: the VM may have run since', () => {
+    const off = (seen?: number) => diskMoveStep({ ...base, seen, stage: 'stop' }, world({ vmPower: () => ({ kind: 'off', label: 'Powered off' }) })).kind;
+    // A reload, or a hidden tab whose timers run once a minute.
+    expect(off(Date.now() - 90 * 1000)).toBe('create');
+    expect(off(Date.now() - 10 * 60 * 1000)).toBe('failed');
+    expect(off(undefined)).toBe('failed');
+  });
   it('waits for the guest to shut down, then makes the copies', () => {
     expect(diskMoveStep({ ...base, stage: 'stop' }, world({ vmPower: () => ({ kind: 'stopping', label: 'Stopping' }) }))).toEqual({ kind: 'wait', message: 'Shutting down the guest' });
     expect(diskMoveStep({ ...base, stage: 'stop' }, world({ vmPower: () => ({ kind: 'off', label: 'Powered off' }) }))).toEqual({ kind: 'create' });

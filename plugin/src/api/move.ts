@@ -134,6 +134,7 @@ export function moveDisks(i: MoveDisksInput) {
         live: i.live,
         deleteOld: i.deleteOld,
         stage: i.live ? 'copy' : 'stop',
+        ...(i.live ? {} : { seen: Date.now() }),
         ...(restart ? { restart: true, instance: i.instance } : {}),
         moves: plan.map(p => ({ volume: p.move.volume, claim: p.move.claim, newName: p.newName, spec: p.spec, root: p.move.root })),
       },
@@ -309,7 +310,7 @@ export function advanceDiskMove(t: Task, w: UntilWorld) {
   // Shut down for the move and still off: it starts again if the move ends here.
   const startAgain = !!u.restart && w.vmPower(u.namespace, u.name)?.kind === 'off';
   if (step.kind === 'wait') {
-    tasks.update(t.id, { progress: step.progress, message: step.message });
+    tasks.update(t.id, { progress: step.progress, message: step.message, ...(u.stage === 'stop' ? { until: { ...u, seen: Date.now() } } : {}) });
     if (!copying && u.stage !== 'stop') return;
     if (!tasks.canCancel(t.id))
       tasks.setCancel(t.id, () => {

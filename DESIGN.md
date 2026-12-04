@@ -917,7 +917,11 @@ powered off with a CDI clone that the VM uses once it is complete. The new
 DataVolume is owned by the VM and replaces the old `dataVolumeTemplates`
 entry; the old disk is deleted after the switch when asked. The move is a
 staged task (`diskMove`: copy → switch or cleanup) that the task resolver
-advances, so it continues after a reload of the page that started it.
+advances, so it continues after a reload of the page that started it. A
+powered-off move whose copies are not made yet ends instead when no page
+followed it for three minutes: nothing in the cluster tells whether a VM that
+is off was started and stopped meanwhile, and the move would copy its disk,
+power it on and delete the old disk without anyone asking any more.
 Datastore pickers say how far disks reach (shared, network, local) and with
 more than one host offer a shared datastore first. Ceph pools (Rook) show
 cluster health and usable space after replication.
@@ -929,7 +933,8 @@ the old one. Without that proof both disks stay, and the task says so.
 
 - A powered-off copy has its proof before the switch: CDI finished it, and the
   VM has not run since (below). A VM that the move shut down must also be seen
-  to run again.
+  to run again (the instance, not only its pod). A VM that was off already is
+  not started for it: its old disk goes as soon as it names the copy.
 - A live copy has it after. virt-handler of the target host
   (`migration-target.go`, `finalizeMigration`, KubeVirt 1.7 to 1.9) sets
   `migrationState.completed` on the instance and removes its
@@ -1395,8 +1400,9 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, iro
   powered off the VM gets the new host's CPU model.
 - Disk moves and the pin lift after a powered-off move run in the browser:
   with no Hangar page open they wait (the disk move resumes when the browser
-  that started it opens one; a pin not lifted stays, visible in Configure →
-  Policies).
+  that started it opens one, unless its copies were not made yet: then it has
+  to be asked again, and a VM that it shut down stays off; a pin not lifted
+  stays, visible in Configure → Policies).
 - KubeVirt hands out identical devices of a host as a pool (one mapping
   per vendor:device id): you choose which physical devices a host offers,
   not which one a VM gets. To reserve one device for one VM, give only
