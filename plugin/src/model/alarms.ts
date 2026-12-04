@@ -74,8 +74,10 @@ export function alarms(i: AlarmInput): Alarm[] {
       out.push({
         id: `stuck-move-${key(vm)}`,
         severity: 'critical',
-        title: `${vm.metadata.name}: a disk move cannot end`,
-        detail: 'Do not restart it: it would start from the new, empty disk. Put the old disk back from its page.',
+        title: stuck.lost ? `${vm.metadata.name}: its new disk may be empty` : `${vm.metadata.name}: a disk move cannot end`,
+        detail: stuck.lost
+          ? 'It stopped or restarted before its disk was seen to be copied. The old disk is kept: look at its page.'
+          : 'Do not restart it: it would start from the new, empty disk. Put the old disk back from its page.',
         target: t,
       });
     const r = stuck ? undefined : pendingRestart(vm);

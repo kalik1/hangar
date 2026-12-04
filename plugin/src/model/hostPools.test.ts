@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { advertisedFromNode, hostPools, poolLevel, worstLevel } from './hostPools';
+import { advertisedFromNode, copyRoom, hostPools, poolLevel, worstLevel } from './hostPools';
 
 const node = (name: string, annotations: Record<string, string> = {}) => ({ metadata: { name, annotations, labels: { 'kubernetes.io/hostname': name, 'topology.topolvm.io/node': name } } }) as any;
 const GiB = 2 ** 30;
@@ -88,5 +88,30 @@ describe('hostPools', () => {
   it('handles thick volume groups', () => {
     const p = hostPools({ datastore: 'x', samples: [{ node: 'c', deviceClass: 'thick', vgSize: 100, vgFree: 40 }], nodes, rows: [], pvIdx });
     expect(p[0]).toMatchObject({ thin: false, sizeBytes: 100, usedBytes: 60, dataPercent: 60, physFreeBytes: 40, advertisedBytes: 40 });
+  });
+});
+
+describe('copyRoom: whether a full copy of a disk fits a thin datastore', () => {
+  // The pool of the ticket: 11.9 GiB, and TopoLVM accepts 10 times that.
+  const pool = (node: string, size: number, used = 0, accepts = 10 * size) => ({ node, deviceClass: 'thin', thinSize: size * GiB, thinDataPercent: used, thinOverprovisionedAvailable: accepts * GiB });
+  const room = (samples: any[], need: number) => copyRoom(hostPools({ datastore: 'topolvm', samples, nodes: [], rows: [], pvIdx: new Map() }), need * GiB);
+  it('counts what the pools really have free', () => {
+    expect(room([pool('a', 11.9)], 30)).toEqual({ fits: false, note: 'The copy takes the full 30 GiB, and no host that accepts it has that much free: a has the most, 11.9 GiB.' });
+    expect(room([pool('a', 40, 50)], 30)?.fits).toBe(false);
+    expect(room([pool('a', 40)], 30)).toEqual({ fits: true });
+  });
+  it('warns when only some hosts have room', () => {
+    expect(room([pool('a', 11.9), pool('b', 100)], 30)).toEqual({ fits: true, note: 'The copy takes the full 30 GiB, and only b has that much free: on another host it fails.' });
+  });
+  it('counts only the hosts where TopoLVM would put it', () => {
+    // The lab: the pool with room is overprovisioned already, so the copy can only go to a worker.
+    const lab = (need: number) => room([pool('bootstrap', 200, 10, 0), pool('w1', 11.9, 16), pool('w2', 11.9, 20)], need);
+    expect(lab(12)).toEqual({ fits: false, note: 'The copy takes the full 12 GiB, and no host that accepts it has that much free: w1 has the most, 10 GiB.' });
+    expect(lab(9.8)?.note).toMatch(/only w1 has that much free/);
+    expect(lab(500)).toEqual({ fits: false, note: 'No host accepts a disk of 500 GiB there.' });
+  });
+  it('knows nothing without the pools, and has nothing to say about a thick volume group', () => {
+    expect(room([], 30)).toBeUndefined();
+    expect(room([{ node: 'a', deviceClass: 'thick', vgSize: 100 * GiB, vgFree: 50 * GiB }], 30)).toEqual({ fits: true });
   });
 });

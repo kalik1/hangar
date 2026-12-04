@@ -305,8 +305,7 @@ function useTaskResolver(d: HangarData | null) {
         if (!t.until) continue;
         const elapsed = now - t.started;
         if (t.until.type === 'diskMove') {
-          if (t.timeoutMs && elapsed > t.timeoutMs) tasks.update(t.id, { status: 'warning', message: 'Not confirmed yet: check the disks' });
-          else advanceDiskMove(t, world);
+          advanceDiskMove(t, world);
           continue;
         }
         const r = checkUntil(t.until, world, elapsed);

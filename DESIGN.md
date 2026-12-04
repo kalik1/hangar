@@ -916,13 +916,72 @@ it needs the `LiveMigrate` workload update method in the KubeVirt CR), or
 powered off with a CDI clone that the VM uses once it is complete. The new
 DataVolume is owned by the VM and replaces the old `dataVolumeTemplates`
 entry; the old disk is deleted after the switch when asked. The move is a
-staged task (`diskMove`: copy → switch → cleanup) that the task resolver
-advances, so it continues after a reload from any open Hangar page. The
-end of a live switch is the VolumesChange condition going away: KubeVirt
-keeps `volumeMigrationState.migratedVolumes` afterwards. Datastore
-pickers say how far disks reach (shared, network, local) and with more than
-one host offer a shared datastore first. Ceph pools (Rook) show cluster
-health and usable space after replication.
+staged task (`diskMove`: copy → switch or cleanup) that the task resolver
+advances, so it continues after a reload of the page that started it. A
+powered-off move whose copies are not made yet ends instead when no page
+followed it for three minutes: nothing in the cluster tells whether a VM that
+is off was started and stopped meanwhile, and the move would copy its disk,
+power it on and delete the old disk without anyone asking any more.
+Datastore pickers say how far disks reach (shared, network, local) and with
+more than one host offer a shared datastore first. Ceph pools (Rook) show
+cluster health and usable space after replication.
+
+**Hangar deletes no disk, and calls no move complete, on indirect evidence.**
+The old disk goes only when the new one is seen to hold everything and the
+VM, if it runs, to run on it: its launcher pod mounts the new claim and not
+the old one. Without that proof both disks stay, and the task says so.
+
+- A powered-off copy has its proof before the switch: CDI finished it, and the
+  VM has not run since (below). A VM that the move shut down must also be seen
+  to run again (the instance, not only its pod). A VM that was off already is
+  not started for it: its old disk goes as soon as it names the copy.
+- A live copy has it after. virt-handler of the target host
+  (`migration-target.go`, `finalizeMigration`, KubeVirt 1.7 to 1.9) sets
+  `migrationState.completed` on the instance and removes its
+  `migratedVolumes`, and the instance then runs in the migration's pod. This
+  lasts as long as the instance: KubeVirt deletes its migrations with it.
+  What outlives it (`volumeUpdateState` on the VM), and the claim that the
+  instance's `volumeStatus` names, are written when the copy is asked for.
+
+So the change that points a VM to its new disks also notes them on the VM
+(`move.hangar.magesgate.com/<volume>`: both claims, and for a live copy the
+instance that ran on the old disk). Only that instance can give the proof,
+which is noted too before anything is deleted. If the VM stopped or restarted
+first, it may be on an empty disk (KubeVirt starts an Always VM there by
+itself): the VM's page offers to put the old disk back or to keep the new one,
+and the old disk is no longer owned by the VM, so it outlives it. Putting it
+back removes the Migration strategy, or KubeVirt would copy the empty disk over
+it. The page may also have been closed while the copy was finished and the VM
+restarted later: the question is then a needless one, and nothing is lost.
+
+A powered-off copy writes the disk in full, and on TopoLVM it must fit what
+the thin pools really have free, on a host where TopoLVM still accepts it (the
+Move disks dialog reads them as the storage views do, or says that it cannot).
+CDI retries a failing copy for ever without calling it Failed: three restarts
+of its pod, or ten minutes not running, end the move. Until the VM uses its copies they carry the
+annotation `hangar.magesgate.com/moving`, and the VM must stay off: a clone
+pod and the VM's pod on the same shared filesystem take its SELinux label
+from each other, and what the guest writes after the copy is lost. So every
+start in Hangar, whoever asks, is refused with the progress
+(`diskMoveHold`), and the VM's page offers to cancel the move. A move that
+ends early (failed, cancelled, or the VM was started outside Hangar) deletes
+the copies, then starts the VM again on its old disks if it had shut it
+down. Only copies with the annotation are ever deleted.
+
+A VM started with kubectl, also while no Hangar page is open, must not be
+switched to a copy that misses what it wrote. The annotation's value says how
+the VM was off when the copy was made (`offMark`), and a VM whose value is
+another one now, or is not known, keeps its old disk. The value is the time of
+the VM's Ready condition while its reason is `VMINotExists`: virt-controller
+(1.7 to 1.9) lets an instance go only after it wrote the VM's status with the
+instance there, so every run, however short, gives the condition a new time.
+A Manual or Once VM that was shut down in the guest keeps its finished
+instance: there the value is the instance's uid. The change of the VM carries
+the resourceVersion the check read, so a start in between refuses it. A live
+move has the opposite condition: the VM must run, with no restart pending,
+because KubeVirt copies nothing otherwise and the VM would start from an empty
+disk. It also needs a host of the same CPU maker: KubeVirt 1.7.1 and later
+start no migration to another one, whatever the CPU model.
 
 ## 5. Code layout
 
@@ -1340,8 +1399,10 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, iro
 - Live migration between hosts with different CPU makers is impossible;
   powered off the VM gets the new host's CPU model.
 - Disk moves and the pin lift after a powered-off move run in the browser:
-  with no Hangar page open they wait (the disk move resumes when one opens;
-  a pin not lifted stays, visible in Configure → Policies).
+  with no Hangar page open they wait (the disk move resumes when the browser
+  that started it opens one, unless its copies were not made yet: then it has
+  to be asked again, and a VM that it shut down stays off; a pin not lifted
+  stays, visible in Configure → Policies).
 - KubeVirt hands out identical devices of a host as a pool (one mapping
   per vendor:device id): you choose which physical devices a host offers,
   not which one a VM gets. To reserve one device for one VM, give only

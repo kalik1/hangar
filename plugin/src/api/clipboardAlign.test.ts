@@ -9,11 +9,13 @@ vi.mock('./resources', () => ({
   PATHS: {
     vm: (ns: string, name = '') => `/apis/kubevirt.io/v1/namespaces/${ns}/virtualmachines${name ? '/' + name : ''}`,
     vmSub: (ns: string, name: string, sub: string) => `/apis/subresources.kubevirt.io/v1/namespaces/${ns}/virtualmachines/${name}/${sub}`,
+    dv: (ns: string) => `/apis/cdi.kubevirt.io/v1beta1/namespaces/${ns}/datavolumes`,
   },
 }));
 vi.mock('./client', () => ({
   errorText: (e: any) => e?.message ?? String(e),
   kreq: async (path: string) => {
+    if (path.endsWith('/datavolumes')) return { items: [] }; // no disk move holds the VM off
     api.calls.push({ method: 'GET', path });
     return { items: api.kubevirts };
   },

@@ -15,6 +15,7 @@ import * as A from '../../api/actions';
 import { useHangar } from '../../api/data';
 import { useVmPerms } from '../../api/permissions';
 import { useConsoleAccess, useServedKinds } from '../../console';
+import { diskMoveHold } from '../../model/move';
 import { Obj } from '../../model/types';
 import { formatAge, formatBytes } from '../../model/units';
 import {
@@ -79,17 +80,20 @@ function PanelButton({
   label,
   onClick,
   disabled,
+  why,
   lit,
 }: {
   icon: string;
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  /** Why it is disabled. */
+  why?: string;
   lit?: string;
 }) {
   const t = useTokens();
   return (
-    <Tooltip title={label}>
+    <Tooltip title={why ?? label}>
       <span>
         <IconButton
           aria-label={label}
@@ -146,6 +150,7 @@ export function Faceplate({ vm, p }: { vm: Obj; p: PowerState }) {
   const kinds = useServedKinds();
   const raw = powerActions(p, runStrategy(vm));
   const can = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, v && perms.power])) as typeof raw;
+  const held = diskMoveHold(vm, d.dvs)?.reason;
   const tpl = isTemplate(vm);
   const ip = primaryIp(vmi);
   const since = runningSince(vmi);
@@ -237,7 +242,7 @@ export function Faceplate({ vm, p }: { vm: Obj; p: PowerState }) {
           {!tpl && (
             <Box role="group" aria-label="Power" sx={{ display: 'flex', gap: 1 }}>
               {can.start ? (
-                <PanelButton icon="mdi:power" label="Power on" lit={LED.on} onClick={() => quiet(A.powerOn(vm))} />
+                <PanelButton icon="mdi:power" label="Power on" lit={held ? undefined : LED.on} disabled={!!held} why={held} onClick={() => quiet(A.powerOn(vm))} />
               ) : (
                 <PanelButton icon="mdi:power" label="Shut down guest" onClick={() => quiet(A.shutDown(vm))} disabled={!can.shutdown} />
               )}

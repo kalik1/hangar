@@ -517,6 +517,9 @@ export function placement(i: PlacementInput): Placement {
       if (!live.ok && live.why) liveReasons.push(live.why);
       // A disk move copies the disks: where they are stored now does not keep it here.
       diskMoveReasons.push(...rules);
+      // KubeVirt (1.7.1 and later) starts no migration to another maker, whatever the CPU model, and a disk copy that waits is one restart from an empty disk.
+      const maker = cpuVendor(node);
+      if (cpu?.vendor && maker && maker !== cpu.vendor && !rules.some(r => r.startsWith('Different CPU maker'))) diskMoveReasons.push(`Different CPU maker (${cpu.vendor} → ${maker})`);
       if (memShort) diskMoveReasons.push(memShort);
       if (!live.ok && live.why && live.reason !== 'DisksNotLiveMigratable') diskMoveReasons.push(live.why);
     }
