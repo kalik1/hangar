@@ -10,8 +10,8 @@
 # passes the files of its plugin-build job; by hand, build IronRDP and the
 # plugin first (third_party/ironrdp/README.md):
 #   third_party/ironrdp/build.sh && (cd plugin && npm ci && npm run build)
-#   podman build -f Containerfile --build-arg PLUGIN_VERSION=0.2.0 \
-#     -t ghcr.io/kalik1/hangar-headlamp-plugin:0.2.0 .
+#   podman build -f Containerfile --build-arg PLUGIN_VERSION=0.3.0 \
+#     -t ghcr.io/kalik1/hangar-headlamp-plugin:0.3.0 .
 #
 # The files are architecture independent and the image only copies them (no
 # RUN): a multi-platform build needs no emulation.

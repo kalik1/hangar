@@ -6,8 +6,8 @@
 # reach the launchers' libvirt sockets).
 #
 # Build context: the repository root.
-#   podman build -f Containerfile.bridge --build-arg BRIDGE_VERSION=0.2.0 \
-#     -t ghcr.io/kalik1/hangar-guest-bridge:0.2.0 .
+#   podman build -f Containerfile.bridge --build-arg BRIDGE_VERSION=0.3.0 \
+#     -t ghcr.io/kalik1/hangar-guest-bridge:0.3.0 .
 #
 # The builder runs on the build platform and cross-compiles (CGO_ENABLED=0)
 # for the target one; the final stage only copies the binary, so a
