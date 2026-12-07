@@ -1,0 +1,18 @@
+version: 0.3.0
+name: hangar-headlamp-plugin
+displayName: "Hangar"
+createdAt: "2026-12-07T01:03:40Z"
+description: "A virtualization console for KubeVirt and CDI: VMs and their consoles, hosts, datastores, networks, images and templates."
+license: GPL-3.0-only
+homeURL: https://github.com/kalik1/hangar
+keywords: [kubevirt, cdi, virtualization, virtual machines, kubernetes]
+links:
+  - name: Source
+    url: https://github.com/kalik1/hangar
+  - name: Image (initContainer)
+    url: https://github.com/kalik1/hangar/pkgs/container/hangar-headlamp-plugin
+annotations:
+  headlamp/plugin/archive-url: "https://github.com/kalik1/hangar/releases/download/v0.3.0/hangar-headlamp-plugin-0.3.0.tar.gz"
+  headlamp/plugin/archive-checksum: "SHA256:18d60e030d90b26a429c478873dc70f4b428471e67f146ced9d27f00f1f4499a"
+  headlamp/plugin/version-compat: ">=0.46"
+  headlamp/plugin/distro-compat: "in-cluster,web"
