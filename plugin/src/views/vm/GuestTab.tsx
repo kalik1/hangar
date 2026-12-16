@@ -42,7 +42,7 @@ import {
   noSuchUser,
   parseKvTimezone,
   restartLine,
-  routeRow,
+  routeRows,
   SECTION_COMMANDS,
   sectionErrors,
   usersFromBridge,
@@ -399,7 +399,7 @@ function NetworkSection({ c }: { c: Ctx }) {
   const rows = nics(c.vm, c.vmi);
   const net = c.info?.network;
   const matches = matchNics(rows, net?.interfaces);
-  const routes = (net?.routes ?? []).map(routeRow);
+  const routes = routeRows(net?.routes);
   return (
     <Panel title="Network" icon="mdi:ethernet" sx={{ gridColumn: { lg: '1 / -1' } }} footer={net ? bridgeFooter(c, 'network') : <SourceLine source="status" />}>
       {net?.interfaces ? (

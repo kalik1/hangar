@@ -319,24 +319,28 @@ type GuestNetworkInterfaceStat struct {
 }
 
 // GuestNetworkRoute is one entry of guest-network-get-route. Version is 4
-// or 6; the IPv4 and IPv6 fields are set for their version only.
+// or 6; the IPv4 and IPv6 fields are set for their version only. Flags are
+// the kernel's RTF_* flags, 32 bits (uint64 in qemu-ga's schema, which
+// sign-extends the IPv6 ones). Metric, RefCnt and Use are the kernel's
+// unsigned values. DesPrefixLen and SrcPrefixLen are decimal, and the IPv6
+// addresses are in text form ("fe80::").
 type GuestNetworkRoute struct {
-	Iface        string `json:"iface"`
-	Destination  string `json:"destination"`
-	Metric       int64  `json:"metric"`
-	Version      int64  `json:"version"`
-	Gateway      string `json:"gateway,omitempty"`
-	Mask         string `json:"mask,omitempty"`
-	IRTT         *int64 `json:"irtt,omitempty"`
-	Flags        *int64 `json:"flags,omitempty"`
-	RefCnt       *int64 `json:"refcnt,omitempty"`
-	Use          *int64 `json:"use,omitempty"`
-	Window       *int64 `json:"window,omitempty"`
-	MTU          *int64 `json:"mtu,omitempty"`
-	DesPrefixLen string `json:"desprefixlen,omitempty"`
-	Source       string `json:"source,omitempty"`
-	SrcPrefixLen string `json:"srcprefixlen,omitempty"`
-	NextHop      string `json:"nexthop,omitempty"`
+	Iface        string  `json:"iface"`
+	Destination  string  `json:"destination"`
+	Metric       int64   `json:"metric"`
+	Version      int64   `json:"version"`
+	Gateway      string  `json:"gateway,omitempty"`
+	Mask         string  `json:"mask,omitempty"`
+	IRTT         *int64  `json:"irtt,omitempty"`
+	Flags        *uint64 `json:"flags,omitempty"`
+	RefCnt       *int64  `json:"refcnt,omitempty"`
+	Use          *int64  `json:"use,omitempty"`
+	Window       *int64  `json:"window,omitempty"`
+	MTU          *int64  `json:"mtu,omitempty"`
+	DesPrefixLen string  `json:"desprefixlen,omitempty"`
+	Source       string  `json:"source,omitempty"`
+	SrcPrefixLen string  `json:"srcprefixlen,omitempty"`
+	NextHop      string  `json:"nexthop,omitempty"`
 }
 
 // GuestUsers is the section "users": guest-get-users, the users logged in.

@@ -186,8 +186,16 @@ func TestFixtureDetails(t *testing.T) {
 	if eth0.HardwareAddress != "02:5e:7a:00:00:01" || eth0.IPAddresses[0].IPAddressType != "ipv4" || eth0.Statistics.RxBytes != 18446744073709551000 {
 		t.Errorf("eth0 = %+v (a 64-bit counter must keep its precision)", eth0)
 	}
-	if len(fedora.Network.Routes) != 3 || fedora.Network.Routes[0].Gateway != "10.0.2.1" || fedora.Network.Routes[2].Version != 6 {
-		t.Errorf("routes = %+v", fedora.Network.Routes)
+	if r := fedora.Network.Routes; len(r) != 9 || r[0].Gateway != "10.0.2.1" || r[2].Version != 6 || r[2].DesPrefixLen != "64" {
+		t.Errorf("routes = %+v", r)
+	}
+	// The kernel's null route: qemu-ga sends its metric 0xffffffff as -1.
+	if null := fedora.Network.Routes[3]; null.Iface != "lo" || null.Metric != 0xffffffff {
+		t.Errorf("route ::/0 on lo = %+v (metric as the kernel's unsigned value)", null)
+	}
+	// A local route: qemu-ga sends its flags sign-extended to 64 bits.
+	if lo := fedora.Network.Routes[4]; lo.Destination != "::1" || lo.Flags == nil || *lo.Flags != 0x80200001 {
+		t.Errorf("route ::1 = %+v (flags as the kernel's 32 bits)", lo)
 	}
 	if l := fedora.CPU.Load; l == nil || l.Load1 != 0.08 {
 		t.Errorf("load = %+v", l)
@@ -672,3 +680,34 @@ func (f fixedVM) VM(context.Context, guest.Target) (*agent.VM, error) { return f
 type failingVMs struct{ err error }
 
 func (f failingVMs) VM(context.Context, guest.Target) (*agent.VM, error) { return nil, f.err }
+
+// qemu-ga reads /proc/net/ipv6_route into signed ints; the routes carry the
+// kernel's 32-bit values again (kalik1/hangar#74). IPv4 is read as the
+// kernel prints it, and stays.
+func TestKernelRoutes(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"iface": "lo", "destination": "::1", "metric": 0, "flags": 18446744071564165121, "refcnt": 2, "use": 0, "desprefixlen": "128", "version": 6},
+		{"iface": "lo", "destination": "::", "metric": -1, "flags": 2097664, "refcnt": 1, "use": -2147483648, "desprefixlen": "0", "version": 6},
+		{"iface": "eth0", "destination": "0.0.0.0", "metric": -1, "flags": 3, "refcnt": 0, "use": 0, "mask": "0.0.0.0", "version": 4}
+	]`)
+	var routes []v1alpha1.GuestNetworkRoute
+	if err := decode(raw, &routes); err != nil {
+		t.Fatal(err)
+	}
+	kernelRoutes(routes)
+	type values struct {
+		Metric      int64
+		Flags       uint64
+		RefCnt, Use int64
+	}
+	want := []values{
+		{0, 0x80200001, 2, 0},
+		{0xffffffff, 0x00200200, 1, 0x80000000},
+		{-1, 3, 0, 0},
+	}
+	for i, r := range routes {
+		if got := (values{r.Metric, *r.Flags, *r.RefCnt, *r.Use}); got != want[i] {
+			t.Errorf("route %d (%s): %+v, want %+v", i, r.Destination, got, want[i])
+		}
+	}
+}

@@ -234,6 +234,10 @@ export interface GuestNetworkInterface {
   statistics?: GuestNetworkInterfaceStat;
 }
 
+/**
+ * A guest-network-get-route entry. flags are the kernel's 32 bits; IPv6 addresses are in text form
+ * ("fe80::") and desprefixlen is decimal.
+ */
 export interface GuestNetworkRoute {
   iface: string;
   destination: string;
@@ -904,27 +908,6 @@ export function quickInfo(vmi: VMI | undefined | null, kv: KubevirtGuest | null 
 
 /* -------------------------------------------------------------- routes */
 
-/** /proc/net/ipv6_route's 32 hex digits as an IPv6 address, shortened. */
-export function ipv6FromHex(hex: string): string {
-  if (!/^[0-9a-f]{32}$/i.test(hex)) return hex;
-  const groups = (hex.toLowerCase().match(/.{4}/g) ?? []).map(g => g.replace(/^0+(?=.)/, ''));
-  // The longest run of zero groups (two or more) becomes "::".
-  let best = -1;
-  let len = 0;
-  for (let i = 0; i < 8; ) {
-    if (groups[i] !== '0') {
-      i++;
-      continue;
-    }
-    let j = i;
-    while (j < 8 && groups[j] === '0') j++;
-    if (j - i > len && j - i > 1) [best, len] = [i, j - i];
-    i = j;
-  }
-  if (best < 0) return groups.join(':');
-  return `${groups.slice(0, best).join(':')}::${groups.slice(best + len).join(':')}`;
-}
-
 function maskBits(mask: string | undefined): number | undefined {
   if (!mask) return undefined;
   const parts = mask.split('.').map(Number);
@@ -941,15 +924,21 @@ export interface RouteRow {
   version: number;
 }
 
+// The kernel's RTF_* route flags (linux/route.h, linux/ipv6_route.h).
+const RTF_REJECT = 0x0200;
+const RTF_ANYCAST = 0x00100000;
+const RTF_LOCAL = 0x80000000;
+
+const reject = (r: GuestNetworkRoute) => ((r.flags ?? 0) & RTF_REJECT) !== 0;
+
 /** A guest-network-get-route entry as people read it: "10.0.2.0/24 on eth0", "default via 10.0.2.1". */
 export function routeRow(r: GuestNetworkRoute): RouteRow {
   if (r.version === 6) {
-    const dst = ipv6FromHex(r.destination);
-    const len = r.desprefixlen !== undefined ? parseInt(r.desprefixlen, 16) : undefined;
-    const hop = r.nexthop ? ipv6FromHex(r.nexthop) : undefined;
+    // qemu-ga sends the addresses in text form and the prefix length in decimal.
+    const len = r.desprefixlen !== undefined ? parseInt(r.desprefixlen, 10) : NaN;
     return {
-      destination: dst === '::' && len === 0 ? 'default' : `${dst}/${len ?? '?'}`,
-      via: hop && hop !== '::' ? hop : undefined,
+      destination: r.destination === '::' && len === 0 && !reject(r) ? 'default' : `${r.destination}/${Number.isNaN(len) ? '?' : len}`,
+      via: r.nexthop && r.nexthop !== '::' ? r.nexthop : undefined,
       iface: r.iface,
       metric: r.metric,
       version: 6,
@@ -957,10 +946,26 @@ export function routeRow(r: GuestNetworkRoute): RouteRow {
   }
   const bits = maskBits(r.mask);
   return {
-    destination: r.destination === '0.0.0.0' && bits === 0 ? 'default' : `${r.destination}/${bits ?? '?'}`,
+    destination: r.destination === '0.0.0.0' && bits === 0 && !reject(r) ? 'default' : `${r.destination}/${bits ?? '?'}`,
     via: r.gateway && r.gateway !== '0.0.0.0' ? r.gateway : undefined,
     iface: r.iface,
     metric: r.metric,
     version: 4,
   };
+}
+
+/**
+ * The routes ip route and ip -6 route list, as people read them. /proc/net/route has the main table only, but
+ * /proc/net/ipv6_route has every table: the kernel's own IPv6 routes go (local and anycast addresses,
+ * multicast, the null route on lo).
+ */
+export function routeRows(routes: GuestNetworkRoute[] | undefined): RouteRow[] {
+  return (routes ?? []).filter(r => !kernelOwn(r)).map(routeRow);
+}
+
+function kernelOwn(r: GuestNetworkRoute): boolean {
+  if (r.version !== 6) return false;
+  if (((r.flags ?? 0) & (RTF_LOCAL | RTF_ANYCAST)) !== 0) return true;
+  if (reject(r) && r.metric === 0xffffffff) return true;
+  return r.destination === 'ff00::' && r.desprefixlen === '8';
 }
