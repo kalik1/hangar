@@ -924,13 +924,20 @@ export interface RouteRow {
   version: number;
 }
 
+// The kernel's RTF_* route flags (linux/route.h, linux/ipv6_route.h).
+const RTF_REJECT = 0x0200;
+const RTF_ANYCAST = 0x00100000;
+const RTF_LOCAL = 0x80000000;
+
+const reject = (r: GuestNetworkRoute) => ((r.flags ?? 0) & RTF_REJECT) !== 0;
+
 /** A guest-network-get-route entry as people read it: "10.0.2.0/24 on eth0", "default via 10.0.2.1". */
 export function routeRow(r: GuestNetworkRoute): RouteRow {
   if (r.version === 6) {
     // qemu-ga sends the addresses in text form and the prefix length in decimal.
     const len = r.desprefixlen !== undefined ? parseInt(r.desprefixlen, 10) : NaN;
     return {
-      destination: r.destination === '::' && len === 0 ? 'default' : `${r.destination}/${Number.isNaN(len) ? '?' : len}`,
+      destination: r.destination === '::' && len === 0 && !reject(r) ? 'default' : `${r.destination}/${Number.isNaN(len) ? '?' : len}`,
       via: r.nexthop && r.nexthop !== '::' ? r.nexthop : undefined,
       iface: r.iface,
       metric: r.metric,
@@ -939,10 +946,26 @@ export function routeRow(r: GuestNetworkRoute): RouteRow {
   }
   const bits = maskBits(r.mask);
   return {
-    destination: r.destination === '0.0.0.0' && bits === 0 ? 'default' : `${r.destination}/${bits ?? '?'}`,
+    destination: r.destination === '0.0.0.0' && bits === 0 && !reject(r) ? 'default' : `${r.destination}/${bits ?? '?'}`,
     via: r.gateway && r.gateway !== '0.0.0.0' ? r.gateway : undefined,
     iface: r.iface,
     metric: r.metric,
     version: 4,
   };
+}
+
+/**
+ * The routes ip route and ip -6 route list, as people read them. /proc/net/route has the main table only, but
+ * /proc/net/ipv6_route has every table: the kernel's own IPv6 routes go (local and anycast addresses,
+ * multicast, the null route on lo).
+ */
+export function routeRows(routes: GuestNetworkRoute[] | undefined): RouteRow[] {
+  return (routes ?? []).filter(r => !kernelOwn(r)).map(routeRow);
+}
+
+function kernelOwn(r: GuestNetworkRoute): boolean {
+  if (r.version !== 6) return false;
+  if (((r.flags ?? 0) & (RTF_LOCAL | RTF_ANYCAST)) !== 0) return true;
+  if (reject(r) && r.metric === 0xffffffff) return true;
+  return r.destination === 'ff00::' && r.desprefixlen === '8';
 }

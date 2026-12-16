@@ -186,11 +186,15 @@ func TestFixtureDetails(t *testing.T) {
 	if eth0.HardwareAddress != "02:5e:7a:00:00:01" || eth0.IPAddresses[0].IPAddressType != "ipv4" || eth0.Statistics.RxBytes != 18446744073709551000 {
 		t.Errorf("eth0 = %+v (a 64-bit counter must keep its precision)", eth0)
 	}
-	if r := fedora.Network.Routes; len(r) != 6 || r[0].Gateway != "10.0.2.1" || r[2].Version != 6 || r[2].DesPrefixLen != "64" {
+	if r := fedora.Network.Routes; len(r) != 9 || r[0].Gateway != "10.0.2.1" || r[2].Version != 6 || r[2].DesPrefixLen != "64" {
 		t.Errorf("routes = %+v", r)
 	}
+	// The kernel's null route: qemu-ga sends its metric 0xffffffff as -1.
+	if null := fedora.Network.Routes[3]; null.Iface != "lo" || null.Metric != 0xffffffff {
+		t.Errorf("route ::/0 on lo = %+v (metric as the kernel's unsigned value)", null)
+	}
 	// A local route: qemu-ga sends its flags sign-extended to 64 bits.
-	if lo := fedora.Network.Routes[3]; lo.Iface != "lo" || lo.Flags == nil || *lo.Flags != 0x80200001 {
+	if lo := fedora.Network.Routes[4]; lo.Destination != "::1" || lo.Flags == nil || *lo.Flags != 0x80200001 {
 		t.Errorf("route ::1 = %+v (flags as the kernel's 32 bits)", lo)
 	}
 	if l := fedora.CPU.Load; l == nil || l.Load1 != 0.08 {

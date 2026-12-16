@@ -58,6 +58,7 @@ import {
   quickInfo,
   restartLine,
   routeRow,
+  routeRows,
   sectionErrors,
   SSH_USER_NAME,
   usersFromBridge,
@@ -393,16 +394,20 @@ describe('filesystems, users, CPU, devices, keys', () => {
 
 describe('routes', () => {
   it('as people read them, IPv6 as qemu-ga sends it', () => {
-    expect(golden('fedora').network!.routes!.map(routeRow)).toEqual([
+    const routes = golden('fedora').network!.routes!;
+    expect(routes.map(routeRow)).toEqual([
       { destination: 'default', via: '10.0.2.1', iface: 'eth0', metric: 100, version: 4 },
       { destination: '10.0.2.0/24', via: undefined, iface: 'eth0', metric: 100, version: 4 },
       { destination: 'fe80::/64', via: undefined, iface: 'eth0', metric: 256, version: 6 },
+      { destination: '::/0', via: undefined, iface: 'lo', metric: 4294967295, version: 6 },
       { destination: '::1/128', via: undefined, iface: 'lo', metric: 0, version: 6 },
+      { destination: 'fe80::/128', via: undefined, iface: 'eth0', metric: 0, version: 6 },
       { destination: 'fe80::5e:7aff:fe00:1/128', via: undefined, iface: 'eth0', metric: 0, version: 6 },
       { destination: 'ff00::/8', via: undefined, iface: 'eth0', metric: 256, version: 6 },
+      { destination: '::/0', via: undefined, iface: 'lo', metric: 4294967295, version: 6 },
     ]);
     // The bridge keeps the kernel's 32 bits of a local route's flags, which a number holds exactly.
-    expect(golden('fedora').network!.routes![3].flags).toBe(0x80200001);
+    expect(routes[4].flags).toBe(0x80200001);
     expect(routeRow({ iface: 'eth0', destination: '::', desprefixlen: '0', nexthop: 'fe80::1', metric: 1024, version: 6 })).toEqual({
       destination: 'default',
       via: 'fe80::1',
@@ -410,6 +415,16 @@ describe('routes', () => {
       metric: 1024,
       version: 6,
     });
+  });
+
+  it('the table lists what ip route and ip -6 route list', () => {
+    // /proc/net/route has the main table only; /proc/net/ipv6_route has them all.
+    expect(routeRows(golden('fedora').network!.routes).map(r => r.destination)).toEqual(['default', '10.0.2.0/24', 'fe80::/64']);
+    const v6 = { iface: 'eth0', metric: 1024, version: 6, desprefixlen: '32', nexthop: '::' };
+    // A route someone made unreachable stays; the kernel's null route does not.
+    expect(routeRows([{ ...v6, destination: '2001:db8::', flags: 0x0200 }])).toHaveLength(1);
+    expect(routeRows([{ ...v6, destination: '::', desprefixlen: '0', iface: 'lo', metric: 0xffffffff, flags: 0x00200200 }])).toEqual([]);
+    expect(routeRows(undefined)).toEqual([]);
   });
 });
 
