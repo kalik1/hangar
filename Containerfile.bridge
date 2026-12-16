@@ -14,7 +14,7 @@
 # multi-platform build needs no emulation.
 
 # GO_VERSION is the toolchain line of bridge/go.mod (CI checks it).
-ARG GO_VERSION=1.26.11
+ARG GO_VERSION=1.26.12
 ARG GO_IMAGE=docker.io/library/golang:${GO_VERSION}-alpine
 # gcr.io/distroless/static-debian12:latest (root), pinned by digest.
 ARG BASE_IMAGE=gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
