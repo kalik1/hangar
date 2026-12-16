@@ -524,13 +524,55 @@
       },
       {
         "iface": "eth0",
-        "destination": "fe800000000000000000000000000000",
+        "destination": "fe80::",
         "metric": 256,
         "version": 6,
-        "desprefixlen": "40",
-        "source": "00000000000000000000000000000000",
-        "srcprefixlen": "00",
-        "nexthop": "00000000000000000000000000000000"
+        "flags": 1,
+        "refcnt": 1,
+        "use": 0,
+        "desprefixlen": "64",
+        "source": "::",
+        "srcprefixlen": "0",
+        "nexthop": "::"
+      },
+      {
+        "iface": "lo",
+        "destination": "::1",
+        "metric": 0,
+        "version": 6,
+        "flags": 2149580801,
+        "refcnt": 2,
+        "use": 0,
+        "desprefixlen": "128",
+        "source": "::",
+        "srcprefixlen": "0",
+        "nexthop": "::"
+      },
+      {
+        "iface": "eth0",
+        "destination": "fe80::5e:7aff:fe00:1",
+        "metric": 0,
+        "version": 6,
+        "flags": 2149580801,
+        "refcnt": 2,
+        "use": 0,
+        "desprefixlen": "128",
+        "source": "::",
+        "srcprefixlen": "0",
+        "nexthop": "::"
+      },
+      {
+        "iface": "eth0",
+        "destination": "ff00::",
+        "metric": 256,
+        "version": 6,
+        "flags": 1,
+        "refcnt": 1,
+        "use": 0,
+        "desprefixlen": "8",
+        "source": "::",
+        "srcprefixlen": "0",
+        "nexthop": "::"
       }
     ]
   },

@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -505,11 +506,41 @@ func (rd *reader) readDisks() {
 func (rd *reader) readNetwork() {
 	n := &v1alpha1.GuestNetwork{}
 	ok := rd.run(v1alpha1.SectionNetwork, agent.NetworkGetInterfaces(), &n.Interfaces)
-	ok = rd.run(v1alpha1.SectionNetwork, agent.NetworkGetRoute(), &n.Routes) || ok
+	if rd.run(v1alpha1.SectionNetwork, agent.NetworkGetRoute(), &n.Routes) {
+		kernelRoutes(n.Routes)
+		ok = true
+	}
 	if ok {
 		rd.info.Network = n
 	}
 }
+
+// kernelRoutes gives the routes the kernel's values back. qemu-ga reads the
+// hex fields of /proc/net/ipv6_route into a signed int: the flags of a local
+// route (RTF_LOCAL, bit 31) come with the sign extended to 64 bits, and a
+// metric of 0xffffffff comes as -1. The kernel's fields are 32 bits: flags
+// keep their low 32 bits, which a browser reads exactly, and the IPv6
+// metric, refcnt and use are unsigned again.
+func kernelRoutes(routes []v1alpha1.GuestNetworkRoute) {
+	for i := range routes {
+		r := &routes[i]
+		if r.Flags != nil {
+			*r.Flags &= math.MaxUint32
+		}
+		if r.Version != 6 {
+			continue
+		}
+		r.Metric = unsigned32(r.Metric)
+		for _, p := range []*int64{r.RefCnt, r.Use} {
+			if p != nil {
+				*p = unsigned32(*p)
+			}
+		}
+	}
+}
+
+// unsigned32 reads the low 32 bits of v as an unsigned number.
+func unsigned32(v int64) int64 { return int64(uint32(v)) }
 
 // loggedIn reads guest-get-users once per call, for users and sshkeys,
 // and reports its failure in the section.

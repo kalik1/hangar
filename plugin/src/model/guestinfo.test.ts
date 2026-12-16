@@ -49,7 +49,6 @@ import {
   GuestUserSSHKeys,
   installHint,
   ipsFromStatus,
-  ipv6FromHex,
   isVirtioDriver,
   keyParts,
   matchDisks,
@@ -393,17 +392,18 @@ describe('filesystems, users, CPU, devices, keys', () => {
 });
 
 describe('routes', () => {
-  it('as people read them, IPv6 from /proc/net/ipv6_route', () => {
+  it('as people read them, IPv6 as qemu-ga sends it', () => {
     expect(golden('fedora').network!.routes!.map(routeRow)).toEqual([
       { destination: 'default', via: '10.0.2.1', iface: 'eth0', metric: 100, version: 4 },
       { destination: '10.0.2.0/24', via: undefined, iface: 'eth0', metric: 100, version: 4 },
       { destination: 'fe80::/64', via: undefined, iface: 'eth0', metric: 256, version: 6 },
+      { destination: '::1/128', via: undefined, iface: 'lo', metric: 0, version: 6 },
+      { destination: 'fe80::5e:7aff:fe00:1/128', via: undefined, iface: 'eth0', metric: 0, version: 6 },
+      { destination: 'ff00::/8', via: undefined, iface: 'eth0', metric: 256, version: 6 },
     ]);
-    expect(ipv6FromHex('20010db8000000000000000000000001')).toBe('2001:db8::1');
-    expect(ipv6FromHex('00000000000000000000000000000000')).toBe('::');
-    expect(ipv6FromHex('20010db8000100020003000400050006')).toBe('2001:db8:1:2:3:4:5:6');
-    expect(ipv6FromHex('fd000000000000010000000000000000')).toBe('fd00:0:0:1::');
-    expect(routeRow({ iface: 'eth0', destination: '00000000000000000000000000000000', desprefixlen: '00', nexthop: 'fe800000000000000000000000000001', metric: 1024, version: 6 })).toEqual({
+    // The bridge keeps the kernel's 32 bits of a local route's flags, which a number holds exactly.
+    expect(golden('fedora').network!.routes![3].flags).toBe(0x80200001);
+    expect(routeRow({ iface: 'eth0', destination: '::', desprefixlen: '0', nexthop: 'fe80::1', metric: 1024, version: 6 })).toEqual({
       destination: 'default',
       via: 'fe80::1',
       iface: 'eth0',
