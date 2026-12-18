@@ -83,7 +83,7 @@ config:
   pluginsDir: /headlamp/plugins
 initContainers:
   - name: hangar-plugin
-    image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.0
+    image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.1
     imagePullPolicy: IfNotPresent
     command: [sh, -c, "cp -R /plugins/hangar-headlamp-plugin/. /hangar-plugin/"]
     securityContext: {runAsNonRoot: true, runAsUser: 100, runAsGroup: 101, readOnlyRootFilesystem: true}
@@ -113,7 +113,7 @@ folder:
 
 ```bash
 mkdir -p "$PLUGINS_DIR/hangar-headlamp-plugin"
-tar -xzf hangar-headlamp-plugin-0.3.0.tar.gz --strip-components=1 \
+tar -xzf hangar-headlamp-plugin-0.3.1.tar.gz --strip-components=1 \
   -C "$PLUGINS_DIR/hangar-headlamp-plugin"
 ```
 
@@ -652,13 +652,13 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, iro
 npm run package                                            # the release tarball
 
 # the image, from the repository root
-podman build -f Containerfile --build-arg PLUGIN_VERSION=0.3.0 \
-  -t ghcr.io/kalik1/hangar-headlamp-plugin:0.3.0 .
+podman build -f Containerfile --build-arg PLUGIN_VERSION=0.3.1 \
+  -t ghcr.io/kalik1/hangar-headlamp-plugin:0.3.1 .
 
 # the guest bridge (Go, bridge/go.mod's toolchain)
 cd bridge && go vet ./... && go test ./... && cd ..
-podman build -f Containerfile.bridge --build-arg BRIDGE_VERSION=0.3.0 \
-  -t ghcr.io/kalik1/hangar-guest-bridge:0.3.0 .
+podman build -f Containerfile.bridge --build-arg BRIDGE_VERSION=0.3.1 \
+  -t ghcr.io/kalik1/hangar-guest-bridge:0.3.1 .
 ```
 
 `.github/scripts/bridge-e2e.sh <image>` runs the bridge's bundle on a
