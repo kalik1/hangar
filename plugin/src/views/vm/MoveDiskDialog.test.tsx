@@ -10,7 +10,8 @@ import { DiskMoveNotice, MoveDiskDialog, StuckMoveNotice,stuckMoveOf } from './M
 vi.mock('../../api/data', () => ({ useHangar: vi.fn() }));
 vi.mock('../../api/move', () => ({ cancelDiskMove: vi.fn(), diskNames: vi.fn(), keepNewDisks: vi.fn(), moveDisks: vi.fn(), putOldDisksBack: vi.fn() }));
 vi.mock('../../api/storage', () => ({ useTopolvmPools: vi.fn() }));
-vi.mock('./useVmPlacement', () => ({ useVmPlacement: () => ({ hosts: [] }) }));
+const placed = { hosts: [] as { host: string; rules: string[] }[] };
+vi.mock('./useVmPlacement', () => ({ useVmPlacement: () => placed }));
 
 const GiB = 2 ** 30;
 const vm: Obj = {
@@ -25,10 +26,10 @@ const pvc: Obj = {
 // What TopoLVM says it takes: ten times the pool.
 const node: Obj = { metadata: { name: 'a', annotations: { 'capacity.topolvm.io/00default': String(119 * GiB), 'capacity.topolvm.io/default': String(119 * GiB) } } };
 
-function cluster(dvs: Obj[], of: Obj = vm) {
+function cluster(dvs: Obj[], of: Obj = vm, nodes: Obj[] = [node]) {
   const d = {
     vms: [of],
-    nodes: [node],
+    nodes,
     pvcs: [pvc],
     dvs,
     storageClasses: [
@@ -71,6 +72,52 @@ describe('moving the disk of a powered-off VM to a thin datastore', () => {
     expect(r.text).toContain('and cannot be powered on before');
     expect(r.text).toContain('Its disk is being copied to nfs (7%).');
     expect(r.disabled).toBe(true);
+  });
+});
+
+describe('a datastore that only some hosts offer', () => {
+  const other: Obj = { metadata: { name: 'b' } };
+  const third: Obj = { metadata: { name: 'c', annotations: node.metadata.annotations } };
+  const NO = ['Its placement rules (affinity) exclude this host'];
+  const pool = (n: string, size: number) => ({ node: n, deviceClass: 'default', thinSize: size * GiB, thinDataPercent: 0 });
+  const show = (nodes: Obj[], rules: Record<string, string[]>, samples: PoolReading['samples'] = []) => {
+    placed.hosts = Object.entries(rules).map(([host, r]) => ({ host, rules: r }));
+    vi.mocked(useTopolvmPools).mockReturnValue({ samples, loaded: true });
+    cluster([], vm, nodes);
+    render(<MoveDiskDialog vm={vm} only="disk" onClose={() => undefined} />);
+    const text = screen.getByRole('dialog').textContent;
+    const button = screen.getByRole('button', { name: 'Move disks' }) as HTMLButtonElement;
+    fireEvent.mouseDown(screen.getByRole('combobox'));
+    return { text, button, option: screen.getByRole('option', { name: /^topolvm/ }) };
+  };
+  afterEach(() => {
+    placed.hosts = [];
+  });
+
+  it('is disabled with the reason, and not picked, when the VM may run on none of them', () => {
+    const r = show([node, other], { a: NO, b: [] });
+    expect(r.option.getAttribute('aria-disabled')).toBe('true');
+    expect(r.option.textContent).toContain('No host that this VM may run on offers it');
+    expect(r.button.disabled).toBe(true);
+    expect(screen.getByRole('option', { name: /^ceph-cephfs/ }).getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('stays, and says which hosts, when the VM may run on some of them', () => {
+    const r = show([node, other], { a: [], b: [] }, [pool('a', 500)]);
+    expect(r.option.getAttribute('aria-disabled')).toBeNull();
+    expect(r.option.textContent).toContain('Of the hosts that this VM may run on, only a offers it');
+    expect(r.text).toContain('topolvm: of the hosts that this VM may run on, only a offers it.');
+    expect(r.button.disabled).toBe(false);
+  });
+
+  it('counts only the room of the hosts that the VM may run on', () => {
+    const r = show([node, other, third], { a: [], b: [], c: NO }, [pool('a', 11.9), pool('c', 500)]);
+    expect(r.text).toContain('no host that accepts it has that much free: a has the most, 11.9 GiB.');
+    expect(r.button.disabled).toBe(true);
+  });
+
+  it('is not disabled while the hosts are not known', () => {
+    expect(show([node, other], {}).option.getAttribute('aria-disabled')).toBeNull();
   });
 });
 

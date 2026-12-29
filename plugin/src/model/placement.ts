@@ -384,6 +384,12 @@ export interface HostVerdict {
    * checks hold here, except where the disks are stored.
    */
   liveDiskMove: Check;
+  /**
+   * The rules that keep it from starting here, its host pin included: a cold
+   * move replaces the pin, a disk move keeps it. Not what passes (a host in
+   * maintenance, memory, devices in use). Empty: it may run here.
+   */
+  rules: string[];
   memFree: number;
   /** Device resource → free/total on this host. */
   devices: { resource: string; free: number; total: number; need: number }[];
@@ -494,6 +500,15 @@ export function placement(i: PlacementInput): Placement {
     const coldFeat = coldCpu.features.filter(f => node.metadata.labels?.[L_FEATURE + f] !== 'true');
     if (coldFeat.length) coldRules.push(`CPU feature ${coldFeat.slice(0, 3).join(', ')} missing`);
 
+    const rules: string[] = [];
+    if (!nodeMatchesSelector(node, vmSpec.nodeSelector)) rules.push('Its placement rules (node selector) exclude this host');
+    if (!nodeMatchesTerms(node, vmSpec.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms))
+      rules.push('Its placement rules (affinity) exclude this host');
+    // Kubernetes' own taints (node.kubernetes.io/…) say how the host is now, not whom it is for.
+    const lasting = (node.spec?.taints ?? []).filter((x: any) => !String(x.key).startsWith('node.kubernetes.io/'));
+    const reserved = untoleratedTaint({ ...node, spec: { ...node.spec, taints: lasting } }, vmSpec.tolerations);
+    if (reserved) rules.push(`Reserved: taint ${reserved.key}${reserved.value ? `=${reserved.value}` : ''}`);
+
     const coldReasons = current ? ['It runs here now'] : [...base, ...coldRules, ...diskShort, ...devShort, ...(memShort ? [memShort] : [])];
 
     const liveReasons: string[] = [];
@@ -501,25 +516,25 @@ export function placement(i: PlacementInput): Placement {
     if (current) liveReasons.push('It runs here now');
     else if (!running) liveReasons.push('The VM is not running');
     else {
-      const rules: string[] = [...base];
-      if (pin && pin !== host) rules.push(`It is pinned to ${pin}`);
-      if (!nodeMatchesSelector(node, liveSpec.nodeSelector)) rules.push('Its placement rules (node selector) exclude this host');
+      const liveRules: string[] = [...base];
+      if (pin && pin !== host) liveRules.push(`It is pinned to ${pin}`);
+      if (!nodeMatchesSelector(node, liveSpec.nodeSelector)) liveRules.push('Its placement rules (node selector) exclude this host');
       else if (!nodeMatchesTerms(node, liveSpec.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms))
-        rules.push('Its placement rules (affinity) exclude this host');
+        liveRules.push('Its placement rules (affinity) exclude this host');
       const lt = untoleratedTaint(node, liveSpec.tolerations);
-      if (lt) rules.push(`Reserved: taint ${lt.key}`);
+      if (lt) liveRules.push(`Reserved: taint ${lt.key}`);
       if (cpu) {
         const c = cpuCompatible(cpu, node);
-        if (!c.ok && c.why) rules.push(c.why);
+        if (!c.ok && c.why) liveRules.push(c.why);
       }
-      liveReasons.push(...rules, ...diskShort);
+      liveReasons.push(...liveRules, ...diskShort);
       if (memShort) liveReasons.push(memShort);
       if (!live.ok && live.why) liveReasons.push(live.why);
       // A disk move copies the disks: where they are stored now does not keep it here.
-      diskMoveReasons.push(...rules);
+      diskMoveReasons.push(...liveRules);
       // KubeVirt (1.7.1 and later) starts no migration to another maker, whatever the CPU model, and a disk copy that waits is one restart from an empty disk.
       const maker = cpuVendor(node);
-      if (cpu?.vendor && maker && maker !== cpu.vendor && !rules.some(r => r.startsWith('Different CPU maker'))) diskMoveReasons.push(`Different CPU maker (${cpu.vendor} → ${maker})`);
+      if (cpu?.vendor && maker && maker !== cpu.vendor && !liveRules.some(r => r.startsWith('Different CPU maker'))) diskMoveReasons.push(`Different CPU maker (${cpu.vendor} → ${maker})`);
       if (memShort) diskMoveReasons.push(memShort);
       if (!live.ok && live.why && live.reason !== 'DisksNotLiveMigratable') diskMoveReasons.push(live.why);
     }
@@ -531,6 +546,7 @@ export function placement(i: PlacementInput): Placement {
       live: { ok: liveReasons.length === 0, reasons: liveReasons },
       cold: { ok: coldReasons.length === 0, reasons: coldReasons },
       liveDiskMove: { ok: diskMoveReasons.length === 0, reasons: diskMoveReasons },
+      rules,
       memFree,
       devices,
     };

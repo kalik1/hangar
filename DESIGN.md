@@ -923,7 +923,13 @@ followed it for three minutes: nothing in the cluster tells whether a VM that
 is off was started and stopped meanwhile, and the move would copy its disk,
 power it on and delete the old disk without anyone asking any more.
 Datastore pickers say how far disks reach (shared, network, local) and with
-more than one host offer a shared datastore first. Ceph pools (Rook) show
+more than one host offer a shared datastore first. Move disks disables a
+datastore that no host offers where the VM's placement rules (node selector,
+affinity with the host pin, taints) let it run, and names the hosts when only
+some of them do (`datastoreFit`). The hosts are those of the StorageClass's
+`allowedTopologies` and, with TopoLVM, the nodes annotated with its device
+class; the room check counts the same ones. Where they are not known nothing
+is disabled. Ceph pools (Rook) show
 cluster health and usable space after replication.
 
 **Hangar deletes no disk, and calls no move complete, on indirect evidence.**

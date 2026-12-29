@@ -8,7 +8,7 @@
  * disks — with their VMs — that live there.
  */
 
-import { claimLocality } from './placement';
+import { claimLocality, HostVerdict, nodeMatchesTerms } from './placement';
 import { DiskRow, PoolSample } from './storage';
 import { Obj } from './types';
 import { formatBytes } from './units';
@@ -136,6 +136,47 @@ export function hostPools(i: HostPoolsInput): HostPool[] {
     p.vms.sort((a, b) => a.name.localeCompare(b.name));
   }
   return [...byHost.values()].sort((a, b) => a.host.localeCompare(b.host));
+}
+
+/**
+ * The hosts that offer a datastore: those its StorageClass allows
+ * (allowedTopologies), and with TopoLVM those that have its device class,
+ * by the node annotation that TopoLVM places disks by, else by the pools
+ * read. Undefined: any host, or not known.
+ */
+export function datastoreHosts(sc: Obj | undefined, nodes: Obj[], pools: HostPool[] = []): string[] | undefined {
+  if (!sc || !nodes.length) return undefined;
+  let hosts: string[] | undefined;
+  const terms: any[] = (sc.allowedTopologies ?? []).map((t: any) => ({
+    matchExpressions: (t.matchLabelExpressions ?? []).map((e: any) => ({ key: e.key, operator: 'In', values: e.values })),
+  }));
+  if (terms.length) hosts = nodes.filter(n => nodeMatchesTerms(n, terms)).map(n => n.metadata.name);
+  if (/^topolvm\.(io|cybozu\.com)$/.test(sc.provisioner ?? '')) {
+    const room = `capacity.${sc.provisioner}/${sc.parameters?.[`${sc.provisioner}/device-class`] ?? '00default'}`;
+    const annotated = nodes.filter(n => n.metadata.annotations?.[room] !== undefined).map(n => n.metadata.name);
+    const have = annotated.length ? annotated : pools.map(p => p.host);
+    if (have.length) hosts = hosts ? hosts.filter(h => have.includes(h)) : have;
+  }
+  return hosts;
+}
+
+export interface DatastoreFit {
+  /** The hosts that offer it and may run the VM; undefined when not known. */
+  hosts?: string[];
+  /** No such host: why the VM cannot use the datastore. */
+  why?: string;
+  /** Only some of the hosts that may run the VM: which. */
+  note?: string;
+}
+
+/** Whether a VM can use a datastore that only `offers` have: the hosts its placement rules leave (HostVerdict.rules) against them. */
+export function datastoreFit(offers: string[] | undefined, verdicts: Pick<HostVerdict, 'host' | 'rules'>[]): DatastoreFit {
+  if (!offers || !verdicts.length) return {};
+  const may = verdicts.filter(v => !v.rules.length).map(v => v.host);
+  const hosts = may.filter(h => offers.includes(h));
+  if (!hosts.length) return { hosts, why: 'No host that this VM may run on offers it' };
+  if (hosts.length === may.length) return { hosts };
+  return { hosts, note: `Of the hosts that this VM may run on, only ${hosts.join(', ')} ${hosts.length === 1 ? 'offers' : 'offer'} it` };
 }
 
 /** The worst level among the hosts (the aggregate hides a full host). */
