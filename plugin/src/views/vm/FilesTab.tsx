@@ -84,7 +84,7 @@ import { tabular } from '../../ui/tokens';
 import { useTokens } from '../../ui/useTokens';
 import { vmOs } from '../os';
 import { askConflict, askEditConflict, FileList, FullAccessPanel, PaneTitle, PartialNote, promptName, ReachNote, showProperties } from './filesParts';
-import { AgentNotResponding, BlockedFixBody, BridgeNotice, InstallAgent, Note } from './guestParts';
+import { AgentNotResponding, BlockedFixBody, BridgeNotice, BridgeSetting, InstallAgent, Note } from './guestParts';
 
 const VM_DRAG = 'application/x-hangar-vm-files';
 const PC_DRAG = 'application/x-hangar-pc-files';
@@ -141,7 +141,7 @@ export function FilesTab({ vm }: { vm: Obj }) {
   if (bridge.kind === 'absent')
     return (
       <Empty icon="mdi:puzzle-outline" title="Needs Hangar’s guest bridge">
-        This cluster does not have it. The guest bridge reaches the VM’s files through the QEMU guest agent; k4all installs it with the virtualization component.
+        This cluster does not have it. The guest bridge reaches the VM’s files through the QEMU guest agent. <BridgeSetting />
       </Empty>
     );
   if (perms.loading) return <Note icon="mdi:timer-sand">Checking your role…</Note>;

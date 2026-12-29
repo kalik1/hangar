@@ -18,6 +18,7 @@ const state = {
   vmi: linuxVmi() as Obj | undefined,
   kv: null as KubevirtGuest | null,
   bridge: { kind: 'loading' } as BridgeState,
+  k4all: false,
 };
 
 vi.mock('../../api/data', () => ({
@@ -33,7 +34,8 @@ vi.mock('../../api/guest', () => ({
   useGuestBridge: () => ({ state: state.bridge, refresh: vi.fn() }),
 }));
 vi.mock('../../console/ClipboardTray', () => ({ writeHostClipboard: vi.fn(async () => true) }));
-vi.mock('../../shell/nav', () => ({ hrefFor: () => '/c/main/hangar/vms/vms/vm/guest' }));
+vi.mock('../../shell/nav', () => ({ hrefFor: () => '/c/main/hangar/vms/vms/vm/guest', k4allHref: (page: string) => `/c/main/k4all/settings/${page}` }));
+vi.mock('../../api/k4all', () => ({ useK4all: () => state.k4all }));
 
 const kvFedora = (): KubevirtGuest => ({ info: kvFedoraInfo, users: kvFedoraUsers, filesystems: kvFedoraFilesystems, readAt: Date.UTC(2026, 10, 28, 4) });
 const ok = (info: GuestInfo): BridgeState => ({ kind: 'ok', info });
@@ -112,6 +114,18 @@ describe('Guest tab', () => {
     // Without the bridge the adapters come from the VMI's status.
     expect(within(panel('Network')).getByText('eth0')).toBeTruthy();
     expect(panel('Network').textContent).toContain('From the VMI’s status');
+  });
+
+  it('without the bridge: the setting that turns it on, on k4all and elsewhere', () => {
+    state.bridge = { kind: 'absent' };
+    const r = show(<GuestTab vm={state.vm} />);
+    expect(panel('Guest agent').textContent).toContain('A cluster administrator adds it with the installation of Hangar: distribution/guest-bridge');
+    r.unmount();
+    state.k4all = true;
+    show(<GuestTab vm={state.vm} />);
+    expect(panel('Guest agent').textContent).toContain('Its setting is spec.features.virt.hangar.guestBridge in k4all’s ClusterConfig (k4all-cluster-config): true installs it');
+    expect(screen.getByRole('link', { name: 'Open the k4all addon' }).getAttribute('href')).toBe('/c/main/k4all/settings/virtualization');
+    state.k4all = false;
   });
 
   it('no permission: the missing role', () => {

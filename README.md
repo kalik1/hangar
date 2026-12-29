@@ -620,7 +620,8 @@ removing one must keep the namespace while the other is installed.
 [k4all](https://github.com/gpillon/k4all) v2.7.0 and later install Hangar
 with virtualization on: the plugin in Headlamp, the roles, the delete
 protection and the node agent, from this repository's releases; v2.7.2 and
-later the guest bridge too. Nothing to
+later the guest bridge too (`spec.features.virt.hangar.guestBridge: false` in
+the ClusterConfig leaves it out). Nothing to
 do; a ClusterConfig override from the file below can stay (k4all keeps its
 own pin of the plugins it ships) or go. The version is k4all's: each k4all
 release ships one Hangar release, and an override of the same image with

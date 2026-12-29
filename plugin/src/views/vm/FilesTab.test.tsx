@@ -20,12 +20,14 @@ const state = {
   guest: new FakeGuest(),
   fsa: false,
   pick: null as FakeLocalDir | null,
+  k4all: false,
 };
 
 vi.mock('../../api/data', () => ({
   useHangar: () => ({ idx: { vmi: new Map(state.vmi ? [[`${state.vm.metadata.namespace}/${state.vm.metadata.name}`, state.vmi]] : []) } }),
 }));
 vi.mock('../os', () => ({ vmOs: () => ({ id: '' }) }));
+vi.mock('../../api/k4all', () => ({ useK4all: () => state.k4all }));
 vi.mock('../../api/guest', () => ({ useGuestBridge: () => ({ state: state.bridge, refresh: vi.fn() }) }));
 vi.mock('../../api/guestfiles', async orig => ({ ...((await orig()) as object), useFilePerms: () => state.perms, bridgeChannel: () => state.guest }));
 vi.mock('../../api/localfs', async orig => ({
@@ -91,6 +93,12 @@ describe('Files tab: who may, and when', () => {
     state.bridge = { kind: 'absent' };
     show();
     expect(screen.getByText('Needs Hangar’s guest bridge')).toBeTruthy();
+    expect(r.container.textContent).toContain('A cluster administrator adds it with the installation of Hangar');
+    expect(r.container.textContent).not.toContain('k4all');
+    r.unmount();
+    state.k4all = true;
+    expect(show().container.textContent).toContain('Its setting is spec.features.virt.hangar.guestBridge in k4all’s ClusterConfig (k4all-cluster-config)');
+    state.k4all = false;
   });
 
   it('a VM that is off', () => {
