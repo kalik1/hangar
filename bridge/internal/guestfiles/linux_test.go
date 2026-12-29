@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,11 +13,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/kalik1/hangar/bridge/internal/agent"
 	"github.com/kalik1/hangar/bridge/internal/apis/v1alpha1"
 	"github.com/kalik1/hangar/bridge/internal/fakeagent"
+	"github.com/kalik1/hangar/bridge/internal/fakelibvirt"
 )
 
 func mkfile(t *testing.T, path string, data []byte) {
@@ -371,6 +374,71 @@ func TestE2EWriteChecks(t *testing.T) {
 	w = e.do(http.MethodGet, q("op", "read", "path", dir+"/f", "offset", "10"), nil)
 	if w.Code != http.StatusOK || w.Body.Len() != 0 || w.Header().Get(v1alpha1.HeaderFileEOF) != "true" {
 		t.Errorf("%d %q %v", w.Code, w.Body.String(), w.Header())
+	}
+}
+
+// TestE2EWriteMode: a new file has mode 0644 before the agent opens it, so
+// no other user of the guest ever may write to it, whatever its name; a file
+// that is there keeps its mode. The agent alone makes files with 0666.
+func TestE2EWriteMode(t *testing.T) {
+	old := syscall.Umask(0) // the tested guests' agent
+	defer syscall.Umask(old)
+	mode := func(path string) os.FileMode { // 0 when it is not there
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return 0
+		}
+		return fi.Mode().Perm()
+	}
+	names := []string{"plain.txt", "with space", `it's "quoted"`, "-rf", "--", "$(touch pwned) `id`; x", "a\nb", "é*?"}
+
+	dir := t.TempDir()
+	var opened []os.FileMode
+	a := &fakeagent.Agent{Hook: func(name string, args json.RawMessage) (string, *fakelibvirt.Error, bool) {
+		var x struct{ Path, Mode string }
+		if name == agent.CmdFileOpen && json.Unmarshal(args, &x) == nil && x.Mode == "w" {
+			opened = append(opened, mode(x.Path))
+		}
+		return "", nil, false
+	}}
+	e := newE2E(t, a)
+	for _, n := range names {
+		opened = nil
+		path := dir + "/" + n
+		e.decode(e.do(http.MethodPut, q("op", "write", "path", path, "truncate", "true"), []byte("data")), http.StatusOK, nil)
+		if got, _ := os.ReadFile(path); string(got) != "data" || mode(path) != 0o644 || !slices.Equal(opened, []os.FileMode{0o644}) {
+			t.Errorf("%q: %q, mode %o, %o when the agent opened it", n, got, mode(path), opened)
+		}
+	}
+	if left, _ := os.ReadDir(dir); len(left) != len(names) {
+		t.Errorf("files %v", left)
+	}
+
+	for _, m := range []os.FileMode{0o600, 0o666, 0o755} {
+		path := dir + "/kept"
+		mkfile(t, path, []byte("old content"))
+		if err := os.Chmod(path, m); err != nil {
+			t.Fatal(err)
+		}
+		e.decode(e.do(http.MethodPut, q("op", "write", "path", path, "truncate", "true"), []byte("new")), http.StatusOK, nil)
+		if got, _ := os.ReadFile(path); string(got) != "new" || mode(path) != m {
+			t.Errorf("a file with mode %o: %q, mode %o", m, got, mode(path))
+		}
+	}
+
+	// A folder that does not exist: the guest's word, and no file.
+	e.failure(e.do(http.MethodPut, q("op", "write", "path", dir+"/no/f", "truncate", "true"), []byte("x")), http.StatusNotFound, v1alpha1.CauseNotFound)
+
+	// Without guest-exec the write works, with the agent's own mode.
+	e = newE2E(t, &fakeagent.Agent{Disabled: []string{agent.CmdExec, agent.CmdExecStatus}})
+	e.decode(e.do(http.MethodPut, q("op", "write", "path", dir+"/no-exec", "truncate", "true"), []byte("data")), http.StatusOK, nil)
+	if mode(dir+"/no-exec") != 0o666 || has(e.commands(), agent.CmdExec) {
+		t.Errorf("mode %o, commands %v", mode(dir+"/no-exec"), e.commands())
+	}
+	// The Files tab asks this way whether a file is there.
+	e.failure(e.do(http.MethodGet, q("op", "read", "path", dir+"/none", "length", "1"), nil), http.StatusNotFound, v1alpha1.CauseNotFound)
+	if w := e.do(http.MethodGet, q("op", "read", "path", dir+"/no-exec", "length", "1"), nil); w.Code != http.StatusOK || w.Header().Get(v1alpha1.HeaderFileSize) != "4" {
+		t.Errorf("%d %v", w.Code, w.Header())
 	}
 }
 

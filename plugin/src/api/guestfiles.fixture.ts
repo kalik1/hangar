@@ -44,6 +44,8 @@ export class FakeGuest implements FileChannel {
   hidden = new Map<string, number>();
   /** SELinux confines the agent: writes outside /tmp and /var/tmp are denied. */
   confined = false;
+  /** The agent's configuration blocks guest-exec: only read and write work. */
+  execOff = false;
   private failures: { op: string; times: number; error: FileError }[] = [];
   private clock = Date.UTC(2026, 10, 28, 12);
 
@@ -113,6 +115,8 @@ export class FakeGuest implements FileChannel {
 
   private gate(c: Call) {
     this.calls.push(c);
+    if (this.execOff && c.op !== 'read' && c.op !== 'write')
+      throw fail(403, "the guest agent's configuration disables guest-exec, guest-exec-status (qemu-ga --allow-rpcs or --block-rpcs; on RHEL-family guests, FILTER_RPC_ARGS in /etc/sysconfig/qemu-ga)");
     const f = this.failures.find(x => x.op === c.op && x.times > 0);
     if (f) {
       f.times--;

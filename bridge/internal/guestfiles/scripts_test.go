@@ -66,3 +66,25 @@ func TestListScriptBytes(t *testing.T) {
 		t.Errorf("left %v", left)
 	}
 }
+
+// TestNewFileScript: a file that came since the bridge looked keeps its
+// content and mode; a link to nothing is not followed.
+func TestNewFileScript(t *testing.T) {
+	dir := t.TempDir()
+	mkfile(t, dir+"/there", []byte("data"))
+	if _, errs, code := sh(t, newFileScript, dir+"/there"); code != 0 {
+		t.Errorf("%d %s", code, errs)
+	}
+	if got, _ := os.ReadFile(dir + "/there"); string(got) != "data" {
+		t.Errorf("%q", got)
+	}
+	if err := os.Symlink(dir+"/target", dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, code := sh(t, newFileScript, dir+"/link"); code != 1 {
+		t.Errorf("a link to nothing: %d", code)
+	}
+	if _, err := os.Stat(dir + "/target"); !os.IsNotExist(err) {
+		t.Error("the link's target was made")
+	}
+}

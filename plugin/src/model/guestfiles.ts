@@ -562,17 +562,25 @@ export function conflictChoices(existing: Pick<GuestFile, 'type'>, incoming: Pic
 }
 
 /**
+ * The commands that run a program in the guest. Without them nothing lists a
+ * folder, and a file that Hangar makes on Linux keeps the mode that the
+ * guest agent gives it: 0666, every user of the guest may write to it.
+ */
+export const execBlocked = (blocked: string[]) => blocked.some(c => c === 'guest-exec' || c === 'guest-exec-status');
+
+/**
  * The overwrite questions of one copy: replace, skip or keep both, with
  * "apply to all". A folder copied onto a folder of the same name goes into
  * it (its files are asked one by one). null from `ask` cancels the copy.
+ * Without `keepBoth` that choice is not offered (no way to find a free name).
  */
 export class ConflictPolicy {
   private all?: Choice;
-  constructor(private ask: (c: Conflict) => Promise<Answer | null>) {}
+  constructor(private ask: (c: Conflict) => Promise<Answer | null>, private keepBoth = true) {}
 
   async decide(c: Omit<Conflict, 'choices'>): Promise<Choice | 'merge' | null> {
     if (isDir(c.existing) && isDir(c.incoming)) return 'merge';
-    const choices = conflictChoices(c.existing, c.incoming);
+    const choices = conflictChoices(c.existing, c.incoming).filter(x => this.keepBoth || x !== 'keepBoth');
     if (this.all && choices.includes(this.all)) return this.all;
     const a = await this.ask({ ...c, choices });
     if (!a) return null;

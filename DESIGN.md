@@ -442,7 +442,15 @@ history keeps growing, the tasks keep being followed.
     the first at offset 0 with `truncate`, each next at the size so far, a
     failed one again at the same offset (the bridge's writes are
     idempotent, which also carries a copy through a live migration's 503s);
-    keep both creates the new name exclusively first. Downloads read 3 MiB
+    keep both creates the new name exclusively first. On Linux the bridge
+    makes a new file itself, with mode 0644, before the agent opens it: the
+    agent gives what it makes 0666, whatever its umask, and a `chmod` after
+    the upload would leave a moment in which others can write to it. Where
+    the guest blocks `guest-exec` nothing lists the folder nor sets a mode:
+    the tab reads one byte of each name to find what an upload would
+    replace, does not offer keep both, the owner or the SHA-256, and asks
+    before it makes a file that every user of the guest can change.
+    Downloads read 3 MiB
     at a time until the bridge says end of file. An optional SHA-256 check
     hashes the bytes as they go against the guest's `sha256sum`
     (`Get-FileHash` on Windows). Each copy is a task in the tasks dock

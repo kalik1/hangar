@@ -133,7 +133,9 @@ func readBody(r *http.Request) ([]byte, error) {
 // 128 KiB. With truncate (offset 0 only) the file is created or emptied
 // first; without, it must be there and offset at most its size. A write at
 // offset 0 is a file's first: it is checked to be a regular file (where
-// guest-exec may run) and relabelled after.
+// guest-exec may run) and relabelled after. On Linux a new file is made with
+// mode 0644 before the agent opens it, so that no other user of the guest can
+// ever write to it; where guest-exec may not run it gets the agent's 0666.
 func (s *session) write(path string, win bool, offset int64, truncate bool, body []byte) (*v1alpha1.GuestFileWrite, error) {
 	if truncate && offset != 0 {
 		return nil, invalid("offset", "offset: truncate starts the file again, at offset 0")
@@ -147,6 +149,11 @@ func (s *session) write(path string, win bool, offset int64, truncate bool, body
 		var fe *fileError
 		switch {
 		case errors.As(err, &fe) && fe.cause == v1alpha1.CauseNotFound:
+			if truncate && !win {
+				if err := s.newFile(path); err != nil {
+					return nil, err
+				}
+			}
 		case err != nil:
 			return nil, err
 		default:
@@ -206,4 +213,10 @@ func (s *session) write(path string, win bool, offset int64, truncate bool, body
 	}
 	s.h.uploads.wrote(s.call.Target, s.user, path, written, size, offset == 0 && truncate)
 	return &v1alpha1.GuestFileWrite{Written: written, Size: size}, nil
+}
+
+// newFile makes an empty file with mode 0644 for a write, on Linux.
+func (s *session) newFile(path string) error {
+	_, err := s.script(func() (agent.Command, error) { return agent.ShellScript(newFileScript, path) }, execWait, "path", path)
+	return err
 }

@@ -194,6 +194,13 @@ relabel "$p"
 st "$p" 0
 `
 
+// newFileScript makes $1 an empty regular file with mode 0644, for a write
+// to fill: a file that guest-file-open makes gets mode 0666, whatever the
+// agent's umask (qemu-ga's DEFAULT_NEW_FILE_MODE). A file that is there by
+// now keeps its content, mode and owner.
+const newFileScript = shPrelude + `run sh -c 'set -C; : >"$1"' sh "$1" || [ -f "$1" ] || exit 1
+`
+
 // renameScript renames $1 to $2. With $3 (exclusive) 1 it fails if $2 is
 // there; otherwise it replaces a file or a link at $2, never a directory.
 // It relabels $2 and prints its record.

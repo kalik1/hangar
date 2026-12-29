@@ -42,9 +42,9 @@ vi.mock('../../console/ClipboardTray', () => ({ writeHostClipboard: vi.fn(async 
 
 const FILE_CMDS = ['guest-exec', 'guest-exec-status', 'guest-file-open', 'guest-file-close', 'guest-file-read', 'guest-file-write', 'guest-file-seek', 'guest-file-flush'];
 
-function info(osId: string, o: { blocked?: boolean; mounts?: string[] } = {}): BridgeState {
+function info(osId: string, o: { blocked?: boolean; off?: string[]; mounts?: string[] } = {}): BridgeState {
   const i: GuestInfo = {
-    agent: { connected: true, healthy: true, version: '9.0', commands: [{ name: 'guest-info', enabled: true }, ...FILE_CMDS.map(name => ({ name, enabled: !o.blocked }))] },
+    agent: { connected: true, healthy: true, version: '9.0', commands: [{ name: 'guest-info', enabled: true }, ...FILE_CMDS.map(name => ({ name, enabled: !o.blocked && !o.off?.includes(name) }))] },
     system: { os: { id: osId, name: osId } },
     disks: { filesystems: (o.mounts ?? ['/']).map(m => ({ name: 'vda1', mountpoint: m, type: 'xfs', totalBytes: 1, usedBytes: 0 })) },
     readAt: '2026-11-28T12:00:00Z',
@@ -91,7 +91,7 @@ describe('Files tab: who may, and when', () => {
 
   it('no guest bridge on the cluster', () => {
     state.bridge = { kind: 'absent' };
-    show();
+    const r = show();
     expect(screen.getByText('Needs Hangar’s guest bridge')).toBeTruthy();
     expect(r.container.textContent).toContain('A cluster administrator adds it with the installation of Hangar');
     expect(r.container.textContent).not.toContain('k4all');
@@ -156,6 +156,37 @@ describe('Files tab: per OS', () => {
     expect(within(panel).getByLabelText('Or turn the allow-list off with a systemd drop-in').textContent).toBe(DROPIN_ENABLE_ALL.join('\n'));
     expect(panel.textContent).toContain('replaces both ways above');
     expect(await within(vmPane()).findByText(/disables guest-exec and guest-exec-status/)).toBeTruthy();
+  });
+
+  it('guest-exec blocked: an upload works, and says before it that every user of the guest may write to the file', async () => {
+    state.bridge = info('debian', { off: ['guest-exec', 'guest-exec-status'] });
+    state.guest.execOff = true;
+    show();
+    const upload = (name: string) => fireEvent.change(screen.getByLabelText('Files to upload'), { target: { files: [new File(['new'], name)] } });
+    const pane = within(vmPane());
+    await pane.findByText(/disables guest-exec and guest-exec-status/);
+    // Neither the owner nor the SHA-256 can be had.
+    expect(screen.queryByText('Owner of what Hangar creates in the VM:')).toBeNull();
+
+    upload("it's new.txt");
+    let dialog = await screen.findByRole('dialog', { name: 'Every user of the guest will be able to change what you upload' });
+    expect(dialog.textContent).toContain('/it\'s new.txt gets the guest agent’s own: writable by every user of the guest (mode 0666)');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(state.guest.log('write')).toEqual([]);
+
+    upload("it's new.txt");
+    dialog = await screen.findByRole('dialog', { name: /Every user of the guest/ });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Upload anyway' }));
+    await waitFor(() => expect(state.guest.text("/it's new.txt")).toBe('new'));
+
+    // A file that is there keeps its mode: the usual question, without a free name to keep both.
+    upload('a.txt');
+    dialog = await screen.findByRole('dialog', { name: 'a.txt is already there' });
+    expect(within(dialog).queryByRole('button', { name: 'Keep both' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Replace' }));
+    await waitFor(() => expect(state.guest.text('/a.txt')).toBe('new'));
+    expect(screen.queryByRole('dialog', { name: /Every user/ })).toBeNull();
   });
 
   it('Ubuntu: not confined, root: no change shown; an owner for new files offered', async () => {

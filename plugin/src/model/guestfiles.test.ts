@@ -287,6 +287,10 @@ describe('overwrite and conflicts', () => {
     // "replace" for all does not apply where a folder would be replaced by a file: asked, and cancelled.
     expect(await policy.decide({ name: 'e', where: 'the VM', existing: folder, incoming: file })).toBeNull();
     expect(asked).toEqual(['a:replace/skip/keepBoth', 'b:replace/skip/keepBoth', 'e:skip/keepBoth']);
+    // Without a listing (guest-exec blocked) no free name is known: keep both is not offered.
+    const noNames = new ConflictPolicy(async c => (asked.push(c.choices.join('/')), null), false);
+    await noNames.decide({ name: 'f', where: 'the VM', existing: file, incoming: file });
+    expect(asked[3]).toBe('replace/skip');
   });
 
   it('edit write-back: same size and mtime need no hash; then the hash decides', () => {
