@@ -25,6 +25,7 @@ import {
   joinPath,
   keepBothName,
   progressText,
+  QUICK_RETRY_MS,
   RateMeter,
   READ_CHUNK,
   statSame,
@@ -240,6 +241,27 @@ export async function planUpload(ch: FileChannel, items: UploadItem[], vmDir: st
   };
   await walk(items, vmDir, byName(existing));
   return plan;
+}
+
+/**
+ * Which of these files vmDir has already, where the guest blocks guest-exec
+ * and nothing can list the folder: a read of one byte tells. Folders are
+ * left out: Hangar cannot make them there.
+ */
+export async function filesThere(ch: FileChannel, items: UploadItem[], vmDir: string, sleep?: Sleep): Promise<GuestFile[]> {
+  const there: GuestFile[] = [];
+  for (const it of items) {
+    if (it.kind !== 'file') continue;
+    try {
+      const c = await withRetry(() => ch.read(joinPath(vmDir, it.name, ch.windows), 0, 1), { pauses: QUICK_RETRY_MS, idempotent: true, sleep });
+      there.push({ name: it.name, type: 'file', size: c.size });
+    } catch (e) {
+      const fe = toFileError(e);
+      if (fe.reason === 'IsADirectory') there.push({ name: it.name, type: 'directory', size: 0 });
+      else if (fe.reason !== 'NotFound') throw fe;
+    }
+  }
+  return there;
 }
 
 export type DownloadStep = { op: 'mkdir'; local: string[] } | { op: 'download'; path: string; local: string[]; size: number };

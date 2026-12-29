@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { advertisedFromNode, copyRoom, hostPools, poolLevel, worstLevel } from './hostPools';
+import { advertisedFromNode, copyRoom, datastoreFit, datastoreHosts, hostPools, poolLevel, worstLevel } from './hostPools';
+import { placement } from './placement';
 
 const node = (name: string, annotations: Record<string, string> = {}) => ({ metadata: { name, annotations, labels: { 'kubernetes.io/hostname': name, 'topology.topolvm.io/node': name } } }) as any;
 const GiB = 2 ** 30;
@@ -113,5 +114,60 @@ describe('copyRoom: whether a full copy of a disk fits a thin datastore', () => 
   it('knows nothing without the pools, and has nothing to say about a thick volume group', () => {
     expect(room([], 30)).toBeUndefined();
     expect(room([{ node: 'a', deviceClass: 'thick', vgSize: 100 * GiB, vgFree: 50 * GiB }], 30)).toEqual({ fits: true });
+  });
+});
+
+describe('datastoreFit: whether a VM may run where a datastore is', () => {
+  const thin = (name: string, labels: Record<string, string> = {}, spec: any = {}) =>
+    ({ metadata: { name, labels: { 'kubernetes.io/hostname': name, ...labels }, annotations: { 'capacity.topolvm.io/00default': '900', 'capacity.topolvm.io/ssd': '900' } }, spec }) as any;
+  const plain = (name: string, labels: Record<string, string> = {}, spec: any = {}) =>
+    ({ metadata: { name, labels: { 'kubernetes.io/hostname': name, ...labels }, annotations: { 'capacity.topolvm.io/00default': '900' } }, spec }) as any;
+  const ssd = { metadata: { name: 'topolvm-ssd' }, provisioner: 'topolvm.io', parameters: { 'topolvm.io/device-class': 'ssd' } } as any;
+  const affinity = (operator: string, values: string[]) => ({
+    affinity: { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: [{ matchExpressions: [{ key: 'kubernetes.io/hostname', operator, values }] }] } } },
+  });
+  const verdicts = (nodes: any[], spec: any = {}) =>
+    placement({ vm: { metadata: { name: 'v', namespace: 'demo' }, spec: { template: { spec } } } as any, nodes, launchers: [], pvcs: new Map(), pvs: new Map() }).hosts;
+  const fit = (sc: any, nodes: any[], spec: any = {}) => datastoreFit(datastoreHosts(sc, nodes), verdicts(nodes, spec));
+  const WHY = 'No host that this VM may run on offers it';
+
+  it('placement rules that exclude every host of a node-local StorageClass disable it; one host left keeps it', () => {
+    const nodes = [thin('a'), plain('b'), plain('c')];
+    expect(fit(ssd, nodes, affinity('NotIn', ['a']))).toEqual({ hosts: [], why: WHY });
+    expect(fit(ssd, nodes, { nodeSelector: { 'kubernetes.io/hostname': 'b' } }).why).toBe(WHY);
+    // A disk move keeps the host pin, unlike a cold move.
+    expect(fit(ssd, nodes, affinity('In', ['b'])).why).toBe(WHY);
+    expect(fit(ssd, nodes, affinity('In', ['a']))).toEqual({ hosts: ['a'] });
+    expect(fit(ssd, nodes, affinity('NotIn', ['b']))).toEqual({ hosts: ['a'], note: 'Of the hosts that this VM may run on, only a offers it' });
+    expect(fit(ssd, [thin('a'), thin('b'), plain('c')]).note).toBe('Of the hosts that this VM may run on, only a, b offer it');
+  });
+  it('a host reserved for others counts as excluded; one that is full, off or in maintenance does not', () => {
+    const taint = (key: string) => ({ taints: [{ key, effect: 'NoSchedule' }] });
+    expect(fit(ssd, [thin('a', {}, taint('gpu')), plain('b')]).why).toBe(WHY);
+    expect(fit(ssd, [thin('a', {}, taint('gpu')), plain('b')], { tolerations: [{ key: 'gpu', operator: 'Exists' }] }).hosts).toEqual(['a']);
+    expect(fit(ssd, [thin('a', {}, { unschedulable: true, ...taint('node.kubernetes.io/unschedulable') }), plain('b')]).hosts).toEqual(['a']);
+  });
+  it('disables nothing when the hosts are not known, nor storage that is not tied to hosts', () => {
+    const nodes = [plain('a'), plain('b')];
+    expect(fit(ssd, nodes, affinity('NotIn', ['a']))).toEqual({});
+    expect(fit({ metadata: { name: 'ceph' }, provisioner: 'rook-ceph.rbd.csi.ceph.com' }, nodes, affinity('NotIn', ['a']))).toEqual({});
+    expect(datastoreFit(['a'], [])).toEqual({});
+    expect(datastoreHosts(undefined, nodes)).toBeUndefined();
+  });
+  it('reads the hosts of a StorageClass from allowedTopologies too, whatever its driver', () => {
+    const zone = { metadata: { name: 'local' }, provisioner: 'kubernetes.io/no-provisioner', allowedTopologies: [{ matchLabelExpressions: [{ key: 'disk', values: ['ssd', 'nvme'] }] }] } as any;
+    const nodes = [plain('a', { disk: 'ssd' }), plain('b', { disk: 'nvme' }), plain('c')];
+    expect(datastoreHosts(zone, nodes)).toEqual(['a', 'b']);
+    expect(fit(zone, nodes, affinity('In', ['c'])).why).toBe(WHY);
+    expect(datastoreHosts({ ...ssd, allowedTopologies: [{ matchLabelExpressions: [{ key: 'disk', values: ['ssd'] }] }] }, [thin('a', { disk: 'ssd' }), thin('b')])).toEqual(['a']);
+  });
+  it('agrees with the room check on the hosts', () => {
+    const nodes = [thin('a'), thin('b'), plain('c')];
+    const samples = ['a', 'b'].map(node => ({ node, deviceClass: 'ssd', thinSize: 100, thinDataPercent: 0 }));
+    const pools = hostPools({ datastore: 'topolvm-ssd', samples, deviceClass: 'ssd', nodes, rows: [], pvIdx: new Map(), topolvm: true });
+    expect(datastoreHosts(ssd, nodes, pools)).toEqual(pools.map(p => p.host));
+    // Without the annotations, the pools read say it.
+    const bare = nodes.map(n => ({ ...n, metadata: { ...n.metadata, annotations: {} } }));
+    expect(datastoreHosts(ssd, bare, pools)).toEqual(['a', 'b']);
   });
 });

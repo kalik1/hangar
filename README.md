@@ -198,6 +198,12 @@ or for some VMs with a Role of your own that names them in
 tab shows what it reaches, and the guest-side change, with its revert, that
 lets it reach every file.
 
+A new file that the Files tab uploads to a Linux guest has mode 0644; a file
+that it replaces keeps its mode and its owner. The mode needs `guest-exec`:
+where the guest agent's configuration blocks it, the upload works too, but
+the new file gets the agent's own mode, 0666 (every user of the guest may
+write to it), and the tab says so and asks before the upload.
+
 ```bash
 kubectl apply -k distribution/guest-bridge
 ```
@@ -620,7 +626,8 @@ removing one must keep the namespace while the other is installed.
 [k4all](https://github.com/gpillon/k4all) v2.7.0 and later install Hangar
 with virtualization on: the plugin in Headlamp, the roles, the delete
 protection and the node agent, from this repository's releases; v2.7.2 and
-later the guest bridge too. Nothing to
+later the guest bridge too (`spec.features.virt.hangar.guestBridge: false` in
+the ClusterConfig leaves it out). Nothing to
 do; a ClusterConfig override from the file below can stay (k4all keeps its
 own pin of the plugins it ships) or go. The version is k4all's: each k4all
 release ships one Hangar release, and an override of the same image with

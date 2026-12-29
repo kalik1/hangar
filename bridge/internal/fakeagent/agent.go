@@ -256,7 +256,7 @@ func (a *Agent) open(args json.RawMessage) (string, *fakelibvirt.Error) {
 	if a.Path != nil {
 		path = a.Path(path)
 	}
-	f, err := os.OpenFile(path, fl|syscall.O_NONBLOCK, 0o644)
+	f, err := openAs(path, fl|syscall.O_NONBLOCK)
 	if err != nil {
 		return "", Failed("guest-file-open", fmt.Sprintf("failed to open file '%s' (mode: '%s'): %s", x.Path, x.Mode, strerror(err)))
 	}
@@ -269,6 +269,22 @@ func (a *Agent) open(args json.RawMessage) (string, *fakelibvirt.Error) {
 	a.files[h] = f
 	a.mu.Unlock()
 	return ret(h)
+}
+
+// openAs opens a file as qemu-ga does (safe_open_or_create): a file it makes
+// gets mode 0666 whatever the umask, one that is there keeps its mode.
+func openAs(path string, flags int) (*os.File, error) {
+	if flags&os.O_CREATE != 0 {
+		f, err := os.OpenFile(path, flags|os.O_EXCL, 0)
+		if err == nil {
+			return f, f.Chmod(0o666)
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		flags &^= os.O_CREATE
+	}
+	return os.OpenFile(path, flags, 0)
 }
 
 // strerror returns an error's errno as C's strerror words it.

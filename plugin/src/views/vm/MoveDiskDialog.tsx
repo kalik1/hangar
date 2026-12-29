@@ -23,7 +23,7 @@ import { HangarData, useHangar } from '../../api/data';
 import { cancelDiskMove, diskNames, keepNewDisks, moveDisks, putOldDisksBack } from '../../api/move';
 import { useTopolvmPools } from '../../api/storage';
 import { datastores } from '../../model/capacity';
-import { copyRoom } from '../../model/hostPools';
+import { copyRoom, datastoreFit, datastoreHosts, HostPool } from '../../model/hostPools';
 import { diskMoveHold, diskMoveMode, StuckDiskMove, stuckDiskMove } from '../../model/move';
 import { liveGate, localityLabel, preferredDatastore, storageLiveMigratable, vmDiskPlaces } from '../../model/placement';
 import { claimSize } from '../../model/storage';
@@ -63,15 +63,17 @@ export function MoveDiskDialog({ vm, onClose, only }: { vm: Obj; onClose: () => 
   const ds = datastores(d.storageClasses, d.pvcs, d.nodes, d.storageProfiles, d.snapshotClasses);
   const hosts = d.nodes.length;
   const [selected, setSelected] = React.useState<Set<string>>(() => new Set(places.filter(x => (only ? x.name === only : x.locality.kind !== 'shared')).map(x => x.name)));
+  const verdicts = useVmPlacement(vm);
+  const fitOf = (name: string, pools: HostPool[] = []) =>
+    datastoreFit(datastoreHosts(d.storageClasses.find(s => s.metadata.name === name), d.nodes, pools), verdicts.hosts);
   const firstOther = preferredDatastore(
-    ds.filter(x => !places.some(p => selected.has(p.name) && p.datastore === x.name)),
+    ds.filter(x => !places.some(p => selected.has(p.name) && p.datastore === x.name) && !fitOf(x.name).why),
     Math.max(hosts, 2)
   );
   const [target, setTarget] = React.useState<string>(firstOther?.name ?? '');
   const [deleteOld, setDeleteOld] = React.useState(true);
 
   const kv = liveDiskMovesEnabled(d.kubevirt);
-  const verdicts = useVmPlacement(vm);
   const how = diskMoveMode({
     power: power.kind,
     powerLabel: power.label,
@@ -96,14 +98,17 @@ export function MoveDiskDialog({ vm, onClose, only }: { vm: Obj; onClose: () => 
   // A powered-off copy must fit what the pools really have free: TopoLVM reports more.
   const thin = mode === 'offline' && tgt?.provisioner === 'topolvm.io' && need > 0;
   const pools = useTopolvmPools(thin);
-  const room = thin ? copyRoom(datastoreHostPools(d, { rows: [] }, pools, target), need) : undefined;
+  const hostPools = thin ? datastoreHostPools(d, { rows: [] }, pools, target) : [];
+  const fit = fitOf(target, hostPools);
+  // The copy goes to a host that offers the datastore and may run the VM: only their room counts.
+  const room = thin ? copyRoom(hostPools.filter(p => !fit.hosts || fit.hosts.includes(p.host)), need) : undefined;
   const roomNote = room
     ? room.note
     : thin && pools.loaded
     ? `${target} is thin-provisioned: it accepts disks that do not fit. The copy takes the full ${formatBytes(need)}: check that it has that much free.`
     : undefined;
   const held = diskMoveHold(live, d.dvs);
-  const ok = mode !== 'blocked' && chosen.length > 0 && !!tgt && same.length === 0 && !space && room?.fits !== false && !held;
+  const ok = mode !== 'blocked' && chosen.length > 0 && !!tgt && same.length === 0 && !fit.why && !space && room?.fits !== false && !held;
 
   const go = () => {
     const { taken, roots } = diskNames(ns, d.pvcs, d.dvs);
@@ -177,11 +182,16 @@ export function MoveDiskDialog({ vm, onClose, only }: { vm: Obj; onClose: () => 
           onChange={e => setTarget(e.target.value)}
           SelectProps={{ renderValue: renderDatastore(ds, Math.max(hosts, 2)) }}
         >
-          {datastoreItems(ds, Math.max(hosts, 2), t)}
+          {datastoreItems(ds, Math.max(hosts, 2), t, { fit: name => (name === target ? fit : fitOf(name)) })}
         </TextField>
         {same.length > 0 && <Typography sx={{ color: '#B7791F', fontSize: 13, mt: 0.75 }}>{same.map(r => r.name).join(', ')} already {same.length === 1 ? 'is' : 'are'} on {target}.</Typography>}
+        {(fit.why ?? fit.note) && (
+          <Typography sx={{ color: '#B7791F', fontSize: 13, mt: 0.75 }}>
+            {target}: {lowerFirst(fit.why ?? fit.note ?? '')}.
+          </Typography>
+        )}
         {space && <Typography sx={{ color: '#B7791F', fontSize: 13, mt: 0.75 }}>{space}.</Typography>}
-        {!space && roomNote && <Typography sx={{ color: '#B7791F', fontSize: 13, mt: 0.75 }}>{roomNote}</Typography>}
+        {!space && !fit.why && roomNote && <Typography sx={{ color: '#B7791F', fontSize: 13, mt: 0.75 }}>{roomNote}</Typography>}
         {k8s && roomNote && pools.unavailable && <K8sName>{pools.unavailable}</K8sName>}
         {held && <Typography sx={{ color: '#B7791F', fontSize: 13, mt: 0.75 }}>{held.reason}</Typography>}
         {tgt && !tgt.shared && hosts > 1 && (

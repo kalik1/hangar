@@ -18,6 +18,11 @@ import (
 //	POST   .../guestfiles?op=chown&path=P[&owner=U][&group=G]    GuestFileInfo (Linux)
 //	DELETE .../guestfiles?op=delete&path=P[&recursive=B]         metav1.Status
 //
+// A file that op=write makes on Linux has mode 0644, or the guest agent's
+// 0666 (every user of the guest may write to it) where the agent's
+// configuration disables guest-exec. A file that is there keeps its mode and
+// owner.
+//
 // An error is a metav1.Status whose details.causes[0].reason is one of the
 // Cause* values, and whose field is the parameter it is about or, for the
 // agent's own errors, the agent command.

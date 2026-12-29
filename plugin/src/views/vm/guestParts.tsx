@@ -11,10 +11,12 @@ import { Icon } from '@iconify/react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import React from 'react';
+import { useK4all } from '../../api/k4all';
 import { writeHostClipboard } from '../../console/ClipboardTray';
 import { AGENT_WHY, BlockedFix, BridgeState, GuestInfoError, InstallHint } from '../../model/guestinfo';
 import { tabular } from '../../ui/tokens';
 import { useTokens } from '../../ui/useTokens';
+import { K4allLink } from '../settings/K4allManaged';
 
 export const timeOf = (ms: number | string | undefined) => (ms === undefined ? '—' : new Date(ms).toLocaleTimeString());
 
@@ -85,6 +87,21 @@ export function SourceLine({ source, commands, readAt }: { source: Source; comma
       {commands?.length ? <> ({commands.join(', ')})</> : null}
       {readAt !== undefined && <>, read at {timeOf(readAt)}</>}.
     </Box>
+  );
+}
+
+/**
+ * Where the guest bridge is turned on, for a cluster without it: k4all's
+ * setting, elsewhere Hangar's installation. It does not say who turned it
+ * off, nor that it was: an older k4all has no such setting.
+ */
+export function BridgeSetting() {
+  if (!useK4all()) return <>A cluster administrator adds it with the installation of Hangar: distribution/guest-bridge, “Guest agent (guest bridge)” in Hangar’s README.</>;
+  return (
+    <>
+      Its setting is <code>spec.features.virt.hangar.guestBridge</code> in k4all’s ClusterConfig (<code>k4all-cluster-config</code>): <code>true</code> installs it,{' '}
+      <code>false</code> leaves it out (k4all v2.7.2 and later). <K4allLink page="virtualization">Open the k4all addon</K4allLink>
+    </>
   );
 }
 

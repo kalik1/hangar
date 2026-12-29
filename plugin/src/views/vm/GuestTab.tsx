@@ -56,7 +56,7 @@ import { Led } from '../../ui/Led';
 import { tabular } from '../../ui/tokens';
 import { useTokens } from '../../ui/useTokens';
 import { vmOs } from '../os';
-import { AgentNotResponding, BlockedFixBody, BridgeNotice, InstallAgent, Note, SectionErrors, Source, SourceLine, timeOf } from './guestParts';
+import { AgentNotResponding, BlockedFixBody, BridgeNotice, BridgeSetting, InstallAgent, Note, SectionErrors, Source, SourceLine, timeOf } from './guestParts';
 
 const FIX_ID = 'guest-blocked-commands';
 
@@ -615,7 +615,9 @@ export function GuestTab({ vm }: { vm: Obj }) {
     bridge.kind === 'ok' ? (
       <>Guest bridge: read at {timeOf(bridge.info.readAt)}.</>
     ) : bridge.kind === 'absent' ? (
-      <>Guest bridge: not installed on this cluster. Without it the tab has what KubeVirt reports.</>
+      <>
+        Guest bridge: not installed on this cluster. Without it the tab has what KubeVirt reports. <BridgeSetting />
+      </>
     ) : bridge.kind === 'forbidden' ? (
       <>Guest bridge: your role does not include {bridge.role} on this VM.</>
     ) : bridge.kind === 'loading' ? (

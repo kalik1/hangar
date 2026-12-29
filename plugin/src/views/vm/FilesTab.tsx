@@ -33,6 +33,7 @@ import { bridgeChannel, FileChannel, FilePerms, GuestFileError, toFileError, use
 import { blobSource, downloadSink, fsaDir, fsaSupported, handleSink, loadRootHandle, LocalDir, LocalFileHandle, pickDirectory, pickSaveFile, savePickerSupported, saveRootHandle, Sink } from '../../api/localfs';
 import {
   downloadFile,
+  filesThere,
   knownVersion,
   Plan,
   planDownload,
@@ -44,6 +45,7 @@ import {
   runUpload,
   transfersRunning,
   UploadItem,
+  UploadStep,
   vmCopyState,
 } from '../../api/transfer';
 import {
@@ -53,6 +55,7 @@ import {
   ConflictPolicy,
   crumbs,
   errorText,
+  execBlocked,
   FILE_COMMANDS,
   fileRoots,
   filterEntries,
@@ -84,7 +87,7 @@ import { tabular } from '../../ui/tokens';
 import { useTokens } from '../../ui/useTokens';
 import { vmOs } from '../os';
 import { askConflict, askEditConflict, FileList, FullAccessPanel, PaneTitle, PartialNote, promptName, ReachNote, showProperties } from './filesParts';
-import { AgentNotResponding, BlockedFixBody, BridgeNotice, InstallAgent, Note } from './guestParts';
+import { AgentNotResponding, BlockedFixBody, BridgeNotice, BridgeSetting, InstallAgent, Note } from './guestParts';
 
 const VM_DRAG = 'application/x-hangar-vm-files';
 const PC_DRAG = 'application/x-hangar-pc-files';
@@ -141,7 +144,7 @@ export function FilesTab({ vm }: { vm: Obj }) {
   if (bridge.kind === 'absent')
     return (
       <Empty icon="mdi:puzzle-outline" title="Needs Hangar’s guest bridge">
-        This cluster does not have it. The guest bridge reaches the VM’s files through the QEMU guest agent; k4all installs it with the virtualization component.
+        This cluster does not have it. The guest bridge reaches the VM’s files through the QEMU guest agent. <BridgeSetting />
       </Empty>
     );
   if (perms.loading) return <Note icon="mdi:timer-sand">Checking your role…</Note>;
@@ -300,7 +303,7 @@ function FilesBody({ vm, osId, win, perms, roots, commands, notResponding, agent
   const [blocked, setBlocked] = React.useState<string[]>([]);
   const [evidence, setEvidence] = React.useState(false);
   const [faOpen, setFaOpen] = React.useState(false);
-  const [verify, setVerify] = React.useState(false);
+  const [verifyOn, setVerifyOn] = React.useState(false);
   const [ownerMode, setOwnerMode] = React.useState<OwnerMode>('folder');
   const [ownerText, setOwnerText] = React.useState('');
 
@@ -346,6 +349,9 @@ function FilesBody({ vm, osId, win, perms, roots, commands, notResponding, agent
   const vmPath = (n: string) => joinPath(vmDir.path, n, win);
 
   const allBlocked = [...new Set([...blockedFileCommands(commands), ...blocked])];
+  // Windows guests keep their own way: a new file gets its folder's permissions.
+  const noExec = !win && execBlocked(allBlocked);
+  const verify = verifyOn && !noExec;
   const fix = blockedFix(osId, allBlocked);
   const fa = fullAccessFor(osId, evidence);
 
@@ -369,11 +375,30 @@ function FilesBody({ vm, osId, win, perms, roots, commands, notResponding, agent
   };
 
   const owner = async (dir: string) => {
-    if (win || ownerMode === 'agent') return undefined;
+    if (win || noExec || ownerMode === 'agent') return undefined;
     if (ownerMode === 'custom') return ownerText.trim() ? parseOwner(ownerText) : undefined;
     const st = await ch.stat(dir).catch(() => null);
     if (!st || (st.uid === 0 && (st.gid ?? 0) === 0) || st.uid === undefined) return undefined;
     return { owner: st.user || String(st.uid), group: st.group || (st.gid !== undefined ? String(st.gid) : undefined) };
+  };
+
+  /** Without guest-exec a new file is every user's to change: said, and asked, before the upload. */
+  const openToAllOk = async (plan: Plan<UploadStep>) => {
+    const made = plan.steps.flatMap(s => (s.op === 'upload' && s.created ? [s.path] : []));
+    if (!noExec || !made.length) return true;
+    return !!(await confirm({
+      title: 'Every user of the guest will be able to change what you upload',
+      body: (
+        <>
+          <p>
+            The guest’s agent configuration blocks guest-exec, which Hangar needs to set a new file’s permissions. {namesText(made)} {made.length === 1 ? 'gets' : 'get'} the
+            guest agent’s own: writable by every user of the guest (mode 0666), until somebody runs chmod in the guest.
+          </p>
+          <p>Hangar cannot set the owner or check the SHA-256 either. The tab shows how to enable guest-exec.</p>
+        </>
+      ),
+      confirm: 'Upload anyway',
+    }));
   };
 
   const summary = (r: RunResult, plan: Plan<unknown>, what: string) => {
@@ -412,18 +437,18 @@ function FilesBody({ vm, osId, win, perms, roots, commands, notResponding, agent
     if (!items.length) return;
     setNotice(null);
     const dir = vmDir.path;
-    let plan: Plan<any>;
+    let plan: Plan<UploadStep>;
     try {
-      const existing = vmDir.listing?.entries ?? (await ch.list(dir)).entries;
-      plan = await planUpload(ch, items, dir, existing, new ConflictPolicy(askConflict));
+      const existing = vmDir.listing?.entries ?? (noExec ? await filesThere(ch, items, dir) : (await ch.list(dir)).entries);
+      plan = await planUpload(ch, items, dir, existing, new ConflictPolicy(askConflict, !noExec));
     } catch (e) {
       fail(toFileError(e), dir);
       return;
     }
     if (!plan.steps.length) return setNotice({ tone: undefined, text: 'Nothing to copy: every item was skipped.' });
-    if (ownerMode === 'custom' && !win && ownerText.trim() && ownerProblem(ownerText))
+    if (ownerMode === 'custom' && !win && !noExec && ownerText.trim() && ownerProblem(ownerText))
       return setNotice({ tone: 'error', text: `The owner “${ownerText}” is not one Hangar can set: type user, user:group or :group.` });
-    if (!(await largeOk(plan.bytes, true))) return;
+    if (!(await openToAllOk(plan)) || !(await largeOk(plan.bytes, true))) return;
     const own = await owner(dir);
     const title = items.length === 1 ? `Upload ${items[0].name}` : `Upload ${items.length} items`;
     await runAsTask(vm, title, ctx =>
@@ -945,15 +970,17 @@ function FilesBody({ vm, osId, win, perms, roots, commands, notResponding, agent
         {vmPane}
         {pcPane}
       </Box>
-      <TransferOptions
-        win={win}
-        verify={verify}
-        onVerify={setVerify}
-        ownerMode={ownerMode}
-        onOwnerMode={setOwnerMode}
-        ownerText={ownerText}
-        onOwnerText={setOwnerText}
-      />
+      {!noExec && (
+        <TransferOptions
+          win={win}
+          verify={verify}
+          onVerify={setVerifyOn}
+          ownerMode={ownerMode}
+          onOwnerMode={setOwnerMode}
+          ownerText={ownerText}
+          onOwnerText={setOwnerText}
+        />
+      )}
       {fsa && <EditList sessions={sessions} />}
       {fa && <FullAccessPanel fa={fa} open={faOpen} onToggle={() => setFaOpen(o => !o)} />}
     </Box>
