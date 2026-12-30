@@ -1381,8 +1381,14 @@ npm run lint && npm run tsc && npm test && npm run build   # dist/: main.js, iro
   keeps a web address's certificate Secret after the Ingress goes unless it
   runs with `--enable-certificate-owner-ref`.
 - The Guest tab: the guest's disks match the VM's for certain by serial
-  (KubeVirt sets none by default) or PCI address; otherwise by libvirt's
-  device name, which the guest usually, not always, uses too. SSH keys of
+  or PCI address; otherwise by libvirt's device name, which the guest
+  usually, not always, uses too. Disks that Hangar makes or attaches have
+  a serial: their name, at most 20 characters (in a Linux guest
+  `/dev/disk/by-id/virtio-<serial>`), unique in the VM. CD/DVD drives have
+  none (KubeVirt does not pass it on), nor the cloud-init disk, nor disks
+  made elsewhere without one: the disk's settings in Configure set it. A
+  clone has its source's serials: only guest software that pools the disks
+  of several VMs by serial needs them changed. SSH keys of
   a cloud-init user whose user data is in a Secret are read only once that
   user logs in (no Hangar role reads Secrets). Headlamp keeps only an
   error's message, so the bridge's `retryAfterSeconds` is not read: a 503

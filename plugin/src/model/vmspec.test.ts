@@ -10,6 +10,7 @@ import {
   cloudInitUserData,
   copiedCloudInit,
   copyVm,
+  diskSerial,
   isoCopyStorage,
   localMac,
   nameProblem,
@@ -49,7 +50,41 @@ describe('names', () => {
   });
 });
 
+describe('diskSerial (hangar#36)', () => {
+  it('is the name, cut to 20 characters', () => {
+    expect(diskSerial('rootdisk', [])).toBe('rootdisk');
+    expect(diskSerial('database-transaction-logs', [])).toBe('database-transaction');
+  });
+  it('has only characters KubeVirt accepts', () => {
+    expect(diskSerial('my disk/ä:1_.+-', [])).toBe('my-disk---1_.+-');
+  });
+  it('gets a short suffix when another disk has it, also once that one is cut', () => {
+    expect(diskSerial('data', [{ name: 'a', serial: 'data' }, { name: 'b' }])).toBe('data-2');
+    const cut = [{ serial: 'database-transaction-typed-by-hand' }];
+    expect(diskSerial('database-transaction-logs', cut)).toBe('database-transacti-2');
+    const ten = [{ serial: 'database-transaction' }, ...[2, 3, 4, 5, 6, 7, 8, 9].map(i => ({ serial: `database-transacti-${i}` }))];
+    expect(diskSerial('database-transaction-logs', ten)).toBe('database-transact-10');
+  });
+});
+
 describe('buildVm', () => {
+  it('gives each disk a serial, the same for the same form; none to CD/DVD and cloud-init (hangar#36)', () => {
+    const extra = (name: string) => ({ name, sizeBytes: 2 ** 30, bus: 'scsi' as const });
+    const w = { ...base, cloudInit: { user: 'admin' }, extraDisks: [extra('database-transaction-logs'), extra('database-transaction-tmp'), extra('')] };
+    const serials = (x: WizardInput) => buildVm(x).spec.template.spec.domain.devices.disks.map((d: any) => [d.name, d.serial]);
+    expect(serials(w)).toEqual([
+      ['rootdisk', 'rootdisk'],
+      ['database-transaction-logs', 'database-transaction'],
+      ['database-transaction-tmp', 'database-transacti-2'],
+      ['disk3', 'disk3'],
+      ['cloudinitdisk', undefined],
+    ]);
+    expect(serials(w)).toEqual(serials(w));
+    expect(serials({ ...base, source: { kind: 'iso', namespace: 'lib', name: 'alpine' } })).toEqual([
+      ['rootdisk', 'rootdisk'],
+      ['install-media', undefined],
+    ]);
+  });
   it('clones a library image into the boot disk', () => {
     const vm = buildVm({ ...base, cloudInit: { user: 'admin', sshKeys: ['ssh-ed25519 AAA me'] } });
     expect(vm.spec.dataVolumeTemplates[0]).toEqual({
