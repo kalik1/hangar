@@ -8,7 +8,7 @@
 
 import { VM } from './types';
 import { toQuantity } from './units';
-import { isoCopyStorage, localMac } from './vmspec';
+import { diskSerial, isoCopyStorage, localMac } from './vmspec';
 
 export const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
 
@@ -95,7 +95,8 @@ export function addBlankDisk(
       },
     },
   ];
-  t.domain.devices.disks = [...(t.domain.devices.disks ?? []), { name, disk: { bus: d.bus } }];
+  const disks: any[] = t.domain.devices.disks ?? [];
+  t.domain.devices.disks = [...disks, { name, serial: diskSerial(name, disks), disk: { bus: d.bus } }];
   t.volumes = [...(t.volumes ?? []), { name, dataVolume: { name: dvName, ...(d.hotplug ? { hotpluggable: true } : {}) } }];
   return { vm: out, name };
 }
@@ -170,7 +171,8 @@ export function attachDisk(vm: VM, claimName: string, bus: string, hotplug = fal
   const out = live ? forHotplug(vm) : clone(vm);
   const t = tpl(out);
   const name = uniqueName(deviceNames(vm), claimName.replace(/^.*?-/, '').slice(0, 30) || 'disk');
-  t.domain.devices.disks = [...(t.domain.devices.disks ?? []), { name, disk: { bus }, ...(bootOrder !== undefined ? { bootOrder } : {}) }];
+  const disks: any[] = t.domain.devices.disks ?? [];
+  t.domain.devices.disks = [...disks, { name, serial: diskSerial(name, disks), disk: { bus }, ...(bootOrder !== undefined ? { bootOrder } : {}) }];
   t.volumes = [...(t.volumes ?? []), { name, persistentVolumeClaim: { claimName, ...(live ? { hotpluggable: true } : {}) } }];
   if (bootOrder !== undefined) setAnnotation(out, A_FORMER_BOOT_DISK, undefined);
   return { vm: out, name, bootOrder };

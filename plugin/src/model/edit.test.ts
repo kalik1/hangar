@@ -124,6 +124,21 @@ const efiVm = () => ({
 const devs = (v: any) => v.spec.template.spec.domain.devices;
 const bootOf = (v: any, name: string) => devs(v).disks.find((d: any) => d.name === name)?.bootOrder;
 
+describe('serials of added disks (hangar#36)', () => {
+  it('a new and an attached disk get one; the other disks and a typed serial stay', () => {
+    const vm = efiVm();
+    devs(vm).disks[0].serial = 'spare';
+    const before = JSON.parse(JSON.stringify(devs(vm).disks));
+    const a = E.addBlankDisk(vm, { name: 'data', sizeBytes: 2 ** 30, bus: 'virtio' });
+    const b = E.attachDisk(a.vm, 'web-spare', 'scsi', true);
+    expect(devs(b.vm).disks.slice(0, before.length)).toEqual(before);
+    expect(devs(b.vm).disks.slice(before.length).map((d: any) => [d.name, d.serial])).toEqual([
+      ['data', 'data'],
+      ['spare', 'spare-2'],
+    ]);
+  });
+});
+
 describe('boot order through disk edits', () => {
   it('keeps the boot disk first when disks are added, attached and removed', () => {
     const a = E.addBlankDisk(efiVm(), { sizeBytes: 2 ** 30, bus: 'virtio' });

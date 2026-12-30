@@ -342,6 +342,21 @@ export function isoCopyStorage(
   };
 }
 
+/**
+ * The serial of a new disk: its name, so the guest shows which disk it is
+ * (/dev/disk/by-id/virtio-<serial>). 20 characters is what virtio-blk and
+ * SATA keep; the characters are those KubeVirt accepts. `disks`: the VM's
+ * other disks; a serial one of them has, also once cut, gets a suffix.
+ * Not for a CD/DVD: KubeVirt accepts a serial on it but does not pass it on.
+ */
+export function diskSerial(name: string, disks: any[]): string {
+  const taken = new Set(disks.map(d => d.serial?.slice(0, 20)));
+  const base = name.replace(/[^A-Za-z0-9_.+-]/g, '-');
+  let serial = base.slice(0, 20);
+  for (let i = 2; taken.has(serial); i++) serial = `${base.slice(0, 19 - `${i}`.length)}-${i}`;
+  return serial;
+}
+
 /** The VirtualMachine the wizard creates. */
 export function buildVm(w: WizardInput): VM {
   const dvts: Obj[] = [];
@@ -369,7 +384,7 @@ export function buildVm(w: WizardInput): VM {
   }
   dvts.push({ metadata: { name: rootName }, spec: { source: rootSource, storage: storage(w.rootDisk) } });
   const iso = src.kind === 'iso';
-  disks.push({ name: 'rootdisk', disk: { bus: w.rootDisk.bus }, bootOrder: iso ? 2 : 1 });
+  disks.push({ name: 'rootdisk', serial: diskSerial('rootdisk', disks), disk: { bus: w.rootDisk.bus }, bootOrder: iso ? 2 : 1 });
   volumes.push({ name: 'rootdisk', dataVolume: { name: rootName } });
   if (iso) {
     const cdName = `${w.name}-install-media`;
@@ -382,12 +397,14 @@ export function buildVm(w: WizardInput): VM {
     volumes.push({ name: 'install-media', dataVolume: { name: cdName } });
   }
   w.extraDisks.forEach((d, i) => {
-    const dv = `${w.name}-${d.name || `disk${i + 1}`}`;
+    const name = d.name || `disk${i + 1}`;
+    const dv = `${w.name}-${name}`;
     dvts.push({ metadata: { name: dv }, spec: { source: { blank: {} }, storage: storage(d) } });
-    disks.push({ name: d.name || `disk${i + 1}`, disk: { bus: d.bus } });
-    volumes.push({ name: d.name || `disk${i + 1}`, dataVolume: { name: dv } });
+    disks.push({ name, serial: diskSerial(name, disks), disk: { bus: d.bus } });
+    volumes.push({ name, dataVolume: { name: dv } });
   });
   if (w.cloudInit && !iso) {
+    // No serial: the Guest tab leaves this disk out, and cloud-init finds it by its label.
     disks.push({ name: 'cloudinitdisk', disk: { bus: 'virtio' } });
     volumes.push({ name: 'cloudinitdisk', cloudInitNoCloud: { userData: cloudInitUserData(w.cloudInit, w.name, w.osId) } });
   }

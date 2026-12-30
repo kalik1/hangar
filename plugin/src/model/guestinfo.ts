@@ -683,10 +683,14 @@ export function pciString(a: GuestPCIAddress | undefined): string | undefined {
 /** The device name without /dev/: "/dev/vda" → "vda". */
 const devName = (s: string | undefined) => (s ?? '').replace(/^\/dev\//, '');
 
-/** virtio-blk keeps 20 bytes of a serial. */
+/** What udev puts before the serial of a SATA (QEMU_HARDDISK_) or SCSI disk (0QEMU_QEMU_HARDDISK_); the agent reports udev's ID_SERIAL. */
+const UDEV_MODEL = /^(0QEMU_)?QEMU_HARDDISK_/;
+
+/** The guest's text may differ from the VM's: virtio-blk and SATA keep 20 characters, Windows may pad with spaces, udev adds the model. */
 function serialMatches(vmSerial: string | undefined, guestSerial: string | undefined): boolean {
-  if (!vmSerial || !guestSerial) return false;
-  return vmSerial === guestSerial || (guestSerial.length === 20 && vmSerial.startsWith(guestSerial));
+  const g = guestSerial?.trim();
+  if (!vmSerial || !g) return false;
+  return [g, g.replace(UDEV_MODEL, '')].some(s => vmSerial === s || (s.length === 20 && vmSerial.startsWith(s)));
 }
 
 /**

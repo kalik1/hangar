@@ -76,6 +76,7 @@ import {
   windowsVmi,
 } from './guestinfo.fixture';
 import { disks, nics } from './vm';
+import { buildVm } from './vmspec';
 
 // The bridge's goldens are real answers (Fedora 45, Rocky 9.9 with an
 // allow-list, Ubuntu's qemu-ga 8.2, Windows Server 2022): the plugin reads
@@ -320,6 +321,52 @@ describe('matching disks', () => {
       ['rootdisk', '/dev/vda', 'serial'],
       ['scratch', undefined, undefined],
       [undefined, '/dev/vdb', undefined],
+    ]);
+  });
+
+  it('a serial as udev and Windows give it: with the model before it, padded with spaces (hangar#36)', () => {
+    const match = (guestSerial: string, serial = 'rootdisk') => {
+      const vm = linuxVm();
+      vm.spec.template.spec.domain.devices.disks[0].serial = serial;
+      const guest = { disks: [{ name: '/dev/sdb', partition: false, address: { serial: guestSerial } }] } as unknown as GuestDisks;
+      return matchDisks(vm, null, disks(vm), guest)[0].by;
+    };
+    expect(match('QEMU_HARDDISK_rootdisk')).toBe('serial'); // SATA
+    expect(match('0QEMU_QEMU_HARDDISK_rootdisk')).toBe('serial'); // SCSI
+    expect(match('QEMU_HARDDISK_rootdisk-0123456789a', 'rootdisk-0123456789abcdef')).toBe('serial');
+    expect(match('rootdisk            ')).toBe('serial'); // Windows, SATA
+    expect(match('QEMU_HARDDISK_QM00001')).toBeUndefined();
+    expect(match('QEMU_HARDDISK_my_rootdisk')).toBeUndefined();
+  });
+
+  it('a wizard VM: every disk by serial, whatever the guest calls it (hangar#36)', () => {
+    const disk = (name: string, bus: 'virtio' | 'scsi' | 'sata') => ({ name, sizeBytes: 2 ** 30, bus });
+    const vm = buildVm({
+      name: 'web',
+      namespace: 'demo',
+      sockets: 1,
+      cores: 1,
+      threads: 1,
+      memoryBytes: 2 ** 30,
+      firmware: 'uefi',
+      tpm: false,
+      source: { kind: 'blank' },
+      rootDisk: disk('rootdisk', 'virtio'),
+      extraDisks: [disk('data', 'sata'), disk('logs', 'scsi')],
+      nics: [],
+      cloudInit: { user: 'admin' },
+      runStrategy: 'Always',
+    });
+    const guestDisk = (name: string, serial: string) => ({ name, partition: false, address: { serial } });
+    // The device names libvirt gave (sda: data) are not the guest's.
+    const vmi = { status: { volumeStatus: [{ name: 'data', target: 'sda' }, { name: 'logs', target: 'sdb' }] } } as any;
+    const guest = {
+      disks: [guestDisk('/dev/sda', '0QEMU_QEMU_HARDDISK_logs'), guestDisk('/dev/sdb', 'QEMU_HARDDISK_data'), guestDisk('/dev/vda', 'rootdisk')],
+    } as unknown as GuestDisks;
+    expect(matchDisks(vm, vmi, disks(vm), guest).map(x => [x.vmDisk?.name, x.guest?.name, x.by])).toEqual([
+      ['rootdisk', '/dev/vda', 'serial'],
+      ['data', '/dev/sdb', 'serial'],
+      ['logs', '/dev/sda', 'serial'],
     ]);
   });
 
